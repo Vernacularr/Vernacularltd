@@ -1,5 +1,4 @@
 // Social icons used in the menu and the footer.
-// TODO: add the real X link (href="#" for now).
 const ICON = {
   width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
   strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
@@ -9,7 +8,7 @@ export const SOCIAL_LINKS = {
   instagram: 'https://www.instagram.com/vernacularco/',
   tiktok: 'https://www.tiktok.com/@vernacularco',
   linkedin: 'https://www.linkedin.com/company/vernacularltd/',
-  x: '#',
+  x: 'https://x.com/vernacularco',
 };
 
 const ext = (href) => (href.startsWith('http') ? { target: '_blank', rel: 'noopener' } : {});

@@ -32,7 +32,7 @@ export default function Header({ current, home = false }) {
                   {...(to === current ? { className: 'cur', 'aria-current': 'page' } : {})}
                   style={{ transitionDelay: `${(0.15 + i * 0.05).toFixed(2)}s` }}
                 >
-                  {label} <small>{String(i + 1).padStart(2, '0')}</small>
+                  {label}
                 </a>{' '}
               </Fragment>
             ))}
