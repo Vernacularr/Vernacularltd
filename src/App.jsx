@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, lazy, Suspense } from 'react';
 import { Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import { showFullSite } from './config.js';
 import { WIPPage } from './components/WIPpage.jsx';
@@ -16,6 +16,9 @@ import CaseIndrive from './pages/CaseIndrive.jsx';
 import CaseGoogle from './pages/CaseGoogle.jsx';
 import CaseAdidas from './pages/CaseAdidas.jsx';
 import Privacy from './pages/Privacy.jsx';
+
+// The team dashboard loads separately, so visitors never download it.
+const Team = lazy(() => import('./team/Team.jsx'));
 
 // Any click on an internal link (href starting with "/") plays the page-change animation,
 // then moves to the new page without a full reload.
@@ -46,6 +49,7 @@ function useInternalLinks() {
 export default function App() {
   const location = useLocation();
   useInternalLinks();
+  if (location.pathname === '/team') return <Suspense fallback={null}><Team /></Suspense>;
   if (!showFullSite) return <WIPPage />;
   return (
     <>

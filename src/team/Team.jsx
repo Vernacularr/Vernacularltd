@@ -1,0 +1,407 @@
+// Vernacular team dashboard (/team): every enquiry sent through the website, with status,
+// owner, tags, notes, creator details for campaign shortlists, and CSV export.
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { getApi, isTeamEmail, TEAM_DOMAIN } from './api.js';
+import './team.css';
+
+const KINDS = [
+  ['all', 'All enquiries'],
+  ['brand', 'Brands'],
+  ['agency', 'Agencies'],
+  ['creator', 'Creators'],
+  ['note', 'Notes'],
+];
+const KIND_ONE = { brand: 'Brand', agency: 'Agency', creator: 'Creator', note: 'Note' };
+const STATUSES = [
+  ['new', 'New'],
+  ['in_progress', 'In progress'],
+  ['replied', 'Replied'],
+  ['won', 'Won'],
+  ['closed', 'Closed'],
+  ['spam', 'Spam'],
+];
+const STATUS_NAME = Object.fromEntries(STATUSES);
+const OPEN = ['new', 'in_progress', 'replied'];
+const STATUS_FILTERS = [['open', 'Open'], ...STATUSES, ['any', 'Any status']];
+
+const CSV_COLUMNS = [
+  ['created_at', 'Received'], ['kind', 'Type'], ['status', 'Status'], ['name', 'Name'], ['email', 'Email'], ['phone', 'Phone / WhatsApp'],
+  ['company', 'Company'], ['role', 'Role'], ['handle', 'Main handle'], ['other_handles', 'Other handles'], ['platform', 'Platform'],
+  ['followers', 'Followers'], ['location', 'Based in'], ['content_type', 'Content'], ['heard_from', 'Heard about us'],
+  ['assigned_to', 'Owner'], ['tags', 'Tags'], ['page', 'Sent from'],
+];
+
+const fmtDate = (iso) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+function ago(iso) {
+  const s = (Date.now() - new Date(iso)) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  if (s < 86400 * 7) return `${Math.floor(s / 86400)}d ago`;
+  return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+const who = (email) => (email ? email.split('@')[0].replace(/^./, (c) => c.toUpperCase()) : '');
+const answer = (r, re) => r.fields?.find((f) => re.test(f.label))?.value;
+const summary = (r) => answer(r, /achieve|help with|client need|message|subject/i) || r.content_type || '';
+const subjectFor = (r) => `${KIND_ONE[r.kind]} enquiry from ${r.name || 'the website'}`;
+
+function toCsv(rows) {
+  const cell = (v) => {
+    const s = Array.isArray(v) ? v.join(', ') : v == null ? '' : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const head = [...CSV_COLUMNS.map(([, h]) => h), 'All answers'];
+  const lines = rows.map((r) => [
+    ...CSV_COLUMNS.map(([k]) => (k === 'created_at' ? fmtDate(r[k]) : k === 'status' ? STATUS_NAME[r[k]] : k === 'kind' ? KIND_ONE[r[k]] : r[k])),
+    (r.fields || []).map((f) => `${f.label.trim()}: ${f.value}`).join(' | '),
+  ].map(cell).join(','));
+  return '﻿' + [head.map(cell).join(','), ...lines].join('\r\n');
+}
+function download(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+export default function Team() {
+  const api = useMemo(getApi, []);
+  const [session, setSession] = useState(undefined); // undefined = still checking
+
+  useEffect(() => {
+    document.title = 'Team · Vernacular';
+    let m = document.querySelector('meta[name="robots"]');
+    if (!m) { m = document.createElement('meta'); m.name = 'robots'; document.head.appendChild(m); }
+    m.content = 'noindex, nofollow';
+    document.body.className = 'tm-body';
+    return () => { m.remove(); document.body.className = ''; };
+  }, []);
+
+  useEffect(() => {
+    if (!api) return undefined;
+    api.session().then(setSession);
+    return api.onAuth(setSession);
+  }, [api]);
+
+  if (!api) return <Gate title="Not connected yet" text="The team database hasn't been set up for this site yet." />;
+  if (session === undefined) return <Gate title="Loading…" />;
+  if (!session) {
+    return (
+      <Gate title="Team sign-in" text={`For the Vernacular team. Sign in with your @${TEAM_DOMAIN} Google account.`}>
+        <button className="tm-btn tm-btn-dark" type="button" onClick={() => api.signIn()}>Continue with Google</button>
+      </Gate>
+    );
+  }
+  if (!isTeamEmail(session.user.email)) {
+    return (
+      <Gate title="This account isn't on the team" text={`You're signed in as ${session.user.email}. Use your @${TEAM_DOMAIN} Google account instead.`}>
+        <button className="tm-btn tm-btn-dark" type="button" onClick={() => api.signOut()}>Sign out</button>
+      </Gate>
+    );
+  }
+  return <Dashboard api={api} me={session.user} />;
+}
+
+function Gate({ title, text, children }) {
+  return (
+    <div className="tm tm-gate">
+      <div className="tm-gate-card">
+        <span className="tm-logo" role="img" aria-label="Vernacular" />
+        <h1>{title}</h1>
+        {text && <p>{text}</p>}
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Dashboard({ api, me }) {
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState('');
+  const [kind, setKind] = useState('all');
+  const [status, setStatus] = useState('open');
+  const [owner, setOwner] = useState('anyone');
+  const [q, setQ] = useState('');
+  const [openId, setOpenId] = useState(() => new URLSearchParams(window.location.search).get('id'));
+  const [members, setMembers] = useState([]);
+  const [navOpen, setNavOpen] = useState(false);
+
+  const load = async () => {
+    try { setRows(await api.list()); setError(''); } catch (e) { setError(e.message); }
+  };
+  useEffect(() => {
+    load();
+    api.members().then(setMembers).catch(() => {});
+    const onFocus = () => load();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // keep ?id= in the address bar, so a row can be linked from the email or shared with the team
+  useEffect(() => {
+    const u = new URL(window.location.href);
+    if (openId) u.searchParams.set('id', openId); else u.searchParams.delete('id');
+    window.history.replaceState(null, '', u);
+  }, [openId]);
+
+  const counts = useMemo(() => {
+    const c = { all: 0, brand: 0, agency: 0, creator: 0, note: 0 };
+    for (const r of rows || []) if (r.status === 'new') { c.all++; c[r.kind]++; }
+    return c;
+  }, [rows]);
+
+  const shown = useMemo(() => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    return (rows || []).filter((r) => {
+      if (kind !== 'all' && r.kind !== kind) return false;
+      if (status === 'open' ? !OPEN.includes(r.status) : status !== 'any' && r.status !== status) return false;
+      if (owner === 'me' && r.assigned_to !== me.email) return false;
+      if (owner === 'none' && r.assigned_to) return false;
+      if (words.length) {
+        const hay = [r.name, r.email, r.phone, r.company, r.handle, r.other_handles, r.platform, r.location, r.content_type, r.role,
+          ...(r.tags || []), ...(r.fields || []).map((f) => f.value)].join(' ').toLowerCase();
+        if (!words.every((w) => hay.includes(w))) return false;
+      }
+      return true;
+    });
+  }, [rows, kind, status, owner, q, me.email]);
+
+  const open = rows?.find((r) => r.id === openId);
+  const patchRow = (next) => setRows((rs) => rs.map((r) => (r.id === next.id ? next : r)));
+  const dropRow = (id) => { setRows((rs) => rs.filter((r) => r.id !== id)); setOpenId(null); };
+  const exportCsv = () => download(`vernacular-${kind === 'all' ? 'enquiries' : kind + 's'}-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(shown));
+  const creators = kind === 'creator';
+  const title = KINDS.find(([k]) => k === kind)[1];
+
+  return (
+    <div className={`tm tm-app${open ? ' has-panel' : ''}${navOpen ? ' nav-open' : ''}`}>
+      <aside className="tm-side">
+        <div className="tm-side-top">
+          <span className="tm-logo light" role="img" aria-label="Vernacular" />
+          <span className="tm-side-tag">Team{api.demo ? ' · demo' : ''}</span>
+        </div>
+        <nav aria-label="Enquiry types">
+          {KINDS.map(([k, label]) => (
+            <button key={k} type="button" className={kind === k ? 'on' : ''} aria-current={kind === k ? 'page' : undefined}
+              onClick={() => { setKind(k); setNavOpen(false); }}>
+              <span>{label}</span>
+              {counts[k] > 0 && <b title={`${counts[k]} new`}>{counts[k]}</b>}
+            </button>
+          ))}
+        </nav>
+        <div className="tm-me">
+          <span>{me.user_metadata?.full_name || me.email}</span>
+          <small>{me.email}</small>
+          <button type="button" className="tm-link" onClick={() => api.signOut()}>Sign out</button>
+        </div>
+      </aside>
+
+      <main className="tm-main">
+        <header className="tm-head">
+          <button type="button" className="tm-menu" aria-label="Show enquiry types" aria-expanded={navOpen} onClick={() => setNavOpen((v) => !v)}><i /></button>
+          <h1>{title}</h1>
+          <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
+          <div className="tm-head-actions">
+            <button type="button" className="tm-btn" onClick={load}>Refresh</button>
+            <button type="button" className="tm-btn tm-btn-dark" onClick={exportCsv} disabled={!shown.length}>Export CSV</button>
+          </div>
+        </header>
+
+        <div className="tm-filters">
+          <input className="tm-search" type="search" value={q} onChange={(e) => setQ(e.target.value)}
+            placeholder={creators ? 'Search name, handle, platform, city, content…' : 'Search name, company, email, message…'} aria-label="Search enquiries" />
+          <div className="tm-chips" role="group" aria-label="Status">
+            {STATUS_FILTERS.map(([k, label]) => (
+              <button key={k} type="button" className={`tm-chip${status === k ? ' on' : ''}`} aria-pressed={status === k} onClick={() => setStatus(k)}>{label}</button>
+            ))}
+          </div>
+          <label className="tm-owner">
+            <span>Owner</span>
+            <select value={owner} onChange={(e) => setOwner(e.target.value)}>
+              <option value="anyone">Anyone</option>
+              <option value="me">Me</option>
+              <option value="none">Unassigned</option>
+            </select>
+          </label>
+        </div>
+
+        {error && <p className="tm-error" role="alert">Couldn't load enquiries: {error}</p>}
+        {!rows && !error && <p className="tm-empty">Loading enquiries…</p>}
+        {rows && !shown.length && (
+          <p className="tm-empty">{rows.length ? 'Nothing matches these filters.' : 'No enquiries yet. They appear here as soon as someone sends a form on the website.'}</p>
+        )}
+        {rows && shown.length > 0 && (
+          <div className="tm-table-wrap">
+            <table className="tm-table">
+              <thead>
+                <tr>
+                  <th scope="col">Received</th>
+                  <th scope="col">Name</th>
+                  {!creators && kind === 'all' && <th scope="col">Type</th>}
+                  {creators ? (<>
+                    <th scope="col">Handle</th><th scope="col">Platform</th><th scope="col">Followers</th><th scope="col">Based in</th>
+                  </>) : (<>
+                    <th scope="col">Company</th><th scope="col" className="tm-col-wide">About</th>
+                  </>)}
+                  <th scope="col">Status</th>
+                  <th scope="col">Owner</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((r) => (
+                  <tr key={r.id} className={`${r.id === openId ? 'on' : ''}${r.status === 'new' ? ' is-new' : ''}`}
+                    onClick={() => setOpenId(r.id)}>
+                    <td className="tm-when" title={fmtDate(r.created_at)}>{ago(r.created_at)}</td>
+                    <td className="tm-name">
+                      <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); }}>{r.name || 'No name'}</button>
+                      <small>{r.email || r.phone || ''}</small>
+                    </td>
+                    {!creators && kind === 'all' && <td><span className={`tm-kind k-${r.kind}`}>{KIND_ONE[r.kind]}</span></td>}
+                    {creators ? (<>
+                      <td>{r.handle}</td><td>{r.platform}</td><td>{r.followers}</td><td>{r.location}</td>
+                    </>) : (<>
+                      <td>{r.company || (r.kind === 'creator' ? r.handle : '')}</td>
+                      <td className="tm-about"><span>{summary(r)}</span></td>
+                    </>)}
+                    <td><span className={`tm-status s-${r.status}`}>{STATUS_NAME[r.status]}</span></td>
+                    <td className="tm-own">{who(r.assigned_to)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </main>
+
+      {open && <Detail key={open.id} api={api} row={open} members={members} me={me} onChange={patchRow} onDelete={dropRow} onClose={() => setOpenId(null)} />}
+    </div>
+  );
+}
+
+function Detail({ api, row, members, me, onChange, onDelete, onClose }) {
+  const [notes, setNotes] = useState(null);
+  const [draft, setDraft] = useState('');
+  const [tag, setTag] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const closeRef = useRef(null);
+
+  const loadNotes = () => api.notes(row.id).then(setNotes).catch((e) => setErr(e.message));
+  useEffect(() => {
+    loadNotes();
+    closeRef.current?.focus();
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const save = async (patch) => {
+    setBusy(true); setErr('');
+    try { onChange(await api.update(row.id, patch)); await loadNotes(); } catch (e) { setErr(e.message); }
+    setBusy(false);
+  };
+  const addNote = async (e) => {
+    e.preventDefault();
+    const body = draft.trim();
+    if (!body) return;
+    setBusy(true); setErr('');
+    try { await api.addNote(row.id, body, me.email); setDraft(''); await loadNotes(); } catch (e2) { setErr(e2.message); }
+    setBusy(false);
+  };
+  const addTag = (e) => {
+    e.preventDefault();
+    const t = tag.trim().toLowerCase();
+    setTag('');
+    if (t && !row.tags.includes(t)) save({ tags: [...row.tags, t] });
+  };
+  const remove = async () => {
+    if (!window.confirm(`Delete ${row.name || 'this enquiry'} and its notes for good? Use this for spam or when someone asks us to delete their details. It can't be undone.`)) return;
+    try { await api.remove(row.id); onDelete(row.id); } catch (e) { setErr(e.message); }
+  };
+
+  const owners = members.some((m) => m.email === row.assigned_to) || !row.assigned_to ? members : [...members, { email: row.assigned_to, name: who(row.assigned_to) }];
+  const digits = (row.phone || '').replace(/[^\d+]/g, '');
+  const wa = digits ? 'https://wa.me/' + (digits.startsWith('+') ? digits.slice(1) : digits.startsWith('0') ? '234' + digits.slice(1) : digits) : '';
+
+  return (
+    <aside className="tm-panel" aria-label={`Enquiry from ${row.name || 'unknown'}`}>
+      <div className="tm-panel-head">
+        <div>
+          <span className={`tm-kind k-${row.kind}`}>{KIND_ONE[row.kind]}</span>
+          <h2>{row.name || 'No name'}</h2>
+          <p>{row.company || row.handle || ''}{(row.company || row.handle) ? ' · ' : ''}{fmtDate(row.created_at)}</p>
+        </div>
+        <button ref={closeRef} type="button" className="tm-x" onClick={onClose} aria-label="Close">×</button>
+      </div>
+
+      <div className="tm-actions">
+        {row.email && <a className="tm-btn tm-btn-dark" href={`mailto:${row.email}?subject=${encodeURIComponent('Re: ' + subjectFor(row))}`}>Reply by email</a>}
+        {wa && <a className="tm-btn" href={wa} target="_blank" rel="noreferrer">WhatsApp</a>}
+        {row.phone && <a className="tm-btn" href={`tel:${digits}`}>Call</a>}
+      </div>
+
+      <div className="tm-grid2">
+        <label>
+          <span>Status</span>
+          <select value={row.status} disabled={busy} onChange={(e) => save({ status: e.target.value })}>
+            {STATUSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </label>
+        <label>
+          <span>Owner</span>
+          <select value={row.assigned_to || ''} disabled={busy} onChange={(e) => save({ assigned_to: e.target.value || null })}>
+            <option value="">Unassigned</option>
+            {owners.map((m) => <option key={m.email} value={m.email}>{m.name}{m.email === me.email ? ' (me)' : ''}</option>)}
+          </select>
+        </label>
+      </div>
+
+      <div className="tm-tags">
+        <span className="tm-label">Tags</span>
+        <div>
+          {row.tags.map((t) => (
+            <span key={t} className="tm-tag">{t}<button type="button" aria-label={`Remove tag ${t}`} onClick={() => save({ tags: row.tags.filter((x) => x !== t) })}>×</button></span>
+          ))}
+          <form onSubmit={addTag}><input value={tag} onChange={(e) => setTag(e.target.value)} placeholder="Add a tag" aria-label="Add a tag" maxLength={40} /></form>
+        </div>
+      </div>
+
+      {err && <p className="tm-error" role="alert">{err}</p>}
+
+      <section className="tm-answers" aria-label="What they sent">
+        <h3>What they sent</h3>
+        <dl>
+          {row.fields.map((f, i) => (<div key={i}><dt>{f.label.trim()}</dt><dd>{f.value}</dd></div>))}
+        </dl>
+        <p className="tm-meta">Sent from {row.page || 'the website'}{row.email_sent ? '' : ' · the email copy did not send'}</p>
+      </section>
+
+      <section className="tm-notes" aria-label="Notes and activity">
+        <h3>Notes and activity</h3>
+        {notes === null ? <p className="tm-meta">Loading…</p> : (
+          <ol>
+            {notes.length === 0 && <li className="tm-meta">No notes yet.</li>}
+            {notes.map((n) => (
+              <li key={n.id} className={n.kind === 'event' ? 'ev' : ''}>
+                <p>{n.body}</p>
+                <small>{who(n.author)} · {fmtDate(n.created_at)}
+                  {n.kind === 'note' && n.author === me.email && (
+                    <button type="button" className="tm-link" onClick={async () => { await api.removeNote(n.id); loadNotes(); }}>Delete</button>
+                  )}
+                </small>
+              </li>
+            ))}
+          </ol>
+        )}
+        <form onSubmit={addNote} className="tm-compose">
+          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Add a note for the team…" rows={3} maxLength={5000} aria-label="Add a note"
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) addNote(e); }} />
+          <button className="tm-btn tm-btn-dark" type="submit" disabled={busy || !draft.trim()}>Add note</button>
+        </form>
+      </section>
+
+      <button type="button" className="tm-delete" onClick={remove}>Delete enquiry</button>
+    </aside>
+  );
+}

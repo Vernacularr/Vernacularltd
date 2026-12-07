@@ -31,13 +31,13 @@ const SECTIONS = [
     <p>The site’s fonts are loaded from Google Fonts, which means your browser connects to Google’s servers and shares your IP address with Google when a page loads.</p>
   </>],
   ['share', 'Who we share it with', <>
-    <p>Only with the providers that host our website and run our email, and only so they can do that for us. We’ll also share information if the law requires it.</p>
+    <p>Only with the providers that host our website, store our enquiries and run our email, and only so they can do that for us. We’ll also share information if the law requires it.</p>
   </>],
   ['transfers', 'International transfers', <>
     <p>Some of these providers store or process information outside Nigeria, including in the European Union and the United States. Where that happens, we rely on the providers’ own safeguards and contractual commitments to keep your information protected to the standard Nigerian law requires.</p>
   </>],
   ['keep', 'How long we keep it', <>
-    <p>We keep enquiries and the related emails for as long as we need them to respond, to work with you and to keep proper business records. When we no longer need them, we delete them. You can ask us to delete your information sooner at any time.</p>
+    <p>We keep enquiries, our notes on them and the related emails for as long as we need them to respond, to work with you and to keep proper business records. When we no longer need them, we delete them. You can ask us to delete your information sooner at any time.</p>
   </>],
   ['rights', 'Your rights', <>
     <p>You can ask us to:</p>
@@ -51,7 +51,7 @@ const SECTIONS = [
     <p>Email <a href={`mailto:${CONTACT.email}`}>{CONTACT.email}</a> and we’ll respond within 30 days. If you’re unhappy with how we’ve handled your information, you can complain to the Nigeria Data Protection Commission at ndpc.gov.ng.</p>
   </>],
   ['security', 'Keeping it safe', <>
-    <p>The site is served over an encrypted connection, form submissions travel to our inbox over encrypted connections, and access to our inbox is limited to our team. No system is perfectly secure, but we take reasonable steps to protect what you send us.</p>
+    <p>The site is served over an encrypted connection, form submissions are stored and emailed over encrypted connections, and only our team can see them, by signing in with their work accounts. No system is perfectly secure, but we take reasonable steps to protect what you send us.</p>
   </>],
   ['children', 'Children', <>
     <p>This site is for businesses and working creators. It isn’t meant for anyone under 18, and we don’t knowingly collect information from children.</p>
