@@ -216,12 +216,36 @@ if(document.getElementById('ctDone')){
   const MSG={creator:["You're In. Let's Create Something Great.","Thanks for joining the Vernacular creator network! We've received your details. When a campaign fits your content and audience, our team may reach out with the next steps."],
     brand:["Thanks. We've got your details.","We'll be in touch to set up a time to talk."],agency:["Thanks. We've got your details.","We'll be in touch to set up a time to talk."],
     note:["Thanks for your note.","We've got your message and will reply soon."]};
+  const loadedAt=Date.now();
+  const ERR_FIELDS='Please fill in the highlighted fields.';
+  const ERR_SEND="Sorry, that didn't send. Please try again, or email us at contact@vernacularltd.com.";
+  // each answer goes out with its question, so the email reads like the form
+  const answers=f=>[...f.elements].filter(el=>el.name && el.name!=='website' && !el.disabled).map(el=>{
+    const lab=f.querySelector(`label[for="${el.id}"]`);
+    const value=el.tagName==='SELECT' ? (el.value ? el.options[el.selectedIndex].text : '') : el.value;
+    return { label:(lab?lab.textContent:el.name).replace(/\s*\*\s*$/,'').trim(), value:value.trim() };
+  });
   document.querySelectorAll('.ct-form').forEach(f=>{
-    f.addEventListener('submit',e=>{ e.preventDefault(); const err=f.querySelector('.ct-err');
+    // spam trap: a field people never see or fill in
+    if(!f.querySelector('input[name="website"]')){ const hp=document.createElement('input');
+      hp.type='text'; hp.name='website'; hp.tabIndex=-1; hp.autocomplete='off'; hp.setAttribute('aria-hidden','true');
+      hp.style.cssText='position:absolute;left:-9999px;width:1px;height:1px;opacity:0'; f.appendChild(hp); }
+    f.addEventListener('submit',async e=>{ e.preventDefault(); const err=f.querySelector('.ct-err');
+      if(f.dataset.sending) return;
       const bad=[...f.elements].filter(el=>el.willValidate && !el.checkValidity());
       f.querySelectorAll('.fld').forEach(x=>x.classList.remove('bad')); bad.forEach(el=>el.closest('.fld').classList.add('bad'));
-      if(bad.length){ err.hidden=false; bad[0].focus(); return; } err.hidden=true;
-      /* not sent anywhere yet: the form needs a destination (email service or CRM) before launch */
+      if(bad.length){ err.textContent=ERR_FIELDS; err.hidden=false; bad[0].focus(); return; } err.hidden=true;
+      const btn=f.querySelector('[type="submit"]'), label=btn?btn.textContent:'';
+      f.dataset.sending='1'; if(btn){ btn.disabled=true; btn.textContent='Sending…'; }
+      let ok=false;
+      try{
+        const r=await fetch('/api/enquiry',{ method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({ kind:f.dataset.kind, page:location.pathname, fields:answers(f),
+            website:(f.querySelector('input[name="website"]')||{}).value||'', elapsed:Date.now()-loadedAt }) });
+        ok=r.ok && (await r.json().catch(()=>({}))).ok===true;
+      }catch(_){ ok=false; }
+      delete f.dataset.sending; if(btn){ btn.disabled=false; btn.textContent=label; }
+      if(!ok){ err.textContent=ERR_SEND; err.hidden=false; return; }
       const m=MSG[f.dataset.kind]||MSG.note; dh.textContent=m[0]; dp.textContent=m[1];
       if(dlg.showModal) dlg.showModal(); else dlg.setAttribute('open',''); f.reset(); });
     f.addEventListener('input',e=>{ const fl=e.target.closest('.fld'); if(fl && e.target.checkValidity()) fl.classList.remove('bad'); });
