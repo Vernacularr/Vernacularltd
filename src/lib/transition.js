@@ -26,8 +26,9 @@ export function revealPage() {
   const el = de();
   const target = pending && document.getElementById(pending);
   pending = null;
-  if (target) target.scrollIntoView({ block: 'start' });
-  else window.scrollTo(0, 0);
+  // jump, don't glide: the site's smooth scrolling would otherwise slide the new page up from the old position
+  if (target) target.scrollIntoView({ block: 'start', behavior: 'instant' });
+  else window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   if (!el.classList.contains('pt-go')) return;
   requestAnimationFrame(() => {
     el.classList.add('pt-out');

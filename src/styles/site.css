@@ -1238,3 +1238,11 @@ body.menu-open .sheet{visibility:visible;transition:clip-path .7s cubic-bezier(.
 
 /* Google card: the campaign end card on black, kept centred in every card shape */
 .cs-shots img.endcard,.wk-shots img.endcard{object-position:50% 50%!important}
+
+/* glass menu, done safely: the sheet is solid black while its circle opens or closes (a blur can't be drawn mid-animation,
+   which flashed a grey disc). Once fully open, the glass fades in; on close it turns solid first, then the circle shrinks. */
+.sheet{background-color:var(--black)!important;background-image:none!important;-webkit-backdrop-filter:blur(0px) saturate(100%)!important;backdrop-filter:blur(0px) saturate(100%)!important;
+  transition:background-color .2s ease, -webkit-backdrop-filter .2s ease, backdrop-filter .2s ease, clip-path .7s cubic-bezier(.8,0,.3,1) .3s, visibility 0s linear 1s!important}
+body.menu-open .sheet{background-color:rgba(27,27,26,.62)!important;-webkit-backdrop-filter:blur(26px) saturate(120%)!important;backdrop-filter:blur(26px) saturate(120%)!important;
+  transition:clip-path .7s cubic-bezier(.7,0,.2,1), visibility 0s, background-color .35s ease .7s, -webkit-backdrop-filter .35s ease .7s, backdrop-filter .35s ease .7s!important}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){body.menu-open .sheet{background-color:rgba(27,27,26,.96)!important}}
