@@ -99,6 +99,7 @@ export default function ForCreators() {
               </div>
               <button className="btn btn-black ct-submit" type="submit">Submit</button>
               <p className="ct-err" role="alert" hidden>Please fill in the highlighted fields.</p>
+              <p className="ct-privacy">We only use these details to reply to you. See our <a href="/privacy">privacy policy</a>.</p>
             </form>
           </div>
         </div>

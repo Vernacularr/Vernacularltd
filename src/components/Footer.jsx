@@ -81,7 +81,7 @@ export default function Footer({ current, home = false }) {
           ))}
         </div>
         <div className="foot-legal">
-          <span>© 2026 Vernacular Limited</span>
+          <span>© 2026 Vernacular Limited · <a href="/privacy">Privacy Policy</a></span>
           <span>Brand, Marketing and Studio. Made in Lagos.</span>
         </div>
       </div>

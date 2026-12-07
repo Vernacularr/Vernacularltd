@@ -15,6 +15,7 @@ import CaseRevoo from './pages/CaseRevoo.jsx';
 import CaseIndrive from './pages/CaseIndrive.jsx';
 import CaseGoogle from './pages/CaseGoogle.jsx';
 import CaseAdidas from './pages/CaseAdidas.jsx';
+import Privacy from './pages/Privacy.jsx';
 
 // Any click on an internal link (href starting with "/") plays the page-change animation,
 // then moves to the new page without a full reload.
@@ -65,6 +66,7 @@ export default function App() {
         <Route path="/for-brands" element={<ForBrands />} />
         <Route path="/for-agencies" element={<ForAgencies />} />
         <Route path="/for-creators" element={<ForCreators />} />
+        <Route path="/privacy" element={<Privacy />} />
         <Route path="*" element={<Home />} />
       </Routes>
     </>

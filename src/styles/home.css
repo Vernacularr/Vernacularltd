@@ -839,3 +839,5 @@ body.menu-open .sheet{visibility:visible;transition:clip-path .7s cubic-bezier(.
 body.menu-open .sheet{background-color:rgba(27,27,26,.62)!important;-webkit-backdrop-filter:blur(26px) saturate(120%)!important;backdrop-filter:blur(26px) saturate(120%)!important;
   transition:clip-path .7s cubic-bezier(.7,0,.2,1), visibility 0s, background-color .35s ease .7s, -webkit-backdrop-filter .35s ease .7s, backdrop-filter .35s ease .7s!important}
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){body.menu-open .sheet{background-color:rgba(27,27,26,.96)!important}}
+.foot-legal a{color:inherit;text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px}
+.foot-legal a:hover,.foot-legal a:focus-visible{text-decoration-thickness:2px}

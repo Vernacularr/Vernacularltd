@@ -1246,3 +1246,32 @@ body.menu-open .sheet{visibility:visible;transition:clip-path .7s cubic-bezier(.
 body.menu-open .sheet{background-color:rgba(27,27,26,.62)!important;-webkit-backdrop-filter:blur(26px) saturate(120%)!important;backdrop-filter:blur(26px) saturate(120%)!important;
   transition:clip-path .7s cubic-bezier(.7,0,.2,1), visibility 0s, background-color .35s ease .7s, -webkit-backdrop-filter .35s ease .7s, backdrop-filter .35s ease .7s!important}
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){body.menu-open .sheet{background-color:rgba(27,27,26,.96)!important}}
+.foot-legal a{color:inherit;text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px}
+.foot-legal a:hover,.foot-legal a:focus-visible{text-decoration-thickness:2px}
+
+/* form privacy note */
+.ct-privacy{margin:0;font-size:13.5px;line-height:1.5;color:#6B6761}
+.ct-privacy a{color:inherit;text-underline-offset:3px}
+.ct-privacy a:hover,.ct-privacy a:focus-visible{color:var(--black)}
+
+/* privacy policy */
+.lg-hero .pg-h1{max-width:none}
+.lg-body{padding-block:clamp(64px,9vw,120px)}
+.lg-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.2fr);gap:clamp(32px,6vw,96px);align-items:start}
+.lg-toc{position:sticky;top:110px;display:flex;flex-direction:column;gap:2px;border-left:2px solid var(--cream-2);padding-left:18px}
+.lg-toc a{color:#4A4743;text-decoration:none;font-size:15px;font-weight:500;padding:5px 0;transition:color .2s ease}
+.lg-toc a:hover,.lg-toc a:focus-visible{color:var(--orange)}
+.lg-date{margin:0 0 14px;font-size:13.5px;color:#6B6761}
+.lg-text{max-width:68ch}
+.lg-text section{scroll-margin-top:110px}
+.lg-text section+section{margin-top:clamp(40px,4.5vw,60px)}
+.lg-text h2{font-size:clamp(24px,2.4vw,32px);font-weight:600;letter-spacing:-.02em;line-height:1.15;margin:0 0 16px}
+.lg-text p,.lg-text li{font-size:17px;line-height:1.65;color:#33312E}
+.lg-text p{margin:0 0 14px}
+.lg-text ul{margin:0 0 14px;padding-left:1.2em}
+.lg-text li{margin-bottom:6px}
+.lg-text li::marker{color:var(--orange)}
+.lg-text strong{font-weight:600;color:var(--black)}
+.lg-text a{color:var(--black);text-underline-offset:3px;text-decoration-thickness:1px}
+.lg-text a:hover,.lg-text a:focus-visible{color:var(--orange)}
+@media (max-width:860px){.lg-grid{grid-template-columns:minmax(0,1fr)}.lg-toc{position:static}.lg-text p,.lg-text li{font-size:16px}}
