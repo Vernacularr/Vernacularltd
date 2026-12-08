@@ -56,20 +56,80 @@ async function signedInEmail(url, token) {
   return email && u.app_metadata?.provider === 'google' ? email : null;
 }
 
-function emailBody(r, headline, extra) {
+// brand colours (Vernacular brand guide): black and white lead, orange secondary, extended colours small
+const C = { black: '#171715', white: '#FFFFFF', alabaster: '#F2EEE3', orange: '#F75115', yellow: '#FDC319', green: '#07A11C', cyan: '#12D1EB', blue: '#035BE0', ink: '#45433F', mute: '#6E6B64', line: '#E4E0D5', red: '#C64111' };
+const FONT = "'Outfit',Arial,Helvetica,sans-serif";
+// what kind of email this is: a label and the square that marks it, as on the dashboard
+const TAGS = {
+  submitted: ['New request', C.orange], approved: ['Approved', C.blue], ready: ['Ready to pay', C.yellow],
+  paid: ['Paid', C.green], rejected: ['Not approved', null],
+};
+const day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+function emailBody(r, headline, extra, tag) {
   const link = `${SITE}/team?view=requests&id=${r.id}`;
   const rows = [
-    ['Request', `${ref(r)} · ${kind(r)}`], ['Pay to', r.payee_name], ['Amount', money(r.amount, r.currency)], ['For', r.purpose],
-    r.project && ['Project', r.project], r.needed_by && ['Needed by', r.needed_by], ['Asked by', r.requested_by], ...extra,
+    ['Request', `${ref(r)} · ${kind(r)}`], ['Pay to', r.payee_name], ['For', r.purpose],
+    r.project && ['Project', r.project], r.needed_by && ['Needed by', day(r.needed_by)], ['Asked by', r.requested_by], ...extra,
   ].filter(Boolean);
-  const text = `${headline}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nOpen it: ${link}\n`;
-  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1b1b1a">
-<p style="margin:0 0 16px;font-size:17px">${esc(headline)}</p>
-<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:560px">
-${rows.map(([k, v]) => `<tr><td style="padding:9px 16px 9px 0;vertical-align:top;color:#8e8a83;white-space:nowrap;border-top:1px solid #eee">${esc(k)}</td><td style="padding:9px 0;border-top:1px solid #eee;white-space:pre-wrap">${esc(v)}</td></tr>`).join('\n')}
+  const text = `${headline}\n\nAmount: ${money(r.amount, r.currency)}\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nOpen it: ${link}\n`;
+
+  const [label, colour] = TAGS[tag] || TAGS.submitted;
+  const square = colour
+    ? `<span style="display:inline-block;width:10px;height:10px;background:${colour};vertical-align:middle;margin-right:8px"></span>`
+    : `<span style="display:inline-block;width:8px;height:8px;border:1px solid ${C.red};vertical-align:middle;margin-right:8px"></span>`;
+  // stepped squares, the brand's section-title motif, built from table cells so Gmail keeps them
+  const step = [[null, null, null, C.cyan], [null, null, C.green, null], [null, C.yellow, null, null], [C.orange, null, null, null]];
+  const squares = `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${step.map((row) =>
+    `<tr>${row.map((c) => `<td width="16" height="16" style="width:16px;height:16px;padding:0;font-size:0;line-height:0;${c ? `background:${c}` : ''}">&nbsp;</td>`).join('')}</tr>`).join('')}</table>`;
+
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet"></head>
+<body style="margin:0;padding:0;background:${C.alabaster}">
+<div style="display:none;max-height:0;overflow:hidden">${esc(headline)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:${C.alabaster}">
+<tr><td align="center" style="padding:24px 8px">
+<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};font-family:${FONT};color:${C.black}">
+
+<tr><td style="background:${C.black};padding:0">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+    <td style="padding:28px 24px;vertical-align:bottom">
+      <img src="${SITE}/img/wordmark.png" width="150" height="36" alt="Vernacular" style="display:block;width:150px;height:auto;border:0">
+      <div style="margin-top:6px;font-size:13px;line-height:18px;color:#BDB9AF;font-family:${FONT}">Finance</div>
+    </td>
+    <td align="right" style="padding:0;vertical-align:bottom">${squares}</td>
+  </tr></table>
+</td></tr>
+
+<tr><td style="padding:32px 24px 8px">
+  <div style="font-size:14px;line-height:20px;font-weight:600;color:${C.black}">${square}${esc(label)}</div>
+  <div style="margin-top:18px;font-size:44px;line-height:48px;font-weight:700;letter-spacing:-1px;color:${C.black}">${esc(money(r.amount, r.currency))}</div>
+  <div style="margin-top:6px;font-size:17px;line-height:24px;color:${C.ink}">to ${esc(r.payee_name)}</div>
+  <p style="margin:22px 0 0;font-size:16px;line-height:24px;color:${C.black}">${esc(headline)}</p>
+</td></tr>
+
+<tr><td style="padding:16px 24px 0">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border-top:1.5px solid ${C.black}">
+  ${rows.map(([k, v]) => `<tr>
+    <td style="padding:12px 16px 12px 0;border-bottom:1px solid ${C.line};vertical-align:top;width:32%;font-size:14px;line-height:20px;color:${C.mute}">${esc(k)}</td>
+    <td style="padding:12px 0;border-bottom:1px solid ${C.line};vertical-align:top;font-size:14px;line-height:20px;color:${C.black};white-space:pre-wrap;word-break:break-word">${esc(v)}</td></tr>`).join('')}
+  </table>
+</td></tr>
+
+<tr><td style="padding:28px 24px 36px">
+  <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+    <td style="background:${C.black};border-radius:4px"><a href="${esc(link)}" style="display:inline-block;padding:14px 22px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">Open the request</a></td>
+  </tr></table>
+</td></tr>
+
+<tr><td style="background:${C.alabaster};padding:18px 24px;border-top:1px solid ${C.line}">
+  <div style="font-size:12px;line-height:18px;color:${C.mute}">Sent by the Vernacular team dashboard. Reply to this email to reach the person who sent it.</div>
+</td></tr>
+
 </table>
-<p style="margin:22px 0 0"><a href="${esc(link)}" style="display:inline-block;background:#1b1b1a;color:#f2eee4;text-decoration:none;padding:10px 16px;border-radius:6px;font-size:14px">Open the request</a></p>
-</div>`;
+</td></tr></table>
+</body></html>`;
   return { text, html };
 }
 
@@ -103,7 +163,7 @@ export default async function handler(req, res) {
       mails.push({
         to: [FINANCE_INBOX],
         subject: `${kind(r)} request: ${money(r.amount, r.currency)} to ${r.payee_name}`,
-        headline: `${name(me)} is asking for ${money(r.amount, r.currency)}. It needs approval.`,
+        headline: `${name(me)} is asking for ${money(r.amount, r.currency)}. It needs approval.`, tag: 'submitted',
         attachments: files.out,
         extra: [['Evidence', files.out.length ? `${files.out.length} file${files.out.length > 1 ? 's' : ''} attached` + (files.missing ? `, ${files.missing} more in the dashboard` : '') : files.missing ? 'In the dashboard' : 'None attached']],
       });
@@ -114,7 +174,7 @@ export default async function handler(req, res) {
       const word = { approved: 'approved', rejected: 'not approved', paid: 'paid' }[r.status];
       const mail = {
         to: [r.requested_by], subject: `Your request ${ref(r)} was ${word}`,
-        headline: `Your request for ${money(r.amount, r.currency)} to ${r.payee_name} was ${word}.`, extra: [],
+        headline: `Your request for ${money(r.amount, r.currency)} to ${r.payee_name} was ${word}.`, extra: [], tag: r.status,
       };
       if (r.review_note) mail.extra.push([r.status === 'rejected' ? 'Reason' : 'Note', r.review_note]);
       if (r.status === 'approved') mail.headline += ' Finance will pay it and send you the receipt.';
@@ -132,7 +192,7 @@ export default async function handler(req, res) {
         mails.push({
           to: [...new Set([FINANCE_INBOX, ...payers.filter((e) => e !== me)])],
           subject: `Ready to pay: ${money(r.amount, r.currency)} to ${r.payee_name} (${ref(r)})`,
-          headline: `${name(me)} approved this request. Pay it, then upload the receipt and mark it paid in the dashboard.`,
+          headline: `${name(me)} approved this request. Pay it, then upload the receipt and mark it paid in the dashboard.`, tag: 'ready',
           extra: [['Approved by', me], ...(r.review_note ? [['Note', r.review_note]] : [])],
         });
       }
@@ -141,7 +201,7 @@ export default async function handler(req, res) {
     let sent = 0;
     for (const m of mails) {
       if (!m.to.length) continue;
-      const { text, html } = emailBody(r, m.headline, m.extra || []);
+      const { text, html } = emailBody(r, m.headline, m.extra || [], m.tag);
       const out = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
