@@ -4,7 +4,8 @@
 --
 -- Who can do what is set per person in finance_access (managed by approvers on the dashboard):
 --   can_request  sees the Finance section, asks for money, sees only their own requests
---   can_approve  sees every request, approves or rejects, marks paid, manages who has access
+--   can_approve  sees every request, approves or rejects, manages who has access
+--   can_pay      sees every request, pays approved ones: only they can upload the receipt and mark paid
 --   can_invoice  makes and sees invoices
 --   not listed   sees no Finance section at all
 -- Nobody approves their own request, and requests are cancelled rather than deleted.
@@ -15,28 +16,35 @@ create table if not exists public.finance_access (
   can_request  boolean not null default true,
   can_approve  boolean not null default false,
   can_invoice  boolean not null default false,
+  can_pay      boolean not null default false,
   added_by     text,
   added_at     timestamptz not null default now(),
   updated_at   timestamptz not null default now()
 );
-insert into public.finance_access (email, can_request, can_approve, can_invoice, added_by)
-values ('chris@vernacularltd.com', true, true, true, 'setup') on conflict do nothing;
+alter table public.finance_access add column if not exists can_pay boolean not null default false;
+insert into public.finance_access (email, can_request, can_approve, can_invoice, can_pay, added_by)
+values ('chris@vernacularltd.com', true, true, true, true, 'setup') on conflict do nothing;
+-- when the Pay right is first added, chris pays until someone else is given it
+update public.finance_access set can_pay = true
+  where email = 'chris@vernacularltd.com' and not exists (select 1 from public.finance_access where can_pay);
 
 create or replace function public.finance_can(what text) returns boolean
 language sql stable security definer set search_path = public as $$
   select public.is_team() and exists (
     select 1 from public.finance_access a where a.email = public.current_email()
-      and case what when 'request' then a.can_request or a.can_approve
+      and case what when 'request' then a.can_request or a.can_approve or a.can_pay
                     when 'approve' then a.can_approve
+                    when 'pay'     then a.can_pay
                     when 'invoice' then a.can_invoice else false end)
 $$;
+-- approvers and payers both see every request
 create or replace function public.is_finance() returns boolean
-language sql stable as $$ select public.finance_can('approve') $$;
+language sql stable as $$ select public.finance_can('approve') or public.finance_can('pay') $$;
 revoke all on function public.finance_can(text) from public, anon;
 revoke all on function public.is_finance() from public, anon;
 grant execute on function public.finance_can(text), public.is_finance() to authenticated, service_role;
 
--- there must always be someone who can approve
+-- there must always be someone who can approve and someone who can pay
 create or replace function public.finance_access_guard() returns trigger
 language plpgsql as $$
 begin
@@ -48,6 +56,10 @@ begin
   if old.can_approve and (tg_op = 'DELETE' or not new.can_approve)
      and not exists (select 1 from public.finance_access a where a.can_approve and a.email <> old.email) then
     raise exception 'Give someone else approval rights first. There must always be one approver.';
+  end if;
+  if old.can_pay and (tg_op = 'DELETE' or not new.can_pay)
+     and not exists (select 1 from public.finance_access a where a.can_pay and a.email <> old.email) then
+    raise exception 'Give someone else the Pay right first. There must always be one person who pays.';
   end if;
   if tg_op = 'DELETE' then return old; end if;
   new.email := old.email; new.added_by := old.added_by; new.added_at := old.added_at; new.updated_at := now();
@@ -134,7 +146,8 @@ create or replace function public.money_requests_change() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
   me  text := coalesce(public.current_email(), 'system');
-  fin boolean := public.is_finance();
+  can_approve boolean := public.finance_can('approve');
+  can_pay     boolean := public.finance_can('pay');
 begin
   if auth.role() = 'authenticated' then
     if new.requested_by is distinct from old.requested_by or new.type is distinct from old.type or new.ref is distinct from old.ref then
@@ -147,16 +160,16 @@ begin
           raise exception 'Only the person who asked can cancel, and only while it is waiting for approval';
         end if;
       elsif new.status in ('approved', 'rejected') then
-        if not fin then raise exception 'Only finance can approve or reject requests'; end if;
-        if old.requested_by = me then raise exception 'Someone else in finance has to approve your own request'; end if;
+        if not can_approve then raise exception 'Only an approver can approve or reject requests'; end if;
+        if old.requested_by = me then raise exception 'Someone else has to approve your own request'; end if;
         if old.status <> 'pending' then raise exception 'Only requests waiting for approval can be approved or rejected'; end if;
         if new.status = 'rejected' and coalesce(trim(new.review_note), '') = '' then
           raise exception 'Give a reason when rejecting a request';
         end if;
         new.reviewed_by := me; new.reviewed_at := now();
       elsif new.status = 'paid' then
-        if not fin then raise exception 'Only finance can mark a request as paid'; end if;
-        if old.status <> 'approved' then raise exception 'Approve the request before marking it paid'; end if;
+        if not can_pay then raise exception 'Only finance can mark a request as paid'; end if;
+        if old.status <> 'approved' then raise exception 'It has to be approved before finance can pay it'; end if;
         if not exists (select 1 from public.request_files f where f.request_id = old.id and f.kind = 'proof') then
           raise exception 'Attach the payment receipt before marking it paid';
         end if;
@@ -277,7 +290,7 @@ drop policy if exists "approvers manage access" on public.finance_access;
 create policy "see own access or all if approver" on public.finance_access for select to authenticated
   using (public.is_team() and (email = public.current_email() or public.is_finance()));
 create policy "approvers manage access" on public.finance_access for all to authenticated
-  using (public.is_finance()) with check (public.is_finance());
+  using (public.finance_can('approve')) with check (public.finance_can('approve'));
 
 drop policy if exists "see own or all if finance" on public.money_requests;
 drop policy if exists "team asks for money" on public.money_requests;
@@ -307,7 +320,9 @@ create policy "read request files" on public.request_files for select to authent
   using (exists (select 1 from public.money_requests r where r.id = request_id));
 create policy "add request files" on public.request_files for insert to authenticated
   with check (exists (select 1 from public.money_requests r where r.id = request_id
-    and ((r.requested_by = public.current_email() and r.status = 'pending') or public.is_finance())));
+    and case kind
+      when 'proof' then public.finance_can('pay') and r.status = 'approved'   -- only finance uploads the receipt
+      else (r.requested_by = public.current_email() and r.status = 'pending') or public.is_finance() end));
 
 drop policy if exists "team reads invoices" on public.invoices;
 drop policy if exists "team creates invoices" on public.invoices;
@@ -491,21 +506,22 @@ revoke all on function public.log_invoice_download(uuid) from public, anon;
 grant execute on function public.log_invoice_download(uuid) to authenticated;
 
 -- finance access
-create or replace function public.rights_text(r boolean, a boolean, i boolean) returns text
+drop function if exists public.rights_text(boolean, boolean, boolean);
+create or replace function public.rights_text(r boolean, a boolean, p boolean, i boolean) returns text
 language sql immutable as $$
-  select coalesce(nullif(concat_ws(', ', case when r or a then 'Ask for money' end, case when a then 'See all and approve' end,
-                                         case when i then 'Invoices' end), ''), 'nothing')
+  select coalesce(nullif(concat_ws(', ', case when r or a or p then 'Ask for money' end, case when a then 'Approve' end,
+                                         case when p then 'Pay' end, case when i then 'Invoices' end), ''), 'nothing')
 $$;
 create or replace function public.audit_access() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
   if tg_op = 'INSERT' then
-    perform public.audit('access', 'access_added', null, new.email, 'Gave Finance access: ' || public.rights_text(new.can_request, new.can_approve, new.can_invoice));
+    perform public.audit('access', 'access_added', null, new.email, 'Gave Finance access: ' || public.rights_text(new.can_request, new.can_approve, new.can_pay, new.can_invoice));
   elsif tg_op = 'DELETE' then
-    perform public.audit('access', 'access_removed', null, old.email, 'Removed Finance access (had: ' || public.rights_text(old.can_request, old.can_approve, old.can_invoice) || ')');
-  elsif (new.can_request, new.can_approve, new.can_invoice) is distinct from (old.can_request, old.can_approve, old.can_invoice) then
+    perform public.audit('access', 'access_removed', null, old.email, 'Removed Finance access (had: ' || public.rights_text(old.can_request, old.can_approve, old.can_pay, old.can_invoice) || ')');
+  elsif (new.can_request, new.can_approve, new.can_pay, new.can_invoice) is distinct from (old.can_request, old.can_approve, old.can_pay, old.can_invoice) then
     perform public.audit('access', 'access_changed', null, new.email, 'Changed Finance access from '
-      || public.rights_text(old.can_request, old.can_approve, old.can_invoice) || ' to ' || public.rights_text(new.can_request, new.can_approve, new.can_invoice));
+      || public.rights_text(old.can_request, old.can_approve, old.can_pay, old.can_invoice) || ' to ' || public.rights_text(new.can_request, new.can_approve, new.can_pay, new.can_invoice));
   end if;
   return null;
 end $$;

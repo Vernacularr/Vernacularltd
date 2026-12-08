@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getApi, isTeamEmail, TEAM_DOMAIN } from './api.js';
 import { fmtDate, ago, who } from './shared.js';
-import Requests from './Requests.jsx';
+import Requests, { waitingOn } from './Requests.jsx';
 import Invoices from './Invoices.jsx';
 import Activity from './Activity.jsx';
 import './team.css';
@@ -125,18 +125,18 @@ function Dashboard({ api, me }) {
   const [navOpen, setNavOpen] = useState(false);
   const [access, setAccess] = useState(null); // null while checking
   const [reqCount, setReqCount] = useState(0);
-  const finance = !!access?.approve;
+  const finance = !!(access?.approve || access?.pay); // approvers and payers see every request
 
-  // Finance is only shown to people given access. Approvers see every request; others see their own.
+  // Finance is only shown to people given access. Approvers and payers see every request; others see their own.
   useEffect(() => {
     api.myAccess().then((a) => {
       setAccess(a);
-      if (a.request) api.requests.list().then((rs) => setReqCount(rs.filter((r) => r.status === 'pending' && (!a.approve || r.requested_by !== me.email)).length)).catch(() => {});
-    }).catch(() => setAccess({ request: false, approve: false, invoice: false }));
+      if (a.request) api.requests.list().then((rs) => setReqCount(waitingOn(rs, a, me.email))).catch(() => {});
+    }).catch(() => setAccess({ request: false, approve: false, pay: false, invoice: false }));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // someone without access who follows a Finance link lands on enquiries
-  const allowed = { enquiries: true, requests: !!access?.request, invoices: !!access?.invoice, activity: !!access?.approve };
+  const allowed = { enquiries: true, requests: !!access?.request, invoices: !!access?.invoice, activity: finance };
   useEffect(() => { if (access && !allowed[view]) go('enquiries'); }, [access]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const go = (v, k, id) => {
@@ -219,7 +219,7 @@ function Dashboard({ api, me }) {
           {access?.request && (
             <button type="button" className={view === 'requests' ? 'on' : ''} aria-current={view === 'requests' ? 'page' : undefined} onClick={() => go('requests')}>
               <span>{finance ? 'Money requests' : 'My requests'}</span>
-              {reqCount > 0 && <b title={finance ? `${reqCount} waiting for your approval` : `${reqCount} waiting for approval`}>{reqCount}</b>}
+              {reqCount > 0 && <b title={finance ? `${reqCount} waiting for you` : `${reqCount} waiting for approval`}>{reqCount}</b>}
             </button>
           )}
           {access?.invoice && (
@@ -227,8 +227,8 @@ function Dashboard({ api, me }) {
               <span>Invoices</span>
             </button>
           )}
-          {access?.approve && <span className="tm-nav-label">Admin</span>}
-          {access?.approve && (
+          {finance && <span className="tm-nav-label">Admin</span>}
+          {finance && (
             <button type="button" className={view === 'activity' ? 'on' : ''} aria-current={view === 'activity' ? 'page' : undefined} onClick={() => go('activity')}>
               <span>Activity log</span>
             </button>
@@ -242,8 +242,8 @@ function Dashboard({ api, me }) {
       </aside>
 
       {view !== 'enquiries' && !access && <main className="tm-main"><p className="tm-empty">Loading…</p></main>}
-      {view === 'requests' && access?.request && <Requests api={api} me={me} finance={finance} onCount={setReqCount} menuButton={menuButton} />}
-      {view === 'activity' && access?.approve && <Activity api={api} menuButton={menuButton} onOpen={(v, id) => go(v, null, id)} />}
+      {view === 'requests' && access?.request && <Requests api={api} me={me} access={access} onCount={setReqCount} menuButton={menuButton} />}
+      {view === 'activity' && finance && <Activity api={api} menuButton={menuButton} onOpen={(v, id) => go(v, null, id)} />}
       {view === 'invoices' && access?.invoice && <Invoices api={api} me={me} menuButton={menuButton} />}
       {view === 'enquiries' && <main className="tm-main">
         <header className="tm-head">

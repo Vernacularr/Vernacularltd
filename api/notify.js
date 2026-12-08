@@ -1,10 +1,11 @@
-// Finance emails. The dashboard calls this after someone asks for money (finance is told) and after
-// finance approves, rejects or pays a request (the requester is told). The caller proves who they are
+// Finance emails. The dashboard calls this after someone asks for money (approvers are told), after an
+// approver approves or rejects it (the requester is told, and finance when it is ready to pay), and after
+// finance pays it (the requester gets the receipt). The caller proves who they are
 // with their sign-in token; the request itself is read from the database, never trusted from the browser.
 // Uses the same environment variables as api/enquiry.js: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY.
 
 const FROM = 'Vernacular Finance <website@vernacularltd.com>';
-const FINANCE_INBOX = (process.env.FINANCE_INBOX || 'cowries@vernacularltd.com').toLowerCase(); // gets every new request and every payment
+const FINANCE_INBOX = (process.env.FINANCE_INBOX || 'cowries@vernacularltd.com').toLowerCase(); // told when a request is ready to pay, and copied on every payment
 const MAX_ATTACH = 25 * 1024 * 1024; // keep emails well under Resend's 40 MB limit
 const SITE = 'https://www.vernacularltd.com';
 const DOMAIN = '@vernacularltd.com';
@@ -89,44 +90,66 @@ export default async function handler(req, res) {
   try {
     const [r] = await store.get(`money_requests?id=eq.${id}&select=*`);
     if (!r) return res.status(404).json({ ok: false });
-    const finance = (await store.get('finance_access?can_approve=eq.true&select=email')).map((f) => f.email);
+    const access = await store.get('finance_access?select=email,can_approve,can_pay');
+    const approvers = access.filter((a) => a.can_approve).map((a) => a.email);
+    const payers = access.filter((a) => a.can_pay).map((a) => a.email);
 
-    let to, cc = [], subject, headline, extra = [], attachments = [];
+    const mails = []; // { to, cc, subject, headline, extra, attachments }
     if (event === 'submitted') {
       if (r.requested_by !== me || r.status !== 'pending') return res.status(403).json({ ok: false });
-      // the finance inbox, plus every approver except the person asking
-      to = [...new Set([FINANCE_INBOX, ...finance.filter((e) => e !== me)])];
-      subject = `${kind(r)} request: ${money(r.amount, r.currency)} to ${r.payee_name}`;
-      headline = `${name(me)} is asking for ${money(r.amount, r.currency)}. It needs approval.`;
+      // every approver except the person asking; finance hears about it once it is approved
       const files = await store.attachments(r.id, 'evidence');
-      attachments = files.out;
-      extra.push(['Evidence', files.out.length ? `${files.out.length} file${files.out.length > 1 ? 's' : ''} attached` + (files.missing ? `, ${files.missing} more in the dashboard` : '') : files.missing ? 'In the dashboard' : 'None attached']);
+      mails.push({
+        to: approvers.filter((e) => e !== me),
+        subject: `${kind(r)} request: ${money(r.amount, r.currency)} to ${r.payee_name}`,
+        headline: `${name(me)} is asking for ${money(r.amount, r.currency)}. It needs approval.`,
+        attachments: files.out,
+        extra: [['Evidence', files.out.length ? `${files.out.length} file${files.out.length > 1 ? 's' : ''} attached` + (files.missing ? `, ${files.missing} more in the dashboard` : '') : files.missing ? 'In the dashboard' : 'None attached']],
+      });
     } else {
-      if (!finance.includes(me) || !['approved', 'rejected', 'paid'].includes(r.status)) return res.status(403).json({ ok: false });
-      to = [r.requested_by];
+      // approvers approve or reject; only finance marks paid
+      const allowed = r.status === 'paid' ? payers.includes(me) : ['approved', 'rejected'].includes(r.status) && approvers.includes(me);
+      if (!allowed) return res.status(403).json({ ok: false });
       const word = { approved: 'approved', rejected: 'not approved', paid: 'paid' }[r.status];
-      subject = `Your request ${ref(r)} was ${word}`;
-      headline = `Your request for ${money(r.amount, r.currency)} to ${r.payee_name} was ${word}.`;
-      if (r.review_note) extra.push([r.status === 'rejected' ? 'Reason' : 'Note', r.review_note]);
+      const mail = {
+        to: [r.requested_by], subject: `Your request ${ref(r)} was ${word}`,
+        headline: `Your request for ${money(r.amount, r.currency)} to ${r.payee_name} was ${word}.`, extra: [],
+      };
+      if (r.review_note) mail.extra.push([r.status === 'rejected' ? 'Reason' : 'Note', r.review_note]);
+      if (r.status === 'approved') mail.headline += ' Finance will pay it and send you the receipt.';
       if (r.status === 'paid') {
-        if (r.payment_ref) extra.push(['Transfer reference', r.payment_ref]);
+        if (r.payment_ref) mail.extra.push(['Transfer reference', r.payment_ref]);
         const files = await store.attachments(r.id, 'proof');
-        attachments = files.out;
-        extra.push(['Payment receipt', files.out.length ? 'Attached' + (files.missing ? `, ${files.missing} more in the dashboard` : '') : 'In the dashboard']);
-        if (r.requested_by !== FINANCE_INBOX) cc = [FINANCE_INBOX]; // so the finance inbox keeps a copy of every payment
-        headline = `Your request for ${money(r.amount, r.currency)} to ${r.payee_name} has been paid. The payment receipt is attached.`;
+        mail.attachments = files.out;
+        mail.extra.push(['Payment receipt', files.out.length ? 'Attached' + (files.missing ? `, ${files.missing} more in the dashboard` : '') : 'In the dashboard']);
+        if (r.requested_by !== FINANCE_INBOX) mail.cc = [FINANCE_INBOX]; // so the finance inbox keeps a copy of every payment
+        mail.headline = `Your request for ${money(r.amount, r.currency)} to ${r.payee_name} has been paid. The payment receipt is attached.`;
+      }
+      mails.push(mail);
+      if (r.status === 'approved') {
+        // tell finance it is ready to pay
+        mails.push({
+          to: [...new Set([FINANCE_INBOX, ...payers.filter((e) => e !== me)])],
+          subject: `Ready to pay: ${money(r.amount, r.currency)} to ${r.payee_name} (${ref(r)})`,
+          headline: `${name(me)} approved this request. Pay it, then upload the receipt and mark it paid in the dashboard.`,
+          extra: [['Approved by', me], ...(r.review_note ? [['Note', r.review_note]] : [])],
+        });
       }
     }
-    if (!to.length) return res.status(200).json({ ok: true, sent: 0 });
 
-    const { text, html } = emailBody(r, headline, extra);
-    const sent = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: FROM, to, ...(cc.length ? { cc } : {}), subject: subject.slice(0, 150), text, html, reply_to: me, ...(attachments.length ? { attachments } : {}) }),
-    });
-    if (!sent.ok) throw new Error(`Resend ${sent.status}: ${await sent.text().catch(() => '')}`);
-    return res.status(200).json({ ok: true, sent: to.length });
+    let sent = 0;
+    for (const m of mails) {
+      if (!m.to.length) continue;
+      const { text, html } = emailBody(r, m.headline, m.extra || []);
+      const out = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: FROM, to: m.to, ...(m.cc?.length ? { cc: m.cc } : {}), subject: m.subject.slice(0, 150), text, html, reply_to: me, ...(m.attachments?.length ? { attachments: m.attachments } : {}) }),
+      });
+      if (!out.ok) throw new Error(`Resend ${out.status}: ${await out.text().catch(() => '')}`);
+      sent += m.to.length;
+    }
+    return res.status(200).json({ ok: true, sent });
   } catch (e) {
     console.error('Finance email failed', e);
     return res.status(502).json({ ok: false });

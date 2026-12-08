@@ -37,12 +37,12 @@ function realApi() {
     async members() { return must(await sb.rpc('team_members')); },
 
     // ── finance ──
-    // what this person can do in Finance: { request, approve, invoice }, all false if they aren't listed
+    // what this person can do in Finance: { request, approve, pay, invoice }, all false if they aren't listed
     async myAccess() {
       const { data } = await sb.auth.getSession();
       const email = data.session?.user?.email?.toLowerCase();
       const a = must(await sb.from('finance_access').select('*').eq('email', email).maybeSingle());
-      return { request: !!(a?.can_request || a?.can_approve), approve: !!a?.can_approve, invoice: !!a?.can_invoice };
+      return { request: !!(a?.can_request || a?.can_approve || a?.can_pay), approve: !!a?.can_approve, pay: !!a?.can_pay, invoice: !!a?.can_invoice };
     },
     async notify(event, id) {
       // emails finance about a new request, or the requester about a decision (api/notify.js)

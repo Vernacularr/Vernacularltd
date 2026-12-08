@@ -20,10 +20,17 @@ function totalsByCurrency(list) {
   return Object.entries(t).map(([c, v]) => money(v, c)).join(' + ');
 }
 
-export default function Requests({ api, me, finance, onCount, menuButton }) {
+// how many requests are waiting on this person: approvers approve pending ones (not their own),
+// finance pays approved ones, everyone else is waiting on their own pending requests
+export const waitingOn = (rows, a, me) => rows.filter((r) => (a.approve && r.status === 'pending' && r.requested_by !== me)
+  || (a.pay && r.status === 'approved') || (!a.approve && !a.pay && r.status === 'pending')).length;
+
+export default function Requests({ api, me, access, onCount, menuButton }) {
+  const finance = access.approve || access.pay; // both see every request
+  const firstFilter = access.approve ? 'review' : access.pay ? 'topay' : 'open';
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
-  const [filter, setFilter] = useState(finance ? 'review' : 'open');
+  const [filter, setFilter] = useState(firstFilter);
   const [q, setQ] = useState('');
   const [openId, setOpenId] = useUrlId();
   const [creating, setCreating] = useState(false);
@@ -38,8 +45,8 @@ export default function Requests({ api, me, finance, onCount, menuButton }) {
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setFilter(finance ? 'review' : 'open'); }, [finance]);
-  useEffect(() => { if (rows) onCount(rows.filter((r) => r.status === 'pending' && (finance ? r.requested_by !== me.email : true)).length); }, [rows, finance]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setFilter(firstFilter); }, [firstFilter]);
+  useEffect(() => { if (rows) onCount(waitingOn(rows, access, me.email)); }, [rows, access]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -71,7 +78,7 @@ export default function Requests({ api, me, finance, onCount, menuButton }) {
           <h1>{finance ? 'Money requests' : 'My requests'}</h1>
           <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
           <div className="tm-head-actions">
-            {finance && <button type="button" className="tm-btn" onClick={() => { setApprovers(true); setCreating(false); setOpenId(null); }}>Finance access</button>}
+            {access.approve && <button type="button" className="tm-btn" onClick={() => { setApprovers(true); setCreating(false); setOpenId(null); }}>Finance access</button>}
             <button type="button" className="tm-btn tm-btn-dark" onClick={() => { setCreating(true); setApprovers(false); setOpenId(null); }}>New request</button>
           </div>
         </header>
@@ -96,7 +103,7 @@ export default function Requests({ api, me, finance, onCount, menuButton }) {
         {!rows && !error && <p className="tm-empty">Loading requests…</p>}
         {rows && !shown.length && (
           <div className="tm-empty">
-            <p>{rows.length ? 'Nothing here right now.' : 'No requests yet. Ask for a payment or a refund and finance will review it.'}</p>
+            <p>{rows.length ? 'Nothing here right now.' : 'No requests yet. Ask for a payment or a refund and an approver will review it.'}</p>
             {!rows.length && <button type="button" className="tm-btn tm-btn-dark" onClick={() => setCreating(true)}>New request</button>}
           </div>
         )}
@@ -135,7 +142,7 @@ export default function Requests({ api, me, finance, onCount, menuButton }) {
 
       {creating && <NewRequest api={api} me={me} onClose={() => setCreating(false)} onCreated={(r) => { setRows((rs) => [r, ...(rs || [])]); setCreating(false); setOpenId(r.id); }} />}
       {approvers && <Approvers api={api} me={me} onClose={() => setApprovers(false)} />}
-      {open && !creating && !approvers && <RequestPanel key={open.id} api={api} row={open} me={me} finance={finance} onChange={patchRow} onClose={() => setOpenId(null)} />}
+      {open && !creating && !approvers && <RequestPanel key={open.id} api={api} row={open} me={me} access={access} onChange={patchRow} onClose={() => setOpenId(null)} />}
     </>
   );
 }
@@ -281,7 +288,8 @@ function NewRequest({ api, me, onClose, onCreated }) {
 }
 
 // ── One request ─────────────────────────────────────────────────────────────────────────────
-function RequestPanel({ api, row, me, finance, onChange, onClose }) {
+function RequestPanel({ api, row, me, access, onChange, onClose }) {
+  const finance = access.approve || access.pay;
   const [notes, setNotes] = useState(null);
   const [files, setFiles] = useState(null);
   const [draft, setDraft] = useState('');
@@ -298,8 +306,8 @@ function RequestPanel({ api, row, me, finance, onChange, onClose }) {
   useEffect(() => { loadNotes(); loadFiles(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const mine = row.requested_by === me.email;
-  const canDecide = finance && row.status === 'pending' && !mine;
-  const canPay = finance && row.status === 'approved';
+  const canDecide = access.approve && row.status === 'pending' && !mine; // approvers approve or reject
+  const canPay = access.pay && row.status === 'approved'; // only finance pays, and only once it is approved
   const canAddEvidence = (mine && row.status === 'pending') || finance;
 
   const act = async (patch, email) => {
@@ -384,9 +392,9 @@ function RequestPanel({ api, row, me, finance, onChange, onClose }) {
           </div>
         </div>
       )}
-      {finance && row.status === 'pending' && mine && <p className="fx-hint">This is your own request, so someone else in finance has to approve it.</p>}
-      {!finance && row.status === 'pending' && <p className="fx-hint">Waiting for finance to review it.</p>}
-      {!finance && row.status === 'approved' && <p className="fx-hint">Approved by {who(row.reviewed_by)}. Finance will pay it and mark it paid here.</p>}
+      {access.approve && row.status === 'pending' && mine && <p className="fx-hint">This is your own request, so another approver has to approve it.</p>}
+      {!access.approve && row.status === 'pending' && <p className="fx-hint">Waiting for an approver. Finance can only pay it once it is approved.</p>}
+      {!access.pay && row.status === 'approved' && <p className="fx-hint">Approved by {who(row.reviewed_by)}. Waiting for finance to pay it and upload the receipt.</p>}
 
       {canPay && (
         <div className="fx-decide">
@@ -509,7 +517,8 @@ function FileGrid({ files }) {
 // ── Who can use Finance ─────────────────────────────────────────────────────────────────────
 const RIGHTS = [
   ['can_request', 'Ask for money', 'Sees Finance and their own requests'],
-  ['can_approve', 'See all and approve', 'Sees every request, approves, pays, manages access'],
+  ['can_approve', 'Approve', 'Sees every request, approves or rejects, manages access'],
+  ['can_pay', 'Pay', 'Finance: sees every request, pays approved ones, uploads the receipt'],
   ['can_invoice', 'Invoices', 'Makes and sees invoices'],
 ];
 function Approvers({ api, me, onClose }) {
@@ -533,7 +542,7 @@ function Approvers({ api, me, onClose }) {
   const toggle = async (a, key) => {
     setBusy(a.email + key); setErr('');
     const patch = { [key]: !a[key] };
-    if (key === 'can_approve' && !a[key]) patch.can_request = true; // approvers can always ask too
+    if ((key === 'can_approve' || key === 'can_pay') && !a[key]) patch.can_request = true; // approvers and finance can always ask too
     try { const next = await api.access.update(a.email, patch); setList((l) => l.map((x) => (x.email === a.email ? next : x))); } catch (e) { setErr(e.message); }
     setBusy('');
   };
@@ -543,6 +552,7 @@ function Approvers({ api, me, onClose }) {
     try { await api.access.remove(a.email); load(); } catch (e) { setErr(e.message); }
   };
   const approvers = (list || []).filter((a) => a.can_approve).length;
+  const payers = (list || []).filter((a) => a.can_pay).length;
   const others = members.filter((m) => !list?.some((a) => a.email === m.email));
 
   return (
@@ -569,9 +579,9 @@ function Approvers({ api, me, onClose }) {
               </div>
               <div className="fx-rights">
                 {RIGHTS.map(([k, label, hint]) => {
-                  const locked = k === 'can_request' && a.can_approve;
+                  const locked = k === 'can_request' && (a.can_approve || a.can_pay);
                   return (
-                    <label key={k} className={a[k] || locked ? 'on' : ''} title={locked ? 'Approvers can always ask for money' : hint}>
+                    <label key={k} className={a[k] || locked ? 'on' : ''} title={locked ? 'Approvers and finance can always ask for money' : hint}>
                       <input type="checkbox" checked={!!(a[k] || locked)} disabled={locked || busy === a.email + k} onChange={() => toggle(a, k)} />
                       <span>{label}</span>
                     </label>
@@ -582,7 +592,8 @@ function Approvers({ api, me, onClose }) {
           ))}
         </ul>
       )}
-      {approvers === 1 && <p className="fx-hint">With one approver, their own requests can't be approved. Tick "See all and approve" for a second person.</p>}
+      {approvers === 1 && <p className="fx-hint">With one approver, their own requests can't be approved. Tick "Approve" for a second person.</p>}
+      {list && payers === 0 && <p className="fx-hint">Nobody can pay approved requests yet. Tick "Pay" for the person in finance.</p>}
       <dl className="fx-legend">
         {RIGHTS.map(([k, label, hint]) => <div key={k}><dt>{label}</dt><dd>{hint}</dd></div>)}
       </dl>

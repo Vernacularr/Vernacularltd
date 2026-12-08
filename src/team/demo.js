@@ -39,8 +39,9 @@ export function demoApi() {
     async addNote(id, body) { const n = { id: crypto.randomUUID(), created_at: new Date().toISOString(), author: me.user.email, kind: 'note', body }; (notes[id] ||= []).push(n); return wait(n); },
     async removeNote(nid) { for (const k in notes) notes[k] = notes[k].filter((n) => n.id !== nid); return wait(); },
     members: () => wait([{ email: 'chris@vernacularltd.com', name: 'Chris' }, { email: 'tolu@vernacularltd.com', name: 'Tolu' }]),
-    // try other access levels with /team?demo&as=staff (asks only), &as=none (no Finance), &as=invoices
-    myAccess: () => wait(DEMO_ACCESS[new URLSearchParams(window.location.search).get('as')] || DEMO_ACCESS.approver),
+    // try other access levels with /team?demo&as=approver (approves only), &as=finance (pays only),
+    // &as=staff (asks only), &as=none (no Finance), &as=invoices; no &as= has every right
+    myAccess: () => wait(DEMO_ACCESS[new URLSearchParams(window.location.search).get('as')] || DEMO_ACCESS.all),
     notify: () => wait(),
     requests: financeDemo(me.user.email, wait),
     access: accessDemo(wait),
@@ -72,7 +73,7 @@ function financeDemo(me, wait) {
   return {
     list: () => {
       const as = new URLSearchParams(window.location.search).get('as');
-      return wait(rows.filter((r) => !as || as === 'approver' || r.requested_by === me).map((r) => ({ ...r })));
+      return wait(rows.filter((r) => !as || ['all', 'approver', 'finance'].includes(as) || r.requested_by === me).map((r) => ({ ...r })));
     },
     async create(o) {
       const r = req({ ...o, created_at: new Date().toISOString(), requested_by: me, payee_type: o.type === 'refund' ? 'staff' : o.payee_type });
@@ -83,7 +84,11 @@ function financeDemo(me, wait) {
       const r = rows.find((x) => x.id === id);
       const now = new Date().toISOString();
       if (patch.status && patch.status !== r.status) {
-        if (['approved', 'rejected'].includes(patch.status) && r.requested_by === me) throw new Error('Someone else in finance has to approve your own request');
+        const a = DEMO_ACCESS[new URLSearchParams(window.location.search).get('as')] || DEMO_ACCESS.all;
+        if (['approved', 'rejected'].includes(patch.status) && !a.approve) throw new Error('Only an approver can approve or reject requests');
+        if (patch.status === 'paid' && !a.pay) throw new Error('Only finance can mark a request as paid');
+        if (patch.status === 'paid' && r.status !== 'approved') throw new Error('It has to be approved before finance can pay it');
+        if (['approved', 'rejected'].includes(patch.status) && r.requested_by === me) throw new Error('Someone else has to approve your own request');
         if (patch.status === 'rejected' && !patch.review_note?.trim()) throw new Error('Give a reason when rejecting a request');
         if (['approved', 'rejected'].includes(patch.status)) Object.assign(r, { reviewed_by: me, reviewed_at: now });
         if (patch.status === 'paid') {
@@ -108,26 +113,32 @@ function financeDemo(me, wait) {
 }
 
 const DEMO_ACCESS = {
-  approver: { request: true, approve: true, invoice: true },
+  all: { request: true, approve: true, pay: true, invoice: true },
+  approver: { request: true, approve: true, pay: false, invoice: false },
+  finance: { request: true, approve: false, pay: true, invoice: true },
   staff: { request: true, approve: false, invoice: false },
   invoices: { request: false, approve: false, invoice: true },
   none: { request: false, approve: false, invoice: false },
 };
 function accessDemo(wait) {
-  const row = (email, r, a, i) => ({ email, can_request: r, can_approve: a, can_invoice: i, added_by: 'setup', added_at: ago(500) });
-  const list = [row('chris@vernacularltd.com', true, true, true), row('tolu@vernacularltd.com', true, false, false), row('ada@vernacularltd.com', false, false, true)];
+  const row = (email, r, a, i, p = false) => ({ email, can_request: r, can_approve: a, can_invoice: i, can_pay: p, added_by: 'setup', added_at: ago(500) });
+  const list = [row('chris@vernacularltd.com', true, true, false), row('tolu@vernacularltd.com', true, false, false), row('ada@vernacularltd.com', true, false, true, true)];
   const lastApprover = (email) => !list.some((a) => a.can_approve && a.email !== email);
+  const lastPayer = (email) => !list.some((a) => a.can_pay && a.email !== email);
+  const NO_PAYER = 'Give someone else the Pay right first. There must always be one person who pays.';
   return {
     list: () => wait(list.map((a) => ({ ...a }))),
     async add(email) { const a = row(email.toLowerCase(), true, false, false); list.push(a); return wait({ ...a }); },
     async update(email, patch) {
       const a = list.find((x) => x.email === email);
       if (a.can_approve && patch.can_approve === false && lastApprover(email)) throw new Error('Give someone else approval rights first. There must always be one approver.');
+      if (a.can_pay && patch.can_pay === false && lastPayer(email)) throw new Error(NO_PAYER);
       Object.assign(a, patch); return wait({ ...a });
     },
     async remove(email) {
       const a = list.find((x) => x.email === email);
       if (a.can_approve && lastApprover(email)) throw new Error('Give someone else approval rights first. There must always be one approver.');
+      if (a.can_pay && lastPayer(email)) throw new Error(NO_PAYER);
       list.splice(list.indexOf(a), 1); return wait();
     },
   };
