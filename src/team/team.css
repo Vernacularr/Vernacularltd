@@ -241,6 +241,7 @@ body.tm-body{background:#FFFFFF;margin:0}
 .fx-none{color:var(--mute)}
 .fx-late{display:block;margin-top:3px;color:#C64111;font-size:12px;font-weight:500;white-space:nowrap}
 .t-vendor{--k:var(--cyan)}.t-influencer{--k:var(--purple)}.t-other{--k:var(--faint)}.t-refund{--k:var(--yellow)}.t-staff{--k:var(--yellow)}
+.f-manager{--sq:var(--orange)}
 .f-pending{--sq:var(--yellow)}
 .f-approved{--sq:var(--blue)}
 .f-paid{--sq:var(--green)}
@@ -392,3 +393,12 @@ button.ac-subject:hover{color:var(--orange)}
 .tm-end{text-align:right}
 .tm-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .tm-access-table tbody tr{cursor:default}
+
+/* several bank accounts on one payment request */
+.fx-account{position:relative}
+.fx-account + .fx-account{padding-top:16px;border-top:1px solid var(--line)}
+.fx-account-x{position:absolute;top:0;right:0}
+.fx-account + .fx-account .fx-account-x{top:16px}
+.fx-add-account{align-self:flex-start}
+.fx-total{display:flex;align-items:center;height:40px;padding:0 11px;border-radius:var(--r);background:var(--well);font-weight:600}
+.fx-bank b{margin-top:2px;font-weight:600}

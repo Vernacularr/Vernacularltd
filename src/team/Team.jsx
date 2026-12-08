@@ -250,7 +250,7 @@ function Dashboard({ api, me, admin, canEnquiries, onTeamChanged }) {
           {(access?.request || access?.invoice) && <span className="tm-nav-label">Finance</span>}
           {access?.request && (
             <button type="button" className={view === 'requests' ? 'on' : ''} aria-current={view === 'requests' ? 'page' : undefined} onClick={() => go('requests')}>
-              <span>{finance ? 'Money requests' : 'My requests'}</span>
+              <span>{finance || access?.manager ? 'Payment requests' : 'My requests'}</span>
               {reqCount > 0 && <b title={finance ? `${reqCount} waiting for you` : `${reqCount} waiting for approval`}>{reqCount}</b>}
             </button>
           )}

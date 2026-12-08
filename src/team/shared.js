@@ -6,6 +6,15 @@ export const num = (s) => { const n = parseFloat(String(s ?? '').replace(/[^0-9.
 export const fmtNum = (n) => Number(n || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const money = (n, cur = 'NGN') => (CURRENCIES[cur] || '') + fmtNum(n);
 
+// what a number box keeps as you type, so letters never get in
+// amounts: digits, commas and one decimal point with up to 2 places ("350,000.50")
+export const onlyAmount = (v) => {
+  const [whole, ...rest] = String(v ?? '').replace(/[^\d.,]/g, '').split('.');
+  return rest.length ? `${whole}.${rest.join('').replace(/,/g, '').slice(0, 2)}` : whole;
+};
+// account numbers: digits only
+export const onlyDigits = (v) => String(v ?? '').replace(/\D+/g, '');
+
 export const fmtDate = (iso) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 // a plain date (YYYY-MM-DD) shown as "8 Dec 2026", without shifting across time zones
 export const fmtDay = (d) => (d ? new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');

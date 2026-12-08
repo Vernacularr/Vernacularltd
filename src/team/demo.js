@@ -39,8 +39,10 @@ export function demoApi() {
     async addNote(id, body) { const n = { id: crypto.randomUUID(), created_at: new Date().toISOString(), author: me.user.email, kind: 'note', body }; (notes[id] ||= []).push(n); return wait(n); },
     async removeNote(nid) { for (const k in notes) notes[k] = notes[k].filter((n) => n.id !== nid); return wait(); },
     members: () => wait([{ email: 'chris@vernacularltd.com', name: 'Chris' }, { email: 'tolu@vernacularltd.com', name: 'Tolu' }]),
+    lineManagers: () => wait([{ email: 'chris@vernacularltd.com', name: 'Chris' }, { email: 'ada@vernacularltd.com', name: 'Ada' }]),
     // try other access levels with /team?demo&as=approver (approves only), &as=finance (pays only),
-    // &as=staff (asks only), &as=none (no Finance), &as=invoices; no &as= has every right
+    // &as=manager (a line manager who asks), &as=staff (asks only, picks a line manager),
+    // &as=none (no Finance), &as=invoices; no &as= has every right
     myAccess: () => wait(DEMO_ACCESS[new URLSearchParams(window.location.search).get('as')] || DEMO_ACCESS.all),
     notify: () => wait(),
     // admins (no &as=, or &as=all) see Team access
@@ -57,12 +59,16 @@ export function demoApi() {
 const day = (d) => new Date(Date.now() + d * 86400e3).toISOString().slice(0, 10);
 function financeDemo(me, wait) {
   let ref = 14;
-  const req = (o) => ({ id: crypto.randomUUID(), ref: ref++, status: 'pending', currency: 'NGN', project: null, needed_by: null, reviewed_by: null, reviewed_at: null, review_note: null, paid_by: null, paid_at: null, payment_ref: null, updated_at: o.created_at, ...o });
+  const req = (o) => ({ id: crypto.randomUUID(), ref: ref++, status: 'pending', currency: 'NGN', project: null, line_manager: 'chris@vernacularltd.com', manager_at: ago(1), manager_note: null, needed_by: null, reviewed_by: null, reviewed_at: null, review_note: null, paid_by: null, paid_at: null, payment_ref: null, updated_at: o.created_at, ...o });
   const rows = [
+    req({ created_at: ago(0.2), status: 'manager', manager_at: null, type: 'payment', payee_type: 'influencer', payee_name: '3 creators, Acme launch', amount: 450000, purpose: 'First half of the fee for three creators.', project: 'Acme Foods launch', requested_by: 'tolu@vernacularltd.com',
+      bank_name: 'GTBank', account_name: 'Tunde Adeyemi', account_number: '0123456789',
+      accounts: [{ bank_name: 'GTBank', account_name: 'Tunde Adeyemi', account_number: '0123456789', amount: '200000.00' }, { bank_name: 'Kuda', account_name: 'Zainab Musa', account_number: '2009876543', amount: '150000.00' }, { bank_name: 'Opay', account_name: 'Femi Ade', account_number: '8031234567', amount: '100000.00' }] }),
+    req({ created_at: ago(0.5), status: 'manager', manager_at: null, type: 'payment', payee_type: 'vendor', payee_name: 'Prop Hire Lagos', amount: 95000, purpose: 'Furniture and props for the GlowCo shoot.', project: 'GlowCo retainer', needed_by: day(2), bank_name: 'Zenith Bank', account_name: 'Prop Hire Lagos Ltd', account_number: '1012345678', requested_by: 'tolu@vernacularltd.com' }),
     req({ created_at: ago(1), type: 'payment', payee_type: 'influencer', payee_name: 'Tunde Adeyemi', amount: 350000, purpose: '2 TikTok skits for the Acme Foods snack launch, first half of the fee.', project: 'Acme Foods launch', needed_by: day(3), bank_name: 'GTBank', account_name: 'Tunde Adeyemi', account_number: '0123456789', requested_by: 'tolu@vernacularltd.com' }),
     req({ created_at: ago(4), type: 'refund', payee_type: 'staff', payee_name: 'Tolu Bakare', amount: 18500, purpose: 'Uber to and from the GlowCo shoot in Lekki.', project: 'GlowCo retainer', bank_name: 'Kuda', account_name: 'Tolu Bakare', account_number: '2001234567', requested_by: 'tolu@vernacularltd.com' }),
     req({ created_at: ago(28), type: 'payment', payee_type: 'vendor', payee_name: 'Lens & Light Studio', amount: 420000, purpose: 'Studio hire and lighting, 1 day.', project: 'GlowCo retainer', needed_by: day(-1), bank_name: 'Access Bank', account_name: 'Lens and Light Studio Ltd', account_number: '0698765432', requested_by: 'tolu@vernacularltd.com', status: 'approved', reviewed_by: me, reviewed_at: ago(20) }),
-    req({ created_at: ago(30), type: 'refund', payee_type: 'staff', payee_name: 'Chris Oladejo', amount: 45000, purpose: 'Props for the Acme Foods content day.', project: 'Acme Foods launch', bank_name: 'Providus Bank', account_name: 'Christopher Oladejo', account_number: '1300000000', requested_by: me }),
+    req({ created_at: ago(30), type: 'refund', payee_type: 'staff', payee_name: 'Chris Oladejo', amount: 45000, purpose: 'Props for the Acme Foods content day.', project: 'Acme Foods launch', bank_name: 'Providus Bank', account_name: 'Christopher Oladejo', account_number: '1300000000', requested_by: me, line_manager: null, manager_at: null }),
     req({ created_at: ago(96), type: 'payment', payee_type: 'influencer', payee_name: 'Zainab Musa', amount: 600, currency: 'USD', purpose: 'Instagram Reel + 3 stories.', bank_name: 'Grey (USD)', account_name: 'Zainab Musa', account_number: '8812345678', requested_by: 'tolu@vernacularltd.com', status: 'paid', reviewed_by: me, reviewed_at: ago(90), paid_by: me, paid_at: ago(80), payment_ref: 'TRF-88213' }),
     req({ created_at: ago(140), type: 'payment', payee_type: 'other', payee_name: 'Canva Pro', amount: 25000, purpose: 'Annual subscription', requested_by: 'tolu@vernacularltd.com', status: 'rejected', reviewed_by: me, reviewed_at: ago(130), review_note: 'We already have a team plan. Ask Chris for a seat.', bank_name: '', account_name: '', account_number: '' }),
   ];
@@ -76,10 +82,13 @@ function financeDemo(me, wait) {
   return {
     list: () => {
       const as = new URLSearchParams(window.location.search).get('as');
-      return wait(rows.filter((r) => !as || ['all', 'approver', 'finance'].includes(as) || r.requested_by === me).map((r) => ({ ...r })));
+      return wait(rows.filter((r) => !as || ['all', 'approver', 'finance'].includes(as) || r.requested_by === me || (as === 'manager' && r.line_manager === me)).map((r) => ({ ...r })));
     },
     async create(o) {
-      const r = req({ ...o, created_at: new Date().toISOString(), requested_by: me, payee_type: o.type === 'refund' ? 'staff' : o.payee_type });
+      const a = DEMO_ACCESS[new URLSearchParams(window.location.search).get('as')] || DEMO_ACCESS.all;
+      if (!a.manager && !o.line_manager) throw new Error('Choose your line manager. They approve it before it goes to finance.');
+      const r = req({ ...o, created_at: new Date().toISOString(), requested_by: me, payee_type: o.type === 'refund' ? 'staff' : o.payee_type,
+        ...(a.manager ? { status: 'pending', line_manager: null, manager_at: null } : { status: 'manager', manager_at: null }) });
       rows.unshift(r);
       return wait({ ...r });
     },
@@ -88,6 +97,15 @@ function financeDemo(me, wait) {
       const now = new Date().toISOString();
       if (patch.status && patch.status !== r.status) {
         const a = DEMO_ACCESS[new URLSearchParams(window.location.search).get('as')] || DEMO_ACCESS.all;
+        if (r.status === 'manager' && patch.status !== 'cancelled') {
+          if (r.line_manager !== me) throw new Error(`Only ${r.line_manager} (the line manager) can approve this one`);
+          if (patch.status === 'rejected' && !patch.review_note?.trim()) throw new Error('Give a reason when rejecting a request');
+          if (patch.status === 'pending') Object.assign(r, { manager_at: now });
+          else Object.assign(r, { reviewed_by: me, reviewed_at: now });
+          log(id, patch.status === 'pending' ? `Line manager approved${patch.manager_note ? ': ' + patch.manager_note : ''}. Sent to finance.` : 'Line manager rejected: ' + patch.review_note);
+          Object.assign(r, patch, { updated_at: now });
+          return wait({ ...r });
+        }
         if (['approved', 'rejected'].includes(patch.status) && !a.approve) throw new Error('Only an approver can approve or reject requests');
         if (patch.status === 'paid' && !a.pay) throw new Error('Only finance can mark a request as paid');
         if (patch.status === 'paid' && r.status !== 'approved') throw new Error('It has to be approved before finance can pay it');
@@ -116,10 +134,11 @@ function financeDemo(me, wait) {
 }
 
 const DEMO_ACCESS = {
-  all: { request: true, approve: true, pay: true, invoice: true },
-  approver: { request: true, approve: true, pay: false, invoice: false },
-  finance: { request: true, approve: false, pay: true, invoice: true },
-  staff: { request: true, approve: false, invoice: false },
+  all: { request: true, ask: true, manager: true, approve: true, pay: true, invoice: true },
+  approver: { request: true, ask: true, approve: true, pay: false, invoice: false },
+  finance: { request: true, ask: true, approve: false, pay: true, invoice: true },
+  manager: { request: true, ask: true, manager: true, approve: false, pay: false, invoice: false },
+  staff: { request: true, ask: true, approve: false, invoice: false },
   invoices: { request: false, approve: false, invoice: true },
   none: { request: false, approve: false, invoice: false },
 };
@@ -177,7 +196,7 @@ function auditDemo(wait) {
     e(2, 'website', 'enquiry', 'enquiry_received', 'Ada Obi · Acme Foods', 'New brand enquiry from the website'),
     e(4, T, 'request', 'requested', 'R-0015 · Tolu Bakare', 'Asked for ₦18,500.00 (refund): Uber to and from the GlowCo shoot in Lekki.'),
     e(20, C, 'request', 'approved', 'R-0016 · Lens & Light Studio', 'Approved ₦420,000.00'),
-    e(21, C, 'access', 'access_changed', 'tolu@vernacularltd.com', 'Changed Finance access from nothing to Ask for money'),
+    e(21, C, 'access', 'access_changed', 'tolu@vernacularltd.com', 'Changed Finance access from nothing to Request payment'),
     e(26, C, 'enquiry', 'enquiry_assigned', 'Kemi Bello · Northstar', 'Assigned to chris@vernacularltd.com'),
     e(28, T, 'request', 'edited', 'R-0016 · Lens & Light Studio', 'Changed the bank details'),
     e(80, C, 'request', 'paid', 'R-0018 · Zainab Musa', 'Marked $600.00 as paid (ref TRF-88213)'),
@@ -189,7 +208,7 @@ function auditDemo(wait) {
 }
 
 function teamDemo(wait) {
-  const row = (email, admin) => ({ email, is_admin: admin, can_enquiries: true, added_by: 'setup', added_at: ago(500) });
+  const row = (email, admin) => ({ email, is_admin: admin, is_line_manager: admin, can_enquiries: true, added_by: 'setup', added_at: ago(500) });
   const list = [row('chris@vernacularltd.com', true), row('tolu@vernacularltd.com', false), row('ada@vernacularltd.com', false)];
   const lastAdmin = (email) => !list.some((a) => a.is_admin && a.email !== email);
   const NO_ADMIN = 'Make someone else an admin first. There must always be one admin.';

@@ -36,6 +36,7 @@ function realApi() {
     async addNote(id, body, author) { return must(await sb.from('enquiry_notes').insert({ enquiry_id: id, body, author }).select().single()); },
     async removeNote(noteId) { must(await sb.from('enquiry_notes').delete().eq('id', noteId)); },
     async members() { return must(await sb.rpc('team_members')); },
+    async lineManagers() { return must(await sb.rpc('line_managers')); },
     // is this person on the team list, and are they an admin
     async myTeam() {
       const { data } = await sb.auth.getSession();
@@ -51,12 +52,18 @@ function realApi() {
     },
 
     // ── finance ──
-    // what this person can do in Finance: { request, approve, pay, invoice }, all false if they aren't listed
+    // what this person can do in Finance: { request, ask, manager, approve, pay, invoice }, all false if they aren't listed
     async myAccess() {
       const { data } = await sb.auth.getSession();
       const email = data.session?.user?.email?.toLowerCase();
-      const a = must(await sb.from('finance_access').select('*').eq('email', email).maybeSingle());
-      return { request: !!(a?.can_request || a?.can_approve || a?.can_pay), approve: !!a?.can_approve, pay: !!a?.can_pay, invoice: !!a?.can_invoice };
+      const [a, t] = await Promise.all([
+        sb.from('finance_access').select('*').eq('email', email).maybeSingle().then(must),
+        sb.from('team_access').select('is_line_manager').eq('email', email).maybeSingle().then(must),
+      ]);
+      const ask = !!(a?.can_request || a?.can_approve || a?.can_pay);
+      const manager = !!t?.is_line_manager;
+      // request: sees Payment requests (to ask, or to approve as a line manager); ask: can make one
+      return { request: ask || manager, ask, manager, approve: !!a?.can_approve, pay: !!a?.can_pay, invoice: !!a?.can_invoice };
     },
     async notify(event, id) {
       // emails finance about a new request, or the requester about a decision (api/notify.js)

@@ -3,9 +3,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { who } from './shared.js';
 
-const AREAS = [['all', 'Everything'], ['request', 'Money requests'], ['invoice', 'Invoices'], ['access', 'Access'], ['enquiry', 'Enquiries']];
+const AREAS = [['all', 'Everything'], ['request', 'Payment requests'], ['invoice', 'Invoices'], ['access', 'Access'], ['enquiry', 'Enquiries']];
 const TAG = {
-  requested: ['Requested', 'f-pending'], approved: ['Approved', 'f-approved'], rejected: ['Rejected', 'f-rejected'], paid: ['Paid', 'f-paid'],
+  requested: ['Requested', 'f-manager'], manager_approved: ['Line manager approved', 'f-pending'], approved: ['Approved', 'f-approved'], rejected: ['Rejected', 'f-rejected'], paid: ['Paid', 'f-paid'],
   cancelled: ['Cancelled', 'f-cancelled'], edited: ['Changed', 'i-late'], file_added: ['File', ''], note: ['Note', ''],
   invoice_created: ['Created', ''], invoice_edited: ['Edited', ''], invoice_sent: ['Sent', 'i-sent'], invoice_paid: ['Paid', 'f-paid'],
   invoice_void: ['Void', 'f-cancelled'], invoice_draft: ['Draft', ''], invoice_deleted: ['Deleted', 'f-rejected'], invoice_downloaded: ['Downloaded', 'i-sent'],

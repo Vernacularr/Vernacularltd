@@ -1,14 +1,16 @@
 // Team access: who can sign in to /team (with any Google account) and what each person can use.
-// Enquiries and Admin live on the team list; the money rights live in finance_access.
+// Enquiries, Line manager and Admin live on the team list; the money rights live in finance_access.
 // Only admins see this screen; the database enforces the same rules (one admin, one approver,
 // one person who pays must always remain).
 import { useEffect, useState } from 'react';
 import { fmtDate, who } from './shared.js';
 
 const FIN = ['can_request', 'can_approve', 'can_pay', 'can_invoice'];
+const TEAM = ['can_enquiries', 'is_line_manager', 'is_admin'];
 const COLS = [
   ['can_enquiries', 'Enquiries', 'Sees and answers website enquiries'],
-  ['can_request', 'Ask for money', 'Asks for payments and refunds, sees their own requests'],
+  ['can_request', 'Request payment', 'Asks for payments and refunds, sees their own requests'],
+  ['is_line_manager', 'Line manager', 'Approves the requests sent to them before finance sees them. Their own requests go straight to finance'],
   ['can_approve', 'Approve', 'Sees every request, approves or rejects'],
   ['can_pay', 'Pay', 'Finance: pays approved requests and uploads the receipt'],
   ['can_invoice', 'Invoices', 'Makes and sees invoices'],
@@ -41,9 +43,9 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
     setBusy('');
   };
 
-  // the value a box shows: approvers and finance can always ask for money
+  // the value a box shows: approvers and finance can always request payment
   const value = (a, k) => {
-    if (k === 'can_enquiries' || k === 'is_admin') return !!a[k];
+    if (TEAM.includes(k)) return !!a[k];
     const f = fin[a.email];
     if (k === 'can_request') return !!(f && (f.can_request || f.can_approve || f.can_pay));
     return !!f?.[k];
@@ -53,7 +55,7 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
   const toggle = async (a, k) => {
     setErr(''); setBusy(a.email + k);
     try {
-      if (k === 'can_enquiries' || k === 'is_admin') {
+      if (TEAM.includes(k)) {
         const next = await api.team.update(a.email, { [k]: !a[k] });
         setTeam((l) => l.map((x) => (x.email === a.email ? next : x)));
       } else {
@@ -95,6 +97,7 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
 
   const approvers = Object.values(fin).filter((f) => f.can_approve).length;
   const payers = Object.values(fin).filter((f) => f.can_pay).length;
+  const managers = (team || []).filter((a) => a.is_line_manager).length;
 
   return (
     <main className="tm-main">
@@ -136,7 +139,7 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
                     return (
                       <td key={k} className="tm-right-col">
                         <input type="checkbox" className="tm-tick" checked={value(a, k)} disabled={lock || busy === a.email + k || busy === a.email}
-                          onChange={() => toggle(a, k)} aria-label={`${label} for ${a.email}`} title={lock ? 'Approvers and finance can always ask for money' : undefined} />
+                          onChange={() => toggle(a, k)} aria-label={`${label} for ${a.email}`} title={lock ? 'Approvers and finance can always request payment' : undefined} />
                       </td>
                     );
                   })}
@@ -148,8 +151,9 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
         </div>
       )}
 
-      {team && approvers === 0 && <p className="fx-hint">Nobody can approve money requests yet. Tick "Approve" for someone.</p>}
+      {team && approvers === 0 && <p className="fx-hint">Nobody can approve payment requests yet. Tick "Approve" for someone.</p>}
       {team && approvers === 1 && <p className="fx-hint">With one approver, their own requests can't be approved. Tick "Approve" for a second person.</p>}
+      {team && managers === 0 && <p className="fx-hint">Nobody is a line manager yet, so nobody else can request payment. Tick "Line manager" for the people who approve requests first.</p>}
       {team && payers === 0 && <p className="fx-hint">Nobody can pay approved requests yet. Tick "Pay" for the person in finance.</p>}
 
       <dl className="fx-legend tm-legend">

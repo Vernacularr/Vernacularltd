@@ -1,7 +1,7 @@
 // Invoices: made from the Vernacular invoice template (alabaster sheet, orange band, black totals),
 // saved to the database, numbered VN-YYYY-NNN, and downloaded as an A4 PDF through the print dialog.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { CURRENCIES, money, fmtNum, num, fmtDay, today, addDays, ago, who, useUrlId } from './shared.js';
+import { CURRENCIES, money, fmtNum, num, fmtDay, today, addDays, ago, who, useUrlId, onlyAmount, onlyDigits } from './shared.js';
 import wordmark from './wordmark.svg';
 import './invoice.css';
 
@@ -196,7 +196,7 @@ function Editor({ api, id, menuButton, onBack, onSaved, onDeleted, onDuplicate }
   const d = inv.data;
   const setTop = (k) => (e) => { setInv((o) => ({ ...o, [k]: e.target.value })); setDirty(true); };
   const setD = (k, v) => { setInv((o) => ({ ...o, data: { ...o.data, [k]: v } })); setDirty(true); };
-  const bind = (k) => ({ value: d[k], onChange: (e) => setD(k, e.target.value) });
+  const bind = (k, clean) => ({ value: d[k], onChange: (e) => setD(k, clean ? clean(e.target.value) : e.target.value) });
   const setRow = (i, k, v) => setD('rows', d.rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
   const t = calc(d);
 
@@ -279,11 +279,11 @@ function Editor({ api, id, menuButton, onBack, onSaved, onDeleted, onDuplicate }
                   <textarea value={r.s} onChange={(e) => setRow(i, 's', e.target.value)} placeholder="Deliverables, e.g. 1 x Instagram Reel" rows={1} aria-label={`Line ${i + 1} details`} maxLength={600} />
                   <div className="fx-row">
                     {d.showRate ? (<>
-                      <label className="fx-field iv-qty"><span>Qty</span><input value={r.q} onChange={(e) => setRow(i, 'q', e.target.value)} inputMode="decimal" className="fx-money" /></label>
-                      <label className="fx-field fx-grow"><span>Rate</span><input value={r.r} onChange={(e) => setRow(i, 'r', e.target.value)} inputMode="decimal" className="fx-money" placeholder="0.00" /></label>
+                      <label className="fx-field iv-qty"><span>Qty</span><input value={r.q} onChange={(e) => setRow(i, 'q', onlyAmount(e.target.value))} inputMode="decimal" className="fx-money" /></label>
+                      <label className="fx-field fx-grow"><span>Rate</span><input value={r.r} onChange={(e) => setRow(i, 'r', onlyAmount(e.target.value))} inputMode="decimal" className="fx-money" placeholder="0.00" /></label>
                       <span className="iv-line-amt">{money(lineAmount(d, r), d.cur)}</span>
                     </>) : (
-                      <label className="fx-field fx-grow"><span>Amount</span><input value={r.a} onChange={(e) => setRow(i, 'a', e.target.value)} inputMode="decimal" className="fx-money" placeholder="0.00" /></label>
+                      <label className="fx-field fx-grow"><span>Amount</span><input value={r.a} onChange={(e) => setRow(i, 'a', onlyAmount(e.target.value))} inputMode="decimal" className="fx-money" placeholder="0.00" /></label>
                     )}
                   </div>
                 </li>
@@ -297,10 +297,10 @@ function Editor({ api, id, menuButton, onBack, onSaved, onDeleted, onDuplicate }
             <div className="iv-rates">
               <label className="fx-field"><span>Currency</span>
                 <select value={d.cur} onChange={(e) => setD('cur', e.target.value)}>{Object.entries(CURRENCIES).map(([c, s]) => <option key={c} value={c}>{s} {c}</option>)}</select></label>
-              <label className="fx-field"><span>Discount %</span><input {...bind('disc')} inputMode="decimal" className="fx-money" /></label>
-              <label className="fx-field"><span>Agency fee %</span><input {...bind('fee')} inputMode="decimal" className="fx-money" /></label>
-              <label className="fx-field"><span>VAT %</span><input {...bind('vat')} inputMode="decimal" className="fx-money" /></label>
-              <label className="fx-field"><span>WHT %</span><input {...bind('wht')} inputMode="decimal" className="fx-money" /></label>
+              <label className="fx-field"><span>Discount %</span><input {...bind('disc', onlyAmount)} inputMode="decimal" className="fx-money" /></label>
+              <label className="fx-field"><span>Agency fee %</span><input {...bind('fee', onlyAmount)} inputMode="decimal" className="fx-money" /></label>
+              <label className="fx-field"><span>VAT %</span><input {...bind('vat', onlyAmount)} inputMode="decimal" className="fx-money" /></label>
+              <label className="fx-field"><span>WHT %</span><input {...bind('wht', onlyAmount)} inputMode="decimal" className="fx-money" /></label>
             </div>
             <p className="iv-total">Total due <b>{money(t.total, d.cur)}</b></p>
           </fieldset>
@@ -313,7 +313,7 @@ function Editor({ api, id, menuButton, onBack, onSaved, onDeleted, onDuplicate }
             <label className="fx-field"><span>Bank</span><input {...bind('bname')} maxLength={120} /></label>
             <div className="fx-row">
               <label className="fx-field fx-grow"><span>Account name</span><input {...bind('b1')} maxLength={120} /></label>
-              <label className="fx-field fx-grow"><span>Account number</span><input {...bind('b2')} maxLength={40} className="fx-money" /></label>
+              <label className="fx-field fx-grow"><span>Account number</span><input {...bind('b2', onlyDigits)} inputMode="numeric" pattern="[0-9]*" maxLength={40} className="fx-money" /></label>
             </div>
             <label className="fx-field"><span>Tagline on the orange band</span><input {...bind('tag')} maxLength={120} /></label>
           </details>

@@ -1,6 +1,7 @@
-// Finance emails. The dashboard calls this after someone asks for money (the finance inbox is told), after an
-// approver approves or rejects it (the requester is told, and finance when it is ready to pay), and after
-// finance pays it (the requester gets the receipt). The caller proves who they are
+// Finance emails. The dashboard calls this after someone asks for money (their line manager is told, or the
+// finance inbox if they are a line manager themselves), after the line manager approves it (the finance inbox
+// is told) or rejects it, after an approver approves or rejects it (the requester is told, and finance when it
+// is ready to pay), and after finance pays it (the requester gets the receipt). The caller proves who they are
 // with their sign-in token; the request itself is read from the database, never trusted from the browser.
 // Uses the same environment variables as api/enquiry.js: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY.
 
@@ -61,7 +62,7 @@ const C = { black: '#171715', white: '#FFFFFF', alabaster: '#F2EEE3', orange: '#
 const FONT = "'Outfit',Arial,Helvetica,sans-serif";
 // what kind of email this is: a label and the square that marks it, as on the dashboard
 const TAGS = {
-  submitted: ['New request', C.orange], approved: ['Approved', C.blue], ready: ['Ready to pay', C.yellow],
+  manager: ['Needs your approval', C.orange], submitted: ['New request', C.orange], approved: ['Approved', C.blue], ready: ['Ready to pay', C.yellow],
   paid: ['Paid', C.green], rejected: ['Not approved', null],
 };
 const day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -72,8 +73,12 @@ const fill = (c) => `background-color:${c};background-image:linear-gradient(${c}
 
 function emailBody(r, headline, extra, tag) {
   const link = `${SITE}/team?view=requests&id=${r.id}`;
+  // several accounts: each one, with its share, so finance can see the split
+  const accts = Array.isArray(r.accounts) && r.accounts.length > 1
+    ? r.accounts.map((a, i) => [`Account ${i + 1}`, `${a.account_name}, ${a.bank_name}
+${money(a.amount, r.currency)}`]) : [];
   const rows = [
-    ['Request', `${ref(r)} · ${kind(r)}`], ['Pay to', r.payee_name], ['For', r.purpose],
+    ['Request', `${ref(r)} · ${kind(r)}`], ['Pay to', r.payee_name], ...accts, ['For', r.purpose],
     r.project && ['Project', r.project], r.needed_by && ['Needed by', day(r.needed_by)], ['Asked by', r.requested_by], ...extra,
   ].filter(Boolean);
   const text = `${headline}\n\nAmount: ${money(r.amount, r.currency)}\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nOpen it: ${link}\n`;
@@ -165,25 +170,41 @@ export default async function handler(req, res) {
     const payers = access.filter((a) => a.can_pay).map((a) => a.email);
 
     const mails = []; // { to, cc, subject, headline, extra, attachments }
-    if (event === 'submitted') {
-      if (r.requested_by !== me || r.status !== 'pending') return res.status(403).json({ ok: false });
-      // the finance inbox; whoever runs it lets the approvers know
+    // the request, with its evidence attached, for whoever has to approve it next
+    const forApproval = async (to, subject, headline, tag, extra = []) => {
       const files = await store.attachments(r.id, 'evidence');
       mails.push({
-        to: [FINANCE_INBOX],
-        subject: `${kind(r)} request: ${money(r.amount, r.currency)} to ${r.payee_name}`,
-        headline: `${name(me)} is asking for ${money(r.amount, r.currency)}. It needs approval.`, tag: 'submitted',
-        attachments: files.out,
-        extra: [['Evidence', files.out.length ? `${files.out.length} file${files.out.length > 1 ? 's' : ''} attached` + (files.missing ? `, ${files.missing} more in the dashboard` : '') : files.missing ? 'In the dashboard' : 'None attached']],
+        to, subject, headline, tag, attachments: files.out,
+        extra: [...extra, ['Evidence', files.out.length ? `${files.out.length} file${files.out.length > 1 ? 's' : ''} attached` + (files.missing ? `, ${files.missing} more in the dashboard` : '') : files.missing ? 'In the dashboard' : 'None attached']],
       });
+    };
+    const toFinance = (headline, extra) => forApproval([FINANCE_INBOX], `Payment request: ${money(r.amount, r.currency)} to ${r.payee_name} (${kind(r)})`, headline, 'submitted', extra);
+
+    if (event === 'submitted') {
+      if (r.requested_by !== me || !['manager', 'pending'].includes(r.status)) return res.status(403).json({ ok: false });
+      if (r.status === 'manager') {
+        // their line manager approves it first
+        await forApproval([r.line_manager], `Approval needed: ${name(me)}'s payment request, ${money(r.amount, r.currency)} to ${r.payee_name}`,
+          `${name(me)} has requested ${money(r.amount, r.currency)} and named you as their line manager. Approve it to send it to finance.`, 'manager');
+      } else {
+        // a line manager's own request: the finance inbox, whoever runs it lets the approvers know
+        await toFinance(`${name(me)} has requested ${money(r.amount, r.currency)}. It needs approval.`);
+      }
+    } else if (r.status === 'pending') {
+      // the line manager approved it: now finance
+      if (r.line_manager !== me || !r.manager_at) return res.status(403).json({ ok: false });
+      await toFinance(`${name(r.requested_by)} has requested ${money(r.amount, r.currency)}. Their line manager, ${name(me)}, approved it. It needs finance approval.`,
+        [['Line manager', `${me}${r.manager_note ? `: ${r.manager_note}` : ''}`]]);
     } else {
-      // approvers approve or reject; only finance marks paid
-      const allowed = r.status === 'paid' ? payers.includes(me) : ['approved', 'rejected'].includes(r.status) && approvers.includes(me);
+      // line managers and approvers reject, approvers approve; only finance marks paid
+      const allowed = r.status === 'paid' ? payers.includes(me)
+        : r.status === 'approved' ? approvers.includes(me)
+        : r.status === 'rejected' && r.reviewed_by === me && (approvers.includes(me) || r.line_manager === me);
       if (!allowed) return res.status(403).json({ ok: false });
       const word = { approved: 'approved', rejected: 'not approved', paid: 'paid' }[r.status];
       const mail = {
-        to: [r.requested_by], subject: `Your request ${ref(r)} was ${word}`,
-        headline: `Your request for ${money(r.amount, r.currency)} to ${r.payee_name} was ${word}.`, extra: [], tag: r.status,
+        to: [r.requested_by], subject: `Your payment request ${ref(r)} was ${word}`,
+        headline: `Your payment request for ${money(r.amount, r.currency)} to ${r.payee_name} was ${word}.`, extra: [], tag: r.status,
       };
       if (r.review_note) mail.extra.push([r.status === 'rejected' ? 'Reason' : 'Note', r.review_note]);
       if (r.status === 'approved') mail.headline += ' Finance will pay it and send you the receipt.';
@@ -193,7 +214,7 @@ export default async function handler(req, res) {
         mail.attachments = files.out;
         mail.extra.push(['Payment receipt', files.out.length ? 'Attached' + (files.missing ? `, ${files.missing} more in the dashboard` : '') : 'In the dashboard']);
         if (r.requested_by !== FINANCE_INBOX) mail.cc = [FINANCE_INBOX]; // so the finance inbox keeps a copy of every payment
-        mail.headline = `Your request for ${money(r.amount, r.currency)} to ${r.payee_name} has been paid. The payment receipt is attached.`;
+        mail.headline = `Your payment request for ${money(r.amount, r.currency)} to ${r.payee_name} has been paid. The payment receipt is attached.`;
       }
       mails.push(mail);
       if (r.status === 'approved') {

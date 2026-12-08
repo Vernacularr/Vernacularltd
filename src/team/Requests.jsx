@@ -1,18 +1,28 @@
-// Money requests: anyone on the team asks for a payment (vendor, influencer, other) or a refund of
-// money they spent, with receipts or invoices as evidence. Finance reviews, approves or rejects,
-// then marks it paid. Everything is logged on the request.
+// Payment requests: anyone on the team asks for a payment (vendor, influencer, other) or a refund of
+// money they spent, with receipts or invoices as evidence. Their line manager approves it first
+// (a line manager's own requests skip that step), then an approver approves or rejects it, then
+// finance pays it. Everything is logged on the request.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CURRENCIES, money, fmtDate, fmtDay, ago, who, useUrlId } from './shared.js';
+import { CURRENCIES, money, fmtDate, fmtDay, ago, who, useUrlId, onlyAmount, onlyDigits } from './shared.js';
 
-const STATUS = { pending: 'Pending', approved: 'Approved', rejected: 'Rejected', paid: 'Paid', cancelled: 'Cancelled' };
+const STATUS = { manager: 'With line manager', pending: 'With finance', approved: 'Approved', rejected: 'Rejected', paid: 'Paid', cancelled: 'Cancelled' };
 const PAYEE = { vendor: 'Vendor', influencer: 'Influencer', other: 'Other' };
 const typeLabel = (r) => (r.type === 'refund' ? 'Refund' : `${PAYEE[r.payee_type] || 'Other'} payment`);
 const refLabel = (r) => `R-${String(r.ref).padStart(4, '0')}`;
 const MAX_FILE = 10 * 1024 * 1024;
+const MAX_FILES = 10; // evidence files, and payment receipts, on one request
+const MAX_ACCOUNTS = 10;
+const blankAccount = () => ({ bank_name: '', account_name: '', account_number: '', amount: '' });
+const toNumber = (v) => Number(String(v ?? '').replace(/[^\d.]/g, '')) || 0;
+// the accounts on a request; older requests only have the one in bank_name / account_name / account_number
+const accountsOf = (r) => (r.accounts?.length ? r.accounts
+  : r.bank_name || r.account_number ? [{ bank_name: r.bank_name, account_name: r.account_name, account_number: r.account_number, amount: r.amount }] : []);
 const ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf';
 
-const FINANCE_FILTERS = [['review', 'Needs approval'], ['topay', 'To pay'], ['paid', 'Paid'], ['rejected', 'Rejected'], ['mine', 'My requests'], ['all', 'All']];
+const FINANCE_FILTERS = [['review', 'Needs approval'], ['topay', 'To pay'], ['withmanager', 'With line managers'], ['paid', 'Paid'], ['rejected', 'Rejected'], ['mine', 'My requests'], ['all', 'All']];
 const STAFF_FILTERS = [['open', 'Open'], ['paid', 'Paid'], ['rejected', 'Rejected'], ['all', 'All']];
+const MANAGER_FILTER = ['team', 'To approve'];
+const OPEN = ['manager', 'pending', 'approved'];
 
 function totalsByCurrency(list) {
   const t = {};
@@ -20,14 +30,18 @@ function totalsByCurrency(list) {
   return Object.entries(t).map(([c, v]) => money(v, c)).join(' + ');
 }
 
-// how many requests are waiting on this person: approvers approve pending ones (not their own),
-// finance pays approved ones, everyone else is waiting on their own pending requests
-export const waitingOn = (rows, a, me) => rows.filter((r) => (a.approve && r.status === 'pending' && r.requested_by !== me)
-  || (a.pay && r.status === 'approved') || (!a.approve && !a.pay && r.status === 'pending')).length;
+// how many requests are waiting on this person: line managers approve the ones sent to them,
+// approvers approve pending ones (not their own), finance pays approved ones,
+// everyone else is waiting on their own requests
+const waitsOnMe = (r, me) => r.status === 'manager' && r.line_manager === me;
+export const waitingOn = (rows, a, me) => rows.filter((r) => waitsOnMe(r, me)
+  || (a.approve && r.status === 'pending' && r.requested_by !== me)
+  || (a.pay && r.status === 'approved')
+  || (!a.approve && !a.pay && r.requested_by === me && ['manager', 'pending'].includes(r.status))).length;
 
 export default function Requests({ api, me, access, onCount, menuButton }) {
   const finance = access.approve || access.pay; // both see every request
-  const firstFilter = access.approve ? 'review' : access.pay ? 'topay' : 'open';
+  const firstFilter = access.approve ? 'review' : access.pay ? 'topay' : access.manager ? 'team' : 'open';
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState(firstFilter);
@@ -51,12 +65,12 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     return (rows || []).filter((r) => {
       const ok = {
-        review: r.status === 'pending', topay: r.status === 'approved', paid: r.status === 'paid', rejected: r.status === 'rejected',
-        mine: r.requested_by === me.email, open: r.status === 'pending' || r.status === 'approved', all: true,
+        review: r.status === 'pending', topay: r.status === 'approved', withmanager: r.status === 'manager', paid: r.status === 'paid', rejected: r.status === 'rejected',
+        mine: r.requested_by === me.email, open: r.requested_by === me.email && OPEN.includes(r.status), team: waitsOnMe(r, me.email), all: true,
       }[filter];
       if (!ok) return false;
       if (words.length) {
-        const hay = [refLabel(r), r.payee_name, r.purpose, r.project, r.requested_by, typeLabel(r), r.account_name, r.bank_name].join(' ').toLowerCase();
+        const hay = [refLabel(r), r.payee_name, r.purpose, r.project, r.requested_by, typeLabel(r), ...accountsOf(r).flatMap((a) => [a.account_name, a.bank_name, a.account_number])].join(' ').toLowerCase();
         if (!words.every((w) => hay.includes(w))) return false;
       }
       return true;
@@ -67,17 +81,18 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
   const toPay = (rows || []).filter((r) => r.status === 'approved');
   const open = rows?.find((r) => r.id === openId);
   const patchRow = (next) => setRows((rs) => rs.map((r) => (r.id === next.id ? next : r)));
-  const filters = finance ? FINANCE_FILTERS : STAFF_FILTERS;
+  const filters = [...(access.manager ? [MANAGER_FILTER] : []), ...(finance ? FINANCE_FILTERS : STAFF_FILTERS)];
+  const others = finance || access.manager; // sees other people's requests
 
   return (
     <>
       <main className="tm-main">
         <header className="tm-head">
           {menuButton}
-          <h1>{finance ? 'Money requests' : 'My requests'}</h1>
+          <h1>{others ? 'Payment requests' : 'My requests'}</h1>
           <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
           <div className="tm-head-actions">
-            <button type="button" className="tm-btn tm-btn-dark" onClick={() => { setCreating(true); setOpenId(null); }}>New request</button>
+            {access.ask && <button type="button" className="tm-btn tm-btn-dark" onClick={() => { setCreating(true); setOpenId(null); }}>New request</button>}
           </div>
         </header>
 
@@ -101,8 +116,8 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
         {!rows && !error && <p className="tm-empty">Loading requests…</p>}
         {rows && !shown.length && (
           <div className="tm-empty">
-            <p>{rows.length ? 'Nothing here right now.' : 'No requests yet. Ask for a payment or a refund and an approver will review it.'}</p>
-            {!rows.length && <button type="button" className="tm-btn tm-btn-dark" onClick={() => setCreating(true)}>New request</button>}
+            <p>{rows.length ? 'Nothing here right now.' : access.ask ? 'No requests yet. Ask for a payment or a refund: your line manager approves it, then finance.' : 'No requests have been sent to you yet.'}</p>
+            {!rows.length && access.ask && <button type="button" className="tm-btn tm-btn-dark" onClick={() => setCreating(true)}>New request</button>}
           </div>
         )}
         {rows && shown.length > 0 && (
@@ -114,13 +129,13 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
                   <th scope="col">Pay to</th>
                   <th scope="col" className="tm-col-wide">For</th>
                   <th scope="col" className="fx-num">Amount</th>
-                  {finance && <th scope="col">Asked by</th>}
+                  {others && <th scope="col">Asked by</th>}
                   <th scope="col">Status</th>
                 </tr>
               </thead>
               <tbody>
                 {shown.map((r) => (
-                  <tr key={r.id} className={`${r.id === openId ? 'on' : ''}${r.status === 'pending' ? ' is-new' : ''}`} onClick={() => { setOpenId(r.id); setCreating(false); }}>
+                  <tr key={r.id} className={`${r.id === openId ? 'on' : ''}${(finance && r.status === 'pending') || waitsOnMe(r, me.email) ? ' is-new' : ''}`} onClick={() => { setOpenId(r.id); setCreating(false); }}>
                     <td className="tm-when" title={fmtDate(r.created_at)}>{ago(r.created_at)}<small>{refLabel(r)}</small></td>
                     <td className="tm-name">
                       <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); setCreating(false); }}>{r.payee_name}</button>
@@ -128,7 +143,7 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
                     </td>
                     <td className="tm-about"><span>{r.purpose}</span></td>
                     <td className="fx-num fx-amt">{money(r.amount, r.currency)}</td>
-                    {finance && <td className="tm-own">{who(r.requested_by)}</td>}
+                    {others && <td className="tm-own">{who(r.requested_by)}</td>}
                     <td><span className={`tm-status f-${r.status}`}>{STATUS[r.status]}</span>{overdue(r) && <small className="fx-late">Needed {fmtDay(r.needed_by)}</small>}</td>
                   </tr>
                 ))}
@@ -138,13 +153,13 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
         )}
       </main>
 
-      {creating && <NewRequest api={api} me={me} onClose={() => setCreating(false)} onCreated={(r) => { setRows((rs) => [r, ...(rs || [])]); setCreating(false); setOpenId(r.id); }} />}
+      {creating && <NewRequest api={api} me={me} access={access} onClose={() => setCreating(false)} onCreated={(r) => { setRows((rs) => [r, ...(rs || [])]); setCreating(false); setOpenId(r.id); }} />}
       {open && !creating && <RequestPanel key={open.id} api={api} row={open} me={me} access={access} onChange={patchRow} onClose={() => setOpenId(null)} />}
     </>
   );
 }
 
-const overdue = (r) => r.needed_by && ['pending', 'approved'].includes(r.status) && r.needed_by < new Date().toISOString().slice(0, 10);
+const overdue = (r) => r.needed_by && OPEN.includes(r.status) && r.needed_by < new Date().toISOString().slice(0, 10);
 
 function usePanelKeys(onClose) {
   const ref = useRef(null);
@@ -166,14 +181,33 @@ function checkFiles(list) {
 }
 
 // ── New request ─────────────────────────────────────────────────────────────────────────────
-function NewRequest({ api, me, onClose, onCreated }) {
+function NewRequest({ api, me, access, onClose, onCreated }) {
   const myName = me.user_metadata?.full_name || '';
-  const [f, setF] = useState({ type: 'payment', payee_type: 'influencer', payee_name: '', amount: '', currency: 'NGN', purpose: '', project: '', needed_by: '', bank_name: '', account_name: '', account_number: '' });
+  const [f, setF] = useState({ type: 'payment', payee_type: 'influencer', payee_name: '', amount: '', currency: 'NGN', purpose: '', project: '', needed_by: '', line_manager: '' });
+  const [accounts, setAccounts] = useState([blankAccount()]);
+  const split = accounts.length > 1; // several accounts: each has its own amount, the request is their total
+  const setAcct = (i, k, clean) => (e) => setAccounts((l) => l.map((a, j) => (j === i ? { ...a, [k]: clean ? clean(e.target.value) : e.target.value } : a)));
+  const addAccount = () => setAccounts((l) => {
+    const first = l.length === 1 ? [{ ...l[0], amount: l[0].amount || f.amount }] : l;
+    return [...first, blankAccount()].slice(0, MAX_ACCOUNTS);
+  });
+  const removeAccount = (i) => setAccounts((l) => {
+    const next = l.filter((_, j) => j !== i);
+    if (next.length === 1) setF((o) => ({ ...o, amount: next[0].amount || o.amount }));
+    return next;
+  });
+  const total = split ? accounts.reduce((t, a) => t + toNumber(a.amount), 0) : toNumber(f.amount);
+  const [managers, setManagers] = useState(null);
+  const skip = access.manager; // a line manager's own requests go straight to finance
+  useEffect(() => {
+    if (skip) return;
+    api.lineManagers().then((l) => setManagers(l.filter((m) => m.email !== me.email))).catch((e) => setErr(e.message));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [files, setFiles] = useState([]);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const closeRef = usePanelKeys(onClose);
-  const set = (k) => (e) => setF((o) => ({ ...o, [k]: e.target.value }));
+  const set = (k, clean) => (e) => setF((o) => ({ ...o, [k]: clean ? clean(e.target.value) : e.target.value }));
   const refund = f.type === 'refund';
 
   const addFiles = (e) => {
@@ -181,22 +215,27 @@ function NewRequest({ api, me, onClose, onCreated }) {
     e.target.value = '';
     const problem = checkFiles(list);
     if (problem) { setErr(problem); return; }
-    setErr('');
-    setFiles((fs) => [...fs, ...list].slice(0, 10));
+    if (files.length + list.length > MAX_FILES) setErr(`You can attach up to ${MAX_FILES} files. The first ${MAX_FILES} were kept.`); else setErr('');
+    setFiles((fs) => [...fs, ...list].slice(0, MAX_FILES));
   };
 
   const submit = async (e) => {
     e.preventDefault();
-    const amount = Number(String(f.amount).replace(/[^\d.]/g, ''));
-    if (!(amount > 0)) return setErr('Enter the amount.');
+    const list = accounts.map((a) => ({ bank_name: a.bank_name.trim(), account_name: a.account_name.trim(), account_number: onlyDigits(a.account_number),
+      amount: (split ? toNumber(a.amount) : toNumber(f.amount)).toFixed(2) }));
+    if (!(total > 0)) return setErr('Enter the amount.');
+    if (split && list.some((a) => !(Number(a.amount) > 0))) return setErr('Enter an amount for every account.');
+    if (list.some((a) => a.account_number.length < 6)) return setErr('Check the account numbers. Each needs at least 6 digits.');
+    if (!skip && !f.line_manager) return setErr('Choose your line manager. They approve it before it goes to finance.');
     if (refund && !files.length) return setErr('Attach the receipt for what you paid, so finance can check it.');
     setBusy(true); setErr('');
     let row;
     try {
       row = await api.requests.create({
         type: f.type, payee_type: refund ? 'staff' : f.payee_type, payee_name: (refund ? f.payee_name || myName || who(me.email) : f.payee_name).trim(),
-        amount, currency: f.currency, purpose: f.purpose.trim(), project: f.project.trim() || null, needed_by: f.needed_by || null,
-        bank_name: f.bank_name.trim(), account_name: f.account_name.trim(), account_number: f.account_number.replace(/\s+/g, ''), requested_by: me.email,
+        amount: total, currency: f.currency, purpose: f.purpose.trim(), project: f.project.trim() || null, needed_by: f.needed_by || null,
+        accounts: list, bank_name: list[0].bank_name, account_name: list[0].account_name, account_number: list[0].account_number, requested_by: me.email,
+        line_manager: skip ? null : f.line_manager,
       });
     } catch (e2) { setErr(e2.message); setBusy(false); return; }
     const failed = [];
@@ -208,9 +247,9 @@ function NewRequest({ api, me, onClose, onCreated }) {
   };
 
   return (
-    <aside className="tm-panel" aria-label="New money request">
+    <aside className="tm-panel" aria-label="New payment request">
       <div className="tm-panel-head">
-        <div><h2>New request</h2><p>Finance gets an email and reviews it.</p></div>
+        <div><h2>New request</h2><p>{skip ? 'You are a line manager, so this goes straight to finance.' : 'Your line manager gets an email and approves it first. Then it goes to finance.'}</p></div>
         <button ref={closeRef} type="button" className="tm-x" onClick={onClose} aria-label="Close">×</button>
       </div>
 
@@ -231,15 +270,19 @@ function NewRequest({ api, me, onClose, onCreated }) {
         )}
 
         {!refund && (
-          <label className="fx-field"><span>{f.payee_type === 'influencer' ? 'Influencer name' : f.payee_type === 'vendor' ? 'Vendor or company name' : 'Pay to'}</span>
+          <label className="fx-field"><span>{split ? 'Who is being paid' : f.payee_type === 'influencer' ? 'Influencer name' : f.payee_type === 'vendor' ? 'Vendor or company name' : 'Pay to'}</span>
             <input value={f.payee_name} onChange={set('payee_name')} required maxLength={200} autoComplete="off" /></label>
         )}
 
         <div className="fx-row">
           <label className="fx-field fx-cur"><span>Currency</span>
             <select value={f.currency} onChange={set('currency')}>{Object.entries(CURRENCIES).map(([c, s]) => <option key={c} value={c}>{s} {c}</option>)}</select></label>
-          <label className="fx-field fx-grow"><span>Amount</span>
-            <input value={f.amount} onChange={set('amount')} inputMode="decimal" required placeholder="0.00" className="fx-money" /></label>
+          {split ? (
+            <div className="fx-field fx-grow"><span>Total</span><output className="fx-total fx-money">{money(total, f.currency)}</output></div>
+          ) : (
+            <label className="fx-field fx-grow"><span>Amount</span>
+              <input value={f.amount} onChange={set('amount', onlyAmount)} inputMode="decimal" required placeholder="0.00" className="fx-money" /></label>
+          )}
         </div>
 
         <label className="fx-field"><span>{refund ? 'What did you pay for?' : 'What is it for?'}</span>
@@ -251,14 +294,21 @@ function NewRequest({ api, me, onClose, onCreated }) {
           <label className="fx-field"><span>Needed by <i>optional</i></span><input type="date" value={f.needed_by} onChange={set('needed_by')} /></label>
         </div>
 
-        <fieldset className="fx-group">
-          <legend className="tm-label">{refund ? 'Your bank details' : 'Their bank details'}</legend>
-          <label className="fx-field"><span>Bank</span><input value={f.bank_name} onChange={set('bank_name')} required maxLength={120} /></label>
-          <div className="fx-row">
-            <label className="fx-field fx-grow"><span>Account name</span><input value={f.account_name} onChange={set('account_name')} required maxLength={200} /></label>
-            <label className="fx-field fx-grow"><span>Account number</span><input value={f.account_number} onChange={set('account_number')} required inputMode="numeric" maxLength={34} className="fx-money" /></label>
-          </div>
-        </fieldset>
+        {accounts.map((a, i) => (
+          <fieldset key={i} className="fx-group fx-account">
+            <legend className="tm-label">{split ? `Account ${i + 1}` : refund ? 'Your bank details' : 'Their bank details'}</legend>
+            {split && <button type="button" className="tm-link fx-account-x" onClick={() => removeAccount(i)} aria-label={`Remove account ${i + 1}`}>Remove</button>}
+            <label className="fx-field"><span>Bank</span><input value={a.bank_name} onChange={setAcct(i, 'bank_name')} required maxLength={120} /></label>
+            <div className="fx-row">
+              <label className="fx-field fx-grow"><span>Account name</span><input value={a.account_name} onChange={setAcct(i, 'account_name')} required maxLength={200} /></label>
+              <label className="fx-field fx-grow"><span>Account number</span><input value={a.account_number} onChange={setAcct(i, 'account_number', onlyDigits)} required inputMode="numeric" pattern="[0-9]*" minLength={6} maxLength={34} className="fx-money" /></label>
+            </div>
+            {split && <label className="fx-field"><span>Amount to this account</span><input value={a.amount} onChange={setAcct(i, 'amount', onlyAmount)} required inputMode="decimal" placeholder="0.00" className="fx-money" /></label>}
+          </fieldset>
+        ))}
+        {accounts.length < MAX_ACCOUNTS && (
+          <button type="button" className="tm-btn fx-add-account" onClick={addAccount}>{split ? 'Add another account' : 'Pay into more than one account'}</button>
+        )}
 
         <fieldset className="fx-group">
           <legend className="tm-label">Evidence {refund ? '' : <i>an invoice, quote or agreement</i>}</legend>
@@ -272,13 +322,23 @@ function NewRequest({ api, me, onClose, onCreated }) {
             </ul>
           )}
           <label className="fx-drop">
-            <input type="file" accept={ACCEPT} multiple onChange={addFiles} />
-            <b>Add photos or PDFs</b><small>Up to 10 MB each. On a phone you can take a photo.</small>
+            <input type="file" accept={ACCEPT} multiple onChange={addFiles} disabled={files.length >= MAX_FILES} />
+            <b>Add photos or PDFs</b><small>Up to {MAX_FILES} files, 10 MB each. On a phone you can take a photo.</small>
           </label>
         </fieldset>
 
+        {!skip && (
+          <label className="fx-field"><span>Your line manager</span>
+            <select value={f.line_manager} onChange={set('line_manager')} required disabled={!managers}>
+              <option value="">{managers ? (managers.length ? 'Choose who approves it first' : 'No line managers yet') : 'Loading…'}</option>
+              {(managers || []).map((m) => <option key={m.email} value={m.email}>{m.name} ({m.email})</option>)}
+            </select>
+            {managers && !managers.length && <small className="fx-hint">An admin needs to tick "Line manager" for someone under Team access.</small>}
+          </label>
+        )}
+
         {err && <p className="tm-error" role="alert">{err}</p>}
-        <button className="tm-btn tm-btn-dark fx-submit" type="submit" disabled={busy}>{busy ? 'Sending…' : 'Send for approval'}</button>
+        <button className="tm-btn tm-btn-dark fx-submit" type="submit" disabled={busy}>{busy ? 'Sending…' : skip ? 'Send to finance' : 'Send to line manager'}</button>
       </form>
     </aside>
   );
@@ -303,9 +363,10 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
   useEffect(() => { loadNotes(); loadFiles(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const mine = row.requested_by === me.email;
+  const canManage = waitsOnMe(row, me.email); // the line manager's step
   const canDecide = access.approve && row.status === 'pending' && !mine; // approvers approve or reject
   const canPay = access.pay && row.status === 'approved'; // only finance pays, and only once it is approved
-  const canAddEvidence = (mine && row.status === 'pending') || finance;
+  const canAddEvidence = (mine && ['manager', 'pending'].includes(row.status)) || finance;
 
   const act = async (patch, email) => {
     setBusy(true); setErr('');
@@ -333,7 +394,8 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
     const problem = checkFiles(list);
     if (problem) { setErr(problem); return; }
     setErr('');
-    setReceipts((rs) => [...rs, ...list].slice(0, 5));
+    if (receipts.length + list.length > MAX_FILES) setErr(`You can attach up to ${MAX_FILES} receipts at a time.`);
+    setReceipts((rs) => [...rs, ...list].slice(0, MAX_FILES));
   };
   // upload the receipt first, then mark paid: the requester's email goes out with the receipt attached
   const markPaid = async () => {
@@ -356,8 +418,9 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
     try { await api.requests.addNote(row.id, body, me.email); setDraft(''); await loadNotes(); } catch (e2) { setErr(e2.message); }
     setBusy(false);
   };
-  const copyAccount = async () => {
-    try { await navigator.clipboard.writeText(row.account_number); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* clipboard blocked */ }
+  const accts = accountsOf(row);
+  const copyAccount = async (n, i) => {
+    try { await navigator.clipboard.writeText(n); setCopied(i); setTimeout(() => setCopied(false), 1500); } catch { /* clipboard blocked */ }
   };
 
   const evidence = (files || []).filter((f) => f.kind === 'evidence');
@@ -379,6 +442,19 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
         <span className={`tm-status f-${row.status}`}>{STATUS[row.status]}</span>
       </div>
 
+      {canManage && (
+        <div className="fx-decide">
+          <p className="fx-step">{who(row.requested_by)} named you as their line manager. Approve it and it goes to finance, or reject it with a reason.</p>
+          <label className="fx-field"><span>Note <i>needed if you reject</i></span>
+            <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={1000} /></label>
+          <div className="tm-actions">
+            <button type="button" className="tm-btn tm-btn-dark" disabled={busy} onClick={() => act({ status: 'pending', manager_note: reason.trim() || null }, true)}>Approve, send to finance</button>
+            <button type="button" className="tm-btn" disabled={busy} onClick={() => (reason.trim() ? act({ status: 'rejected', review_note: reason.trim() }, true) : setErr('Add a note saying why, then reject.'))}>Reject</button>
+          </div>
+        </div>
+      )}
+      {row.status === 'manager' && !canManage && <p className="fx-hint">Waiting for {mine ? 'your line manager' : 'the line manager'}, {who(row.line_manager)}, to approve it. Then it goes to finance.</p>}
+
       {canDecide && (
         <div className="fx-decide">
           <label className="fx-field"><span>Note to {who(row.requested_by)} <i>needed if you reject</i></span>
@@ -390,7 +466,7 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
         </div>
       )}
       {access.approve && row.status === 'pending' && mine && <p className="fx-hint">This is your own request, so another approver has to approve it.</p>}
-      {!access.approve && row.status === 'pending' && <p className="fx-hint">Waiting for an approver. Finance can only pay it once it is approved.</p>}
+      {!access.approve && row.status === 'pending' && <p className="fx-hint">{row.manager_at ? `Approved by ${who(row.line_manager)}. ` : ''}Waiting for finance to approve it. It can only be paid once it is approved.</p>}
       {!access.pay && row.status === 'approved' && <p className="fx-hint">Approved by {who(row.reviewed_by)}. Waiting for finance to pay it and upload the receipt.</p>}
 
       {canPay && (
@@ -408,12 +484,12 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
               </ul>
             )}
             <label className="fx-drop fx-drop-sm">
-              <input type="file" accept={ACCEPT} multiple onChange={pickReceipts} disabled={busy} />
-              <b>{receipts.length || proof.length ? 'Add another file' : 'Add the receipt'}</b><small>Screenshot or PDF of the transfer</small>
+              <input type="file" accept={ACCEPT} multiple onChange={pickReceipts} disabled={busy || receipts.length >= MAX_FILES} />
+              <b>{receipts.length || proof.length ? 'Add more receipts' : 'Add the receipts'}</b><small>{accts.length > 1 ? `One for each transfer, up to ${MAX_FILES}` : `Screenshots or PDFs of the transfer, up to ${MAX_FILES}`}</small>
             </label>
           </div>
           <label className="fx-field"><span>Transfer reference <i>optional</i></span>
-            <input value={payRef} onChange={(e) => setPayRef(e.target.value)} maxLength={120} className="fx-money" /></label>
+            <input value={payRef} onChange={(e) => setPayRef(e.target.value)} maxLength={120} className="fx-money" autoComplete="off" /></label>
           <div className="tm-actions">
             <button type="button" className="tm-btn tm-btn-dark" disabled={busy || (!receipts.length && !proof.length)} onClick={markPaid}>{busy ? 'Saving…' : 'Mark as paid'}</button>
           </div>
@@ -428,15 +504,17 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
           <div><dt>{row.type === 'refund' ? 'What they paid for' : 'What it is for'}</dt><dd>{row.purpose}</dd></div>
           {row.project && <div><dt>Project</dt><dd>{row.project}</dd></div>}
           {row.needed_by && <div><dt>Needed by</dt><dd>{fmtDay(row.needed_by)}{overdue(row) ? ' (overdue)' : ''}</dd></div>}
-          {(row.bank_name || row.account_number) && (
-            <div><dt>Pay to</dt>
+          {accts.map((a, i) => (
+            <div key={i}><dt>{accts.length > 1 ? `Account ${i + 1} of ${accts.length}` : 'Pay to'}</dt>
               <dd className="fx-bank">
-                <span>{row.account_name}</span>
-                <span>{row.bank_name}</span>
-                {row.account_number && <span className="fx-acct">{row.account_number}<button type="button" className="tm-link" onClick={copyAccount}>{copied ? 'Copied' : 'Copy'}</button></span>}
+                <span>{a.account_name}</span>
+                <span>{a.bank_name}</span>
+                {a.account_number && <span className="fx-acct">{a.account_number}<button type="button" className="tm-link" onClick={() => copyAccount(a.account_number, i)}>{copied === i ? 'Copied' : 'Copy'}</button></span>}
+                {accts.length > 1 && <b>{money(a.amount, row.currency)}</b>}
               </dd>
             </div>
-          )}
+          ))}
+          {row.line_manager && <div><dt>Line manager</dt><dd>{who(row.line_manager)}{row.manager_at ? `, approved ${fmtDate(row.manager_at)}` : row.status === 'manager' ? ', not approved yet' : ''}{row.manager_note ? <><br />“{row.manager_note}”</> : ''}</dd></div>}
           {row.reviewed_by && <div><dt>{row.status === 'rejected' ? 'Rejected by' : 'Approved by'}</dt><dd>{who(row.reviewed_by)}, {fmtDate(row.reviewed_at)}{row.review_note ? <><br />“{row.review_note}”</> : ''}</dd></div>}
           {row.paid_at && <div><dt>Paid</dt><dd>{fmtDate(row.paid_at)} by {who(row.paid_by)}{row.payment_ref ? `, ref ${row.payment_ref}` : ''}</dd></div>}
         </dl>
@@ -479,15 +557,15 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
           </ol>
         )}
         <form onSubmit={addNote} className="tm-compose">
-          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={finance && !mine ? `Ask ${who(row.requested_by)} a question or leave a note…` : 'Add a note for finance…'} rows={2} maxLength={5000} aria-label="Add a note"
+          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={!mine ? `Ask ${who(row.requested_by)} a question or leave a note…` : 'Add a note for finance…'} rows={2} maxLength={5000} aria-label="Add a note"
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) addNote(e); }} />
           <button className="tm-btn tm-btn-dark" type="submit" disabled={busy || !draft.trim()}>Add note</button>
         </form>
       </section>
 
-      {mine && row.status === 'pending' && (
+      {mine && ['manager', 'pending'].includes(row.status) && (
         <button type="button" className="tm-delete" disabled={busy}
-          onClick={() => { if (window.confirm('Cancel this request? Finance will no longer see it as waiting.')) act({ status: 'cancelled' }); }}>Cancel request</button>
+          onClick={() => { if (window.confirm('Cancel this request? Nobody will see it as waiting any more.')) act({ status: 'cancelled' }); }}>Cancel request</button>
       )}
     </aside>
   );
