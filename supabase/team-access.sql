@@ -109,6 +109,14 @@ drop trigger if exists finance_access_on_team on public.finance_access;
 create trigger finance_access_on_team before insert on public.finance_access
   for each row execute function public.finance_access_on_team();
 
+-- team admins manage Finance access too, alongside approvers
+drop policy if exists "see own access or all if approver" on public.finance_access;
+drop policy if exists "approvers manage access" on public.finance_access;
+create policy "see own access or all if approver" on public.finance_access for select to authenticated
+  using (public.is_team() and (email = public.current_email() or public.is_finance() or public.is_team_admin()));
+create policy "approvers manage access" on public.finance_access for all to authenticated
+  using (public.finance_can('approve') or public.is_team_admin()) with check (public.finance_can('approve') or public.is_team_admin());
+
 -- ── Log team changes in the activity log ───────────────────────────────────────────────────
 create or replace function public.audit_team() returns trigger
 language plpgsql security definer set search_path = public as $$

@@ -25,7 +25,7 @@ function totalsByCurrency(list) {
 export const waitingOn = (rows, a, me) => rows.filter((r) => (a.approve && r.status === 'pending' && r.requested_by !== me)
   || (a.pay && r.status === 'approved') || (!a.approve && !a.pay && r.status === 'pending')).length;
 
-export default function Requests({ api, me, access, onCount, menuButton }) {
+export default function Requests({ api, me, access, admin, onCount, menuButton }) {
   const finance = access.approve || access.pay; // both see every request
   const firstFilter = access.approve ? 'review' : access.pay ? 'topay' : 'open';
   const [rows, setRows] = useState(null);
@@ -78,7 +78,7 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
           <h1>{finance ? 'Money requests' : 'My requests'}</h1>
           <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
           <div className="tm-head-actions">
-            {access.approve && <button type="button" className="tm-btn" onClick={() => { setApprovers(true); setCreating(false); setOpenId(null); }}>Finance access</button>}
+            {(access.approve || admin) && <button type="button" className="tm-btn" onClick={() => { setApprovers(true); setCreating(false); setOpenId(null); }}>Finance access</button>}
             <button type="button" className="tm-btn tm-btn-dark" onClick={() => { setCreating(true); setApprovers(false); setOpenId(null); }}>New request</button>
           </div>
         </header>
@@ -558,7 +558,7 @@ function Approvers({ api, me, onClose }) {
   return (
     <aside className="tm-panel" aria-label="Finance access">
       <div className="tm-panel-head">
-        <div><h2>Finance access</h2><p>Only the people listed here see Finance. Everyone else on the team just sees enquiries.</p></div>
+        <div><h2>Finance access</h2><p>Only the people listed here see Finance. Everyone else on the team just sees enquiries. Approvers and team admins can change this.</p></div>
         <button ref={closeRef} type="button" className="tm-x" onClick={onClose} aria-label="Close">×</button>
       </div>
 

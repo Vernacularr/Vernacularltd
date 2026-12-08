@@ -268,7 +268,7 @@ function Dashboard({ api, me, admin }) {
       </aside>
 
       {view !== 'enquiries' && !access && <main className="tm-main"><p className="tm-empty">Loading…</p></main>}
-      {view === 'requests' && access?.request && <Requests api={api} me={me} access={access} onCount={setReqCount} menuButton={menuButton} />}
+      {view === 'requests' && access?.request && <Requests api={api} me={me} access={access} admin={admin} onCount={setReqCount} menuButton={menuButton} />}
       {view === 'people' && admin && <TeamAccess api={api} me={me} menuButton={menuButton} />}
       {view === 'activity' && finance && <Activity api={api} menuButton={menuButton} onOpen={(v, id) => go(v, null, id)} />}
       {view === 'invoices' && access?.invoice && <Invoices api={api} me={me} menuButton={menuButton} />}
