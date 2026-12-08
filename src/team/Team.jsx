@@ -107,7 +107,7 @@ export default function Team() {
       </Gate>
     );
   }
-  return <Dashboard api={api} me={session.user} admin={team.admin} />;
+  return <Dashboard api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
 }
 
 function Gate({ title, text, children }) {
@@ -123,7 +123,7 @@ function Gate({ title, text, children }) {
   );
 }
 
-function Dashboard({ api, me, admin }) {
+function Dashboard({ api, me, admin, canEnquiries, onTeamChanged }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
   const [kind, setKind] = useState('all');
@@ -149,16 +149,16 @@ function Dashboard({ api, me, admin }) {
   const finance = !!(access?.approve || access?.pay); // approvers and payers see every request
 
   // Finance is only shown to people given access. Approvers and payers see every request; others see their own.
-  useEffect(() => {
-    api.myAccess().then((a) => {
-      setAccess(a);
-      if (a.request) api.requests.list().then((rs) => setReqCount(waitingOn(rs, a, me.email))).catch(() => {});
-    }).catch(() => setAccess({ request: false, approve: false, pay: false, invoice: false }));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const loadAccess = () => api.myAccess().then((a) => {
+    setAccess(a);
+    if (a.request) api.requests.list().then((rs) => setReqCount(waitingOn(rs, a, me.email))).catch(() => {});
+  }).catch(() => setAccess({ request: false, approve: false, pay: false, invoice: false }));
+  useEffect(() => { loadAccess(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // someone without access who follows a Finance link lands on enquiries
-  const allowed = { enquiries: true, requests: !!access?.request, invoices: !!access?.invoice, activity: finance, people: admin };
-  useEffect(() => { if (access && !allowed[view]) go('enquiries'); }, [access]); // eslint-disable-line react-hooks/exhaustive-deps
+  // what this person can open; a link to something they can't use lands on the first thing they can
+  const allowed = { enquiries: !!canEnquiries, requests: !!access?.request, invoices: !!access?.invoice, activity: finance || admin, people: admin };
+  const firstAllowed = VIEWS.find((v) => allowed[v]);
+  useEffect(() => { if (access && !allowed[view] && firstAllowed) go(firstAllowed); }, [access, canEnquiries, admin]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const go = (v, k, id) => {
     const u = new URL(window.location.href);
@@ -173,6 +173,7 @@ function Dashboard({ api, me, admin }) {
     try { setRows(await api.list()); setError(''); } catch (e) { setError(e.message); }
   };
   useEffect(() => {
+    if (!canEnquiries) return undefined;
     load();
     api.members().then(setMembers).catch(() => {});
     const onFocus = () => load();
@@ -226,8 +227,8 @@ function Dashboard({ api, me, admin }) {
           <span className="tm-side-tag">Team{api.demo ? ' · demo' : ''}</span>
         </div>
         <nav aria-label="Workspace">
-          <span className="tm-nav-label">Enquiries</span>
-          {KINDS.map(([k, label]) => {
+          {canEnquiries && <span className="tm-nav-label">Enquiries</span>}
+          {canEnquiries && KINDS.map(([k, label]) => {
             const on = view === 'enquiries' && kind === k;
             return (
               <button key={k} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => go('enquiries', k)}>
@@ -254,7 +255,7 @@ function Dashboard({ api, me, admin }) {
               <span>Team access</span>
             </button>
           )}
-          {finance && (
+          {(finance || admin) && (
             <button type="button" className={view === 'activity' ? 'on' : ''} aria-current={view === 'activity' ? 'page' : undefined} onClick={() => go('activity')}>
               <span>Activity log</span>
             </button>
@@ -267,12 +268,13 @@ function Dashboard({ api, me, admin }) {
         </div>
       </aside>
 
-      {view !== 'enquiries' && !access && <main className="tm-main"><p className="tm-empty">Loading…</p></main>}
-      {view === 'requests' && access?.request && <Requests api={api} me={me} access={access} admin={admin} onCount={setReqCount} menuButton={menuButton} />}
-      {view === 'people' && admin && <TeamAccess api={api} me={me} menuButton={menuButton} />}
-      {view === 'activity' && finance && <Activity api={api} menuButton={menuButton} onOpen={(v, id) => go(v, null, id)} />}
+      {!access && (view !== 'enquiries' || !canEnquiries) && <main className="tm-main"><p className="tm-empty">Loading…</p></main>}
+      {access && !firstAllowed && <main className="tm-main"><p className="tm-empty">You're on the team, but you haven't been given anything to use yet. Ask an admin to tick what you need under Team access.</p></main>}
+      {view === 'requests' && access?.request && <Requests api={api} me={me} access={access} onCount={setReqCount} menuButton={menuButton} />}
+      {view === 'people' && admin && <TeamAccess api={api} me={me} menuButton={menuButton} onChanged={() => { loadAccess(); onTeamChanged(); }} />}
+      {view === 'activity' && (finance || admin) && <Activity api={api} menuButton={menuButton} onOpen={(v, id) => go(v, null, id)} />}
       {view === 'invoices' && access?.invoice && <Invoices api={api} me={me} menuButton={menuButton} />}
-      {view === 'enquiries' && <main className="tm-main">
+      {view === 'enquiries' && canEnquiries && <main className="tm-main">
         <header className="tm-head">
           {menuButton}
           <h1>{title}</h1>
@@ -349,7 +351,7 @@ function Dashboard({ api, me, admin }) {
         )}
       </main>}
 
-      {view === 'enquiries' && open && <Detail key={open.id} api={api} row={open} members={members} me={me} onChange={patchRow} onDelete={dropRow} onClose={() => setOpenId(null)} />}
+      {view === 'enquiries' && canEnquiries && open && <Detail key={open.id} api={api} row={open} members={members} me={me} onChange={patchRow} onDelete={dropRow} onClose={() => setOpenId(null)} />}
     </div>
   );
 }

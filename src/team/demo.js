@@ -44,7 +44,7 @@ export function demoApi() {
     myAccess: () => wait(DEMO_ACCESS[new URLSearchParams(window.location.search).get('as')] || DEMO_ACCESS.all),
     notify: () => wait(),
     // admins (no &as=, or &as=all) see Team access
-    myTeam: () => wait({ member: true, admin: ['all', null].includes(new URLSearchParams(window.location.search).get('as')) }),
+    myTeam: () => { const as = new URLSearchParams(window.location.search).get('as'); return wait({ member: true, admin: ['all', null].includes(as), enquiries: as !== 'finance' }); },
     team: teamDemo(wait),
     requests: financeDemo(me.user.email, wait),
     access: accessDemo(wait),
@@ -131,7 +131,7 @@ function accessDemo(wait) {
   const NO_PAYER = 'Give someone else the Pay right first. There must always be one person who pays.';
   return {
     list: () => wait(list.map((a) => ({ ...a }))),
-    async add(email) { const a = row(email.toLowerCase(), true, false, false); list.push(a); return wait({ ...a }); },
+    async add(email, rights = { can_request: true }) { const a = { ...row(email.toLowerCase(), false, false, false), ...rights }; list.push(a); return wait({ ...a }); },
     async update(email, patch) {
       const a = list.find((x) => x.email === email);
       if (a.can_approve && patch.can_approve === false && lastApprover(email)) throw new Error('Give someone else approval rights first. There must always be one approver.');
@@ -189,7 +189,7 @@ function auditDemo(wait) {
 }
 
 function teamDemo(wait) {
-  const row = (email, admin) => ({ email, is_admin: admin, added_by: 'setup', added_at: ago(500) });
+  const row = (email, admin) => ({ email, is_admin: admin, can_enquiries: true, added_by: 'setup', added_at: ago(500) });
   const list = [row('chris@vernacularltd.com', true), row('tolu@vernacularltd.com', false), row('ada@vernacularltd.com', false)];
   const lastAdmin = (email) => !list.some((a) => a.is_admin && a.email !== email);
   const NO_ADMIN = 'Make someone else an admin first. There must always be one admin.';

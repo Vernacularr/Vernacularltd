@@ -25,7 +25,7 @@ function totalsByCurrency(list) {
 export const waitingOn = (rows, a, me) => rows.filter((r) => (a.approve && r.status === 'pending' && r.requested_by !== me)
   || (a.pay && r.status === 'approved') || (!a.approve && !a.pay && r.status === 'pending')).length;
 
-export default function Requests({ api, me, access, admin, onCount, menuButton }) {
+export default function Requests({ api, me, access, onCount, menuButton }) {
   const finance = access.approve || access.pay; // both see every request
   const firstFilter = access.approve ? 'review' : access.pay ? 'topay' : 'open';
   const [rows, setRows] = useState(null);
@@ -34,7 +34,6 @@ export default function Requests({ api, me, access, admin, onCount, menuButton }
   const [q, setQ] = useState('');
   const [openId, setOpenId] = useUrlId();
   const [creating, setCreating] = useState(false);
-  const [approvers, setApprovers] = useState(false);
 
   const load = async () => {
     try { setRows(await api.requests.list()); setError(''); } catch (e) { setError(e.message); }
@@ -78,8 +77,7 @@ export default function Requests({ api, me, access, admin, onCount, menuButton }
           <h1>{finance ? 'Money requests' : 'My requests'}</h1>
           <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
           <div className="tm-head-actions">
-            {(access.approve || admin) && <button type="button" className="tm-btn" onClick={() => { setApprovers(true); setCreating(false); setOpenId(null); }}>Finance access</button>}
-            <button type="button" className="tm-btn tm-btn-dark" onClick={() => { setCreating(true); setApprovers(false); setOpenId(null); }}>New request</button>
+            <button type="button" className="tm-btn tm-btn-dark" onClick={() => { setCreating(true); setOpenId(null); }}>New request</button>
           </div>
         </header>
 
@@ -122,10 +120,10 @@ export default function Requests({ api, me, access, admin, onCount, menuButton }
               </thead>
               <tbody>
                 {shown.map((r) => (
-                  <tr key={r.id} className={`${r.id === openId ? 'on' : ''}${r.status === 'pending' ? ' is-new' : ''}`} onClick={() => { setOpenId(r.id); setCreating(false); setApprovers(false); }}>
+                  <tr key={r.id} className={`${r.id === openId ? 'on' : ''}${r.status === 'pending' ? ' is-new' : ''}`} onClick={() => { setOpenId(r.id); setCreating(false); }}>
                     <td className="tm-when" title={fmtDate(r.created_at)}>{ago(r.created_at)}<small>{refLabel(r)}</small></td>
                     <td className="tm-name">
-                      <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); setCreating(false); setApprovers(false); }}>{r.payee_name}</button>
+                      <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); setCreating(false); }}>{r.payee_name}</button>
                       <small><span className={`tm-kind t-${r.type === 'refund' ? 'refund' : r.payee_type}`}>{typeLabel(r)}</span></small>
                     </td>
                     <td className="tm-about"><span>{r.purpose}</span></td>
@@ -141,8 +139,7 @@ export default function Requests({ api, me, access, admin, onCount, menuButton }
       </main>
 
       {creating && <NewRequest api={api} me={me} onClose={() => setCreating(false)} onCreated={(r) => { setRows((rs) => [r, ...(rs || [])]); setCreating(false); setOpenId(r.id); }} />}
-      {approvers && <Approvers api={api} me={me} onClose={() => setApprovers(false)} />}
-      {open && !creating && !approvers && <RequestPanel key={open.id} api={api} row={open} me={me} access={access} onChange={patchRow} onClose={() => setOpenId(null)} />}
+      {open && !creating && <RequestPanel key={open.id} api={api} row={open} me={me} access={access} onChange={patchRow} onClose={() => setOpenId(null)} />}
     </>
   );
 }
@@ -511,92 +508,5 @@ function FileGrid({ files }) {
         );
       })}
     </ul>
-  );
-}
-
-// ── Who can use Finance ─────────────────────────────────────────────────────────────────────
-const RIGHTS = [
-  ['can_request', 'Ask for money', 'Sees Finance and their own requests'],
-  ['can_approve', 'Approve', 'Sees every request, approves or rejects, manages access'],
-  ['can_pay', 'Pay', 'Finance: sees every request, pays approved ones, uploads the receipt'],
-  ['can_invoice', 'Invoices', 'Makes and sees invoices'],
-];
-function Approvers({ api, me, onClose }) {
-  const [list, setList] = useState(null);
-  const [members, setMembers] = useState([]);
-  const [email, setEmail] = useState('');
-  const [err, setErr] = useState('');
-  const [busy, setBusy] = useState('');
-  const closeRef = usePanelKeys(onClose);
-  const load = () => api.access.list().then(setList).catch((e) => setErr(e.message));
-  useEffect(() => { load(); api.members().then(setMembers).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const add = async (e) => {
-    e.preventDefault();
-    const v = email.trim().toLowerCase();
-    if (!members.some((m) => m.email === v)) { setErr('Add them to the team first (Admin, Team access), then give them Finance access.'); return; }
-    if (list?.some((a) => a.email === v)) { setErr('They already have access. Change their boxes below.'); return; }
-    setErr('');
-    try { await api.access.add(v); setEmail(''); load(); } catch (e2) { setErr(e2.message); }
-  };
-  const toggle = async (a, key) => {
-    setBusy(a.email + key); setErr('');
-    const patch = { [key]: !a[key] };
-    if ((key === 'can_approve' || key === 'can_pay') && !a[key]) patch.can_request = true; // approvers and finance can always ask too
-    try { const next = await api.access.update(a.email, patch); setList((l) => l.map((x) => (x.email === a.email ? next : x))); } catch (e) { setErr(e.message); }
-    setBusy('');
-  };
-  const remove = async (a) => {
-    if (!window.confirm(`Remove ${a.email} from Finance? They won't see the Finance section any more.`)) return;
-    setErr('');
-    try { await api.access.remove(a.email); load(); } catch (e) { setErr(e.message); }
-  };
-  const approvers = (list || []).filter((a) => a.can_approve).length;
-  const payers = (list || []).filter((a) => a.can_pay).length;
-  const others = members.filter((m) => !list?.some((a) => a.email === m.email));
-
-  return (
-    <aside className="tm-panel" aria-label="Finance access">
-      <div className="tm-panel-head">
-        <div><h2>Finance access</h2><p>Only the people listed here see Finance. Everyone else on the team just sees enquiries. Approvers and team admins can change this.</p></div>
-        <button ref={closeRef} type="button" className="tm-x" onClick={onClose} aria-label="Close">×</button>
-      </div>
-
-      <form className="fx-row fx-add-person" onSubmit={add}>
-        <input value={email} onChange={(e) => setEmail(e.target.value)} list="fx-members" type="email" placeholder="Pick someone on the team" aria-label="Give someone access" />
-        <datalist id="fx-members">{others.map((m) => <option key={m.email} value={m.email}>{m.name}</option>)}</datalist>
-        <button className="tm-btn tm-btn-dark" type="submit" disabled={!email.trim()}>Give access</button>
-      </form>
-      {err && <p className="tm-error" role="alert">{err}</p>}
-
-      {list === null ? <p className="tm-meta">Loading…</p> : (
-        <ul className="fx-access">
-          {list.map((a) => (
-            <li key={a.email}>
-              <div className="fx-access-who">
-                <b>{who(a.email)}{a.email === me.email ? ' (you)' : ''}</b><small>{a.email}</small>
-                <button type="button" className="tm-link" onClick={() => remove(a)}>Remove</button>
-              </div>
-              <div className="fx-rights">
-                {RIGHTS.map(([k, label, hint]) => {
-                  const locked = k === 'can_request' && (a.can_approve || a.can_pay);
-                  return (
-                    <label key={k} className={a[k] || locked ? 'on' : ''} title={locked ? 'Approvers and finance can always ask for money' : hint}>
-                      <input type="checkbox" checked={!!(a[k] || locked)} disabled={locked || busy === a.email + k} onChange={() => toggle(a, k)} />
-                      <span>{label}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-      {approvers === 1 && <p className="fx-hint">With one approver, their own requests can't be approved. Tick "Approve" for a second person.</p>}
-      {list && payers === 0 && <p className="fx-hint">Nobody can pay approved requests yet. Tick "Pay" for the person in finance.</p>}
-      <dl className="fx-legend">
-        {RIGHTS.map(([k, label, hint]) => <div key={k}><dt>{label}</dt><dd>{hint}</dd></div>)}
-      </dl>
-    </aside>
   );
 }

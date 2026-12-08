@@ -37,8 +37,8 @@ function realApi() {
     async myTeam() {
       const { data } = await sb.auth.getSession();
       const email = data.session?.user?.email?.toLowerCase();
-      const t = must(await sb.from('team_access').select('email,is_admin').eq('email', email).maybeSingle());
-      return { member: !!t, admin: !!t?.is_admin };
+      const t = must(await sb.from('team_access').select('email,is_admin,can_enquiries').eq('email', email).maybeSingle());
+      return { member: !!t, admin: !!t?.is_admin, enquiries: !!t?.can_enquiries };
     },
     team: {
       async list() { return must(await sb.from('team_access').select('*').order('added_at')); },
@@ -87,7 +87,7 @@ function realApi() {
     },
     access: {
       async list() { return must(await sb.from('finance_access').select('*').order('added_at')); },
-      async add(email) { return must(await sb.from('finance_access').insert({ email: email.trim().toLowerCase(), can_request: true }).select().single()); },
+      async add(email, rights = { can_request: true }) { return must(await sb.from('finance_access').insert({ email: email.trim().toLowerCase(), ...rights }).select().single()); },
       async update(email, patch) { return must(await sb.from('finance_access').update(patch).eq('email', email).select().single()); },
       async remove(email) { must(await sb.from('finance_access').delete().eq('email', email)); },
     },

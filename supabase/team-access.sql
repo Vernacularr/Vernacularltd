@@ -6,9 +6,12 @@
 create table if not exists public.team_access (
   email     text primary key check (email = lower(email) and email like '%_@_%._%'),
   is_admin  boolean not null default false,
+  can_enquiries boolean not null default true,
   added_by  text,
   added_at  timestamptz not null default now()
 );
+
+alter table public.team_access add column if not exists can_enquiries boolean not null default true;
 
 -- the first admin, and everyone on the team who has already signed in, so nobody is locked out
 insert into public.team_access (email, is_admin, added_by)
@@ -32,6 +35,12 @@ $$;
 create or replace function public.is_team_admin() returns boolean
 language sql stable security definer set search_path = public as $$
   select public.is_team() and exists (select 1 from public.team_access t where t.email = public.current_email() and t.is_admin)
+$$;
+
+-- on the team and allowed to see website enquiries
+create or replace function public.can_enquiries() returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_team() and exists (select 1 from public.team_access t where t.email = public.current_email() and t.can_enquiries)
 $$;
 
 -- everyone on the team, for the "Assigned to" and access pickers (named once they have signed in)
@@ -117,6 +126,25 @@ create policy "see own access or all if approver" on public.finance_access for s
 create policy "approvers manage access" on public.finance_access for all to authenticated
   using (public.finance_can('approve') or public.is_team_admin()) with check (public.finance_can('approve') or public.is_team_admin());
 
+-- enquiries: only people with the Enquiries right
+drop policy if exists "team reads enquiries" on public.enquiries;
+drop policy if exists "team edits enquiries" on public.enquiries;
+drop policy if exists "team deletes enquiries" on public.enquiries;
+create policy "team reads enquiries"   on public.enquiries for select to authenticated using (public.can_enquiries());
+create policy "team edits enquiries"   on public.enquiries for update to authenticated using (public.can_enquiries()) with check (public.can_enquiries());
+create policy "team deletes enquiries" on public.enquiries for delete to authenticated using (public.can_enquiries());
+drop policy if exists "team reads notes" on public.enquiry_notes;
+drop policy if exists "team adds notes" on public.enquiry_notes;
+drop policy if exists "authors delete own notes" on public.enquiry_notes;
+create policy "team reads notes" on public.enquiry_notes for select to authenticated using (public.can_enquiries());
+create policy "team adds notes"  on public.enquiry_notes for insert to authenticated with check (public.can_enquiries());
+create policy "authors delete own notes" on public.enquiry_notes for delete to authenticated
+  using (public.can_enquiries() and kind = 'note' and author = public.current_email());
+
+-- admins read the activity log too
+drop policy if exists "approvers read the log" on public.audit_log;
+create policy "approvers read the log" on public.audit_log for select to authenticated using (public.is_finance() or public.is_team_admin());
+
 -- ── Log team changes in the activity log ───────────────────────────────────────────────────
 create or replace function public.audit_team() returns trigger
 language plpgsql security definer set search_path = public as $$
@@ -125,8 +153,13 @@ begin
     perform public.audit('access', 'access_added', null, new.email, 'Added to the team' || case when new.is_admin then ' as an admin' else '' end);
   elsif tg_op = 'DELETE' then
     perform public.audit('access', 'access_removed', null, old.email, 'Removed from the team');
-  elsif new.is_admin is distinct from old.is_admin then
-    perform public.audit('access', 'access_changed', null, new.email, case when new.is_admin then 'Made an admin' else 'No longer an admin' end);
+  else
+    if new.is_admin is distinct from old.is_admin then
+      perform public.audit('access', 'access_changed', null, new.email, case when new.is_admin then 'Made an admin' else 'No longer an admin' end);
+    end if;
+    if new.can_enquiries is distinct from old.can_enquiries then
+      perform public.audit('access', 'access_changed', null, new.email, case when new.can_enquiries then 'Can see enquiries' else 'Can no longer see enquiries' end);
+    end if;
   end if;
   return null;
 end $$;
@@ -134,4 +167,4 @@ drop trigger if exists audit_team on public.team_access;
 create trigger audit_team after insert or update or delete on public.team_access
   for each row execute function public.audit_team();
 
-select email, is_admin, added_by from public.team_access order by is_admin desc, email;
+select email, is_admin, can_enquiries, added_by from public.team_access order by is_admin desc, email;

@@ -383,8 +383,12 @@ button.ac-subject:hover{color:var(--orange)}
 .tm-add-person{display:flex;gap:10px;align-items:center}
 .tm-add-person .tm-search{flex:1;max-width:420px}
 .tm-name b{display:block;font-weight:500}
-.tm-check{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:14px}
-.tm-check input{width:16px;height:16px;accent-color:var(--black);margin:0}
+.tm-right-col{text-align:center;white-space:nowrap}
+.tm-access-table th.tm-right-col{padding-left:10px;padding-right:10px}
+.tm-tick{width:18px;height:18px;accent-color:var(--black);margin:0;cursor:pointer}
+.tm-tick:disabled{cursor:default;opacity:.55}
+.tm-access-table .tm-name small+small{color:var(--faint);font-size:12px}
+.tm-legend{margin-top:22px;max-width:640px}
 .tm-end{text-align:right}
 .tm-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .tm-access-table tbody tr{cursor:default}
