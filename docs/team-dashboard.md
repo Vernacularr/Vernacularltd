@@ -35,3 +35,30 @@ OAuth client (Web application) whose redirect URI is `https://<project-ref>.supa
 ## Trying the dashboard locally
 
 `npm run dev`, then open http://localhost:5173/team?demo for sample data (dev server only).
+
+## Finance (Money requests and Invoices)
+
+Run `supabase/finance.sql` once in the Supabase SQL editor (after `schema.sql`). It adds the tables, the
+private `finance` file bucket and the approval rules.
+
+- **Money requests**: anyone on the team asks to pay a vendor, influencer or other payee, or to be refunded,
+  with photos or PDFs as evidence (10 MB each). Finance approves or rejects (a reason is required to
+  reject), then marks it paid with an optional transfer reference and payment receipt. Nobody can approve
+  their own request, and requests are cancelled rather than deleted.
+- **Who sees Finance** (`finance_access`, managed from the Finance access button by approvers): people not
+  listed see no Finance section. Each listed person has three boxes: *Ask for money* (their own requests
+  only), *See all and approve* (every request, approvals, payments, access), *Invoices*. It starts with
+  chris@vernacularltd.com as the only approver, and there must always be at least one.
+- **Emails** (`api/notify.js`):
+  - new request → cowries@vernacularltd.com and every approver (except the requester), with the evidence attached
+  - approved or rejected → the requester
+  - paid → the requester, copied to cowries@vernacularltd.com, with the payment receipt attached. A request
+    can't be marked paid until finance attaches the receipt.
+  - change the finance inbox with the `FINANCE_INBOX` environment variable in Vercel.
+- **Invoices** (only people with the Invoices box): built from the Vernacular invoice template, numbered VN-YYYY-NNN automatically, saved with
+  status Draft, Sent, Paid or Void. Download PDF opens the print dialog with only the A4 sheet; choose
+  "Save as PDF".
+- **Activity log** (Admin → Activity log, approvers only): the database records every request, approval,
+  rejection, payment, file, note, invoice change and PDF download, access change and enquiry change, with
+  who did it and when (`audit_log`, written by triggers in `finance.sql`). Entries can't be edited or
+  deleted by anyone; filter by area, person and dates, and export to CSV.

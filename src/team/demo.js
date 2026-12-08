@@ -39,5 +39,137 @@ export function demoApi() {
     async addNote(id, body) { const n = { id: crypto.randomUUID(), created_at: new Date().toISOString(), author: me.user.email, kind: 'note', body }; (notes[id] ||= []).push(n); return wait(n); },
     async removeNote(nid) { for (const k in notes) notes[k] = notes[k].filter((n) => n.id !== nid); return wait(); },
     members: () => wait([{ email: 'chris@vernacularltd.com', name: 'Chris' }, { email: 'tolu@vernacularltd.com', name: 'Tolu' }]),
+    // try other access levels with /team?demo&as=staff (asks only), &as=none (no Finance), &as=invoices
+    myAccess: () => wait(DEMO_ACCESS[new URLSearchParams(window.location.search).get('as')] || DEMO_ACCESS.approver),
+    notify: () => wait(),
+    requests: financeDemo(me.user.email, wait),
+    access: accessDemo(wait),
+    audit: auditDemo(wait),
+    invoices: invoicesDemo(me.user.email, wait),
   };
+}
+
+// ── finance sample data ──
+const day = (d) => new Date(Date.now() + d * 86400e3).toISOString().slice(0, 10);
+function financeDemo(me, wait) {
+  let ref = 14;
+  const req = (o) => ({ id: crypto.randomUUID(), ref: ref++, status: 'pending', currency: 'NGN', project: null, needed_by: null, reviewed_by: null, reviewed_at: null, review_note: null, paid_by: null, paid_at: null, payment_ref: null, updated_at: o.created_at, ...o });
+  const rows = [
+    req({ created_at: ago(1), type: 'payment', payee_type: 'influencer', payee_name: 'Tunde Adeyemi', amount: 350000, purpose: '2 TikTok skits for the Acme Foods snack launch, first half of the fee.', project: 'Acme Foods launch', needed_by: day(3), bank_name: 'GTBank', account_name: 'Tunde Adeyemi', account_number: '0123456789', requested_by: 'tolu@vernacularltd.com' }),
+    req({ created_at: ago(4), type: 'refund', payee_type: 'staff', payee_name: 'Tolu Bakare', amount: 18500, purpose: 'Uber to and from the GlowCo shoot in Lekki.', project: 'GlowCo retainer', bank_name: 'Kuda', account_name: 'Tolu Bakare', account_number: '2001234567', requested_by: 'tolu@vernacularltd.com' }),
+    req({ created_at: ago(28), type: 'payment', payee_type: 'vendor', payee_name: 'Lens & Light Studio', amount: 420000, purpose: 'Studio hire and lighting, 1 day.', project: 'GlowCo retainer', needed_by: day(-1), bank_name: 'Access Bank', account_name: 'Lens and Light Studio Ltd', account_number: '0698765432', requested_by: 'tolu@vernacularltd.com', status: 'approved', reviewed_by: me, reviewed_at: ago(20) }),
+    req({ created_at: ago(30), type: 'refund', payee_type: 'staff', payee_name: 'Chris Oladejo', amount: 45000, purpose: 'Props for the Acme Foods content day.', project: 'Acme Foods launch', bank_name: 'Providus Bank', account_name: 'Christopher Oladejo', account_number: '1300000000', requested_by: me }),
+    req({ created_at: ago(96), type: 'payment', payee_type: 'influencer', payee_name: 'Zainab Musa', amount: 600, currency: 'USD', purpose: 'Instagram Reel + 3 stories.', bank_name: 'Grey (USD)', account_name: 'Zainab Musa', account_number: '8812345678', requested_by: 'tolu@vernacularltd.com', status: 'paid', reviewed_by: me, reviewed_at: ago(90), paid_by: me, paid_at: ago(80), payment_ref: 'TRF-88213' }),
+    req({ created_at: ago(140), type: 'payment', payee_type: 'other', payee_name: 'Canva Pro', amount: 25000, purpose: 'Annual subscription', requested_by: 'tolu@vernacularltd.com', status: 'rejected', reviewed_by: me, reviewed_at: ago(130), review_note: 'We already have a team plan. Ask Chris for a seat.', bank_name: '', account_name: '', account_number: '' }),
+  ];
+  const notes = {};
+  const files = {};
+  const svg = (label, bg) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800"><rect width="600" height="800" fill="${bg}"/><text x="40" y="90" font-family="Arial" font-size="40" fill="#1b1b1a">${label}</text></svg>`)}`;
+  files[rows[0].id] = [{ id: 'f1', kind: 'evidence', name: 'tunde-invoice.pdf', mime: 'application/pdf', size: 182000, url: svg('Invoice (PDF)', '#fff'), created_at: ago(1), uploaded_by: 'tolu@vernacularltd.com' }];
+  files[rows[1].id] = [{ id: 'f2', kind: 'evidence', name: 'uber-receipt.jpg', mime: 'image/jpeg', size: 90000, url: svg('Uber receipt', '#f1f1f1'), created_at: ago(4), uploaded_by: 'tolu@vernacularltd.com' },
+    { id: 'f3', kind: 'evidence', name: 'uber-return.jpg', mime: 'image/jpeg', size: 88000, url: svg('Return trip', '#eef6ee'), created_at: ago(4), uploaded_by: 'tolu@vernacularltd.com' }];
+  const log = (id, body) => (notes[id] ||= []).push({ id: crypto.randomUUID(), created_at: new Date().toISOString(), author: me, kind: 'event', body });
+  return {
+    list: () => {
+      const as = new URLSearchParams(window.location.search).get('as');
+      return wait(rows.filter((r) => !as || as === 'approver' || r.requested_by === me).map((r) => ({ ...r })));
+    },
+    async create(o) {
+      const r = req({ ...o, created_at: new Date().toISOString(), requested_by: me, payee_type: o.type === 'refund' ? 'staff' : o.payee_type });
+      rows.unshift(r);
+      return wait({ ...r });
+    },
+    async update(id, patch) {
+      const r = rows.find((x) => x.id === id);
+      const now = new Date().toISOString();
+      if (patch.status && patch.status !== r.status) {
+        if (['approved', 'rejected'].includes(patch.status) && r.requested_by === me) throw new Error('Someone else in finance has to approve your own request');
+        if (patch.status === 'rejected' && !patch.review_note?.trim()) throw new Error('Give a reason when rejecting a request');
+        if (['approved', 'rejected'].includes(patch.status)) Object.assign(r, { reviewed_by: me, reviewed_at: now });
+        if (patch.status === 'paid') {
+          if (!(files[id] || []).some((f) => f.kind === 'proof')) throw new Error('Attach the payment receipt before marking it paid');
+          Object.assign(r, { paid_by: me, paid_at: now });
+        }
+        log(id, { approved: 'Approved' + (patch.review_note ? ': ' + patch.review_note : ''), rejected: 'Rejected: ' + patch.review_note, paid: 'Marked as paid' + (patch.payment_ref ? ` (ref ${patch.payment_ref})` : ''), cancelled: 'Cancelled by the requester' }[patch.status]);
+      }
+      Object.assign(r, patch, { updated_at: now });
+      return wait({ ...r });
+    },
+    notes: (id) => wait([...(notes[id] || [])]),
+    async addNote(id, body) { const n = { id: crypto.randomUUID(), created_at: new Date().toISOString(), author: me, kind: 'note', body }; (notes[id] ||= []).push(n); return wait(n); },
+    async removeNote(nid) { for (const k in notes) notes[k] = notes[k].filter((n) => n.id !== nid); return wait(); },
+    files: (id) => wait([...(files[id] || [])]),
+    async upload(id, file, kind = 'evidence') {
+      const f = { id: crypto.randomUUID(), kind, name: file.name, mime: file.type, size: file.size, url: URL.createObjectURL(file), created_at: new Date().toISOString(), uploaded_by: me };
+      (files[id] ||= []).push(f);
+      return wait(f);
+    },
+  };
+}
+
+const DEMO_ACCESS = {
+  approver: { request: true, approve: true, invoice: true },
+  staff: { request: true, approve: false, invoice: false },
+  invoices: { request: false, approve: false, invoice: true },
+  none: { request: false, approve: false, invoice: false },
+};
+function accessDemo(wait) {
+  const row = (email, r, a, i) => ({ email, can_request: r, can_approve: a, can_invoice: i, added_by: 'setup', added_at: ago(500) });
+  const list = [row('chris@vernacularltd.com', true, true, true), row('tolu@vernacularltd.com', true, false, false), row('ada@vernacularltd.com', false, false, true)];
+  const lastApprover = (email) => !list.some((a) => a.can_approve && a.email !== email);
+  return {
+    list: () => wait(list.map((a) => ({ ...a }))),
+    async add(email) { const a = row(email.toLowerCase(), true, false, false); list.push(a); return wait({ ...a }); },
+    async update(email, patch) {
+      const a = list.find((x) => x.email === email);
+      if (a.can_approve && patch.can_approve === false && lastApprover(email)) throw new Error('Give someone else approval rights first. There must always be one approver.');
+      Object.assign(a, patch); return wait({ ...a });
+    },
+    async remove(email) {
+      const a = list.find((x) => x.email === email);
+      if (a.can_approve && lastApprover(email)) throw new Error('Give someone else approval rights first. There must always be one approver.');
+      list.splice(list.indexOf(a), 1); return wait();
+    },
+  };
+}
+
+function invoicesDemo(me, wait) {
+  let n = 3;
+  const inv = (o) => ({ id: crypto.randomUUID(), currency: 'NGN', created_by: me, updated_at: ago(5), ...o });
+  const rows = [
+    inv({ number: 'VN-2026-003', status: 'draft', client_name: 'Acme Foods', project: 'Snack launch', issued_on: day(0), due_on: day(14), total: 0, data: { cname: 'Acme Foods', project: 'Snack launch', rows: [{ t: 'Creator campaign', s: '6 creators, 12 TikToks', q: 1, r: '', a: '2400000' }] } }),
+    inv({ number: 'VN-2026-002', status: 'sent', client_name: 'GlowCo', project: 'November retainer', issued_on: day(-40), due_on: day(-10), total: 1612500, data: { cname: 'GlowCo', project: 'November retainer', rows: [{ t: 'Monthly retainer', s: 'Strategy, creator management, reporting', q: 1, r: '', a: '1500000' }] } }),
+    inv({ number: 'VN-2026-001', status: 'paid', client_name: 'Northstar', project: 'Fintech pilot', issued_on: day(-70), due_on: day(-56), total: 860000, data: { cname: 'Northstar', rows: [{ t: 'Pilot campaign', s: '', q: 1, r: '', a: '800000' }] } }),
+  ];
+  return {
+    list: () => wait(rows.map(({ data, ...r }) => ({ ...r }))),
+    get: (id) => wait(structuredClone(rows.find((r) => r.id === id))),
+    async create(o) { const r = inv({ ...o, number: o.number || `VN-2026-${String(++n).padStart(3, '0')}`, updated_at: new Date().toISOString() }); rows.unshift(r); return wait(structuredClone(r)); },
+    async update(id, patch) { const r = rows.find((x) => x.id === id); Object.assign(r, structuredClone(patch), { updated_at: new Date().toISOString() }); return wait(structuredClone(r)); },
+    async remove(id) { rows.splice(rows.findIndex((x) => x.id === id), 1); return wait(); },
+    logDownload: () => wait(),
+  };
+}
+
+function auditDemo(wait) {
+  let id = 40;
+  const e = (h, actor, area, action, subject, summary) => ({ id: id--, at: ago(h), actor, area, action, subject_id: null, subject, summary });
+  const T = 'tolu@vernacularltd.com', C = 'chris@vernacularltd.com';
+  const list = [
+    e(0.2, C, 'invoice', 'invoice_downloaded', 'VN-2026-003 · Acme Foods', 'Downloaded the PDF (₦2,709,000.00)'),
+    e(0.5, C, 'invoice', 'invoice_edited', 'VN-2026-003 · Acme Foods', 'Edited the invoice (total ₦0.00 → ₦2,709,000.00)'),
+    e(1, T, 'request', 'requested', 'R-0014 · Tunde Adeyemi', 'Asked for ₦350,000.00 (influencer payment): 2 TikTok skits for the Acme Foods snack launch, first half of the fee.'),
+    e(1, T, 'request', 'file_added', 'R-0014 · Tunde Adeyemi', 'Added evidence: tunde-invoice.pdf'),
+    e(2, 'website', 'enquiry', 'enquiry_received', 'Ada Obi · Acme Foods', 'New brand enquiry from the website'),
+    e(4, T, 'request', 'requested', 'R-0015 · Tolu Bakare', 'Asked for ₦18,500.00 (refund): Uber to and from the GlowCo shoot in Lekki.'),
+    e(20, C, 'request', 'approved', 'R-0016 · Lens & Light Studio', 'Approved ₦420,000.00'),
+    e(21, C, 'access', 'access_changed', 'tolu@vernacularltd.com', 'Changed Finance access from nothing to Ask for money'),
+    e(26, C, 'enquiry', 'enquiry_assigned', 'Kemi Bello · Northstar', 'Assigned to chris@vernacularltd.com'),
+    e(28, T, 'request', 'edited', 'R-0016 · Lens & Light Studio', 'Changed the bank details'),
+    e(80, C, 'request', 'paid', 'R-0018 · Zainab Musa', 'Marked $600.00 as paid (ref TRF-88213)'),
+    e(130, C, 'request', 'rejected', 'R-0019 · Canva Pro', 'Rejected ₦25,000.00: We already have a team plan. Ask Chris for a seat.'),
+    e(200, C, 'invoice', 'invoice_paid', 'VN-2026-001 · Northstar', 'Marked as Paid (₦860,000.00)'),
+    e(300, C, 'enquiry', 'enquiry_deleted', 'Spam Bot', 'Deleted the enquiry and its notes'),
+  ];
+  return { list: (before) => wait(list.filter((x) => !before || x.id < before)) };
 }

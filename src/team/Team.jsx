@@ -2,7 +2,13 @@
 // owner, tags, notes, creator details for campaign shortlists, and CSV export.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getApi, isTeamEmail, TEAM_DOMAIN } from './api.js';
+import { fmtDate, ago, who } from './shared.js';
+import Requests from './Requests.jsx';
+import Invoices from './Invoices.jsx';
+import Activity from './Activity.jsx';
 import './team.css';
+
+const VIEWS = ['enquiries', 'requests', 'invoices', 'activity'];
 
 const KINDS = [
   ['all', 'All enquiries'],
@@ -31,16 +37,6 @@ const CSV_COLUMNS = [
   ['assigned_to', 'Owner'], ['tags', 'Tags'], ['page', 'Sent from'],
 ];
 
-const fmtDate = (iso) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-function ago(iso) {
-  const s = (Date.now() - new Date(iso)) / 1000;
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  if (s < 86400 * 7) return `${Math.floor(s / 86400)}d ago`;
-  return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-}
-const who = (email) => (email ? email.split('@')[0].replace(/^./, (c) => c.toUpperCase()) : '');
 const answer = (r, re) => r.fields?.find((f) => re.test(f.label))?.value;
 const summary = (r) => answer(r, /achieve|help with|client need|message|subject/i) || r.content_type || '';
 const subjectFor = (r) => `${KIND_ONE[r.kind]} enquiry from ${r.name || 'the website'}`;
@@ -123,9 +119,34 @@ function Dashboard({ api, me }) {
   const [status, setStatus] = useState('open');
   const [owner, setOwner] = useState('anyone');
   const [q, setQ] = useState('');
-  const [openId, setOpenId] = useState(() => new URLSearchParams(window.location.search).get('id'));
+  const [view, setView] = useState(() => { const v = new URLSearchParams(window.location.search).get('view'); return VIEWS.includes(v) ? v : 'enquiries'; });
+  const [openId, setOpenId] = useState(() => (view === 'enquiries' ? new URLSearchParams(window.location.search).get('id') : null));
   const [members, setMembers] = useState([]);
   const [navOpen, setNavOpen] = useState(false);
+  const [access, setAccess] = useState(null); // null while checking
+  const [reqCount, setReqCount] = useState(0);
+  const finance = !!access?.approve;
+
+  // Finance is only shown to people given access. Approvers see every request; others see their own.
+  useEffect(() => {
+    api.myAccess().then((a) => {
+      setAccess(a);
+      if (a.request) api.requests.list().then((rs) => setReqCount(rs.filter((r) => r.status === 'pending' && (!a.approve || r.requested_by !== me.email)).length)).catch(() => {});
+    }).catch(() => setAccess({ request: false, approve: false, invoice: false }));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // someone without access who follows a Finance link lands on enquiries
+  const allowed = { enquiries: true, requests: !!access?.request, invoices: !!access?.invoice, activity: !!access?.approve };
+  useEffect(() => { if (access && !allowed[view]) go('enquiries'); }, [access]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const go = (v, k, id) => {
+    const u = new URL(window.location.href);
+    if (id && v !== 'enquiries') u.searchParams.set('id', id); else u.searchParams.delete('id');
+    if (v === 'enquiries') u.searchParams.delete('view'); else u.searchParams.set('view', v);
+    window.history.replaceState(null, '', u);
+    if (v === 'enquiries' && id) { setKind('all'); setStatus('any'); } // so the linked enquiry is in the list
+    setOpenId(v === 'enquiries' ? id || null : null); setView(v); if (k) setKind(k); setNavOpen(false);
+  };
 
   const load = async () => {
     try { setRows(await api.list()); setError(''); } catch (e) { setError(e.message); }
@@ -140,10 +161,11 @@ function Dashboard({ api, me }) {
 
   // keep ?id= in the address bar, so a row can be linked from the email or shared with the team
   useEffect(() => {
+    if (view !== 'enquiries') return;
     const u = new URL(window.location.href);
     if (openId) u.searchParams.set('id', openId); else u.searchParams.delete('id');
     window.history.replaceState(null, '', u);
-  }, [openId]);
+  }, [openId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const counts = useMemo(() => {
     const c = { all: 0, brand: 0, agency: 0, creator: 0, note: 0 };
@@ -173,22 +195,44 @@ function Dashboard({ api, me }) {
   const exportCsv = () => download(`vernacular-${kind === 'all' ? 'enquiries' : kind + 's'}-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(shown));
   const creators = kind === 'creator';
   const title = KINDS.find(([k]) => k === kind)[1];
+  const menuButton = <button type="button" className="tm-menu" aria-label="Show menu" aria-expanded={navOpen} onClick={() => setNavOpen((v) => !v)}><i /></button>;
 
   return (
-    <div className={`tm tm-app${open ? ' has-panel' : ''}${navOpen ? ' nav-open' : ''}`}>
+    <div className={`tm tm-app${navOpen ? ' nav-open' : ''}`}>
       <aside className="tm-side">
         <div className="tm-side-top">
           <span className="tm-logo light" role="img" aria-label="Vernacular" />
           <span className="tm-side-tag">Team{api.demo ? ' · demo' : ''}</span>
         </div>
-        <nav aria-label="Enquiry types">
-          {KINDS.map(([k, label]) => (
-            <button key={k} type="button" className={kind === k ? 'on' : ''} aria-current={kind === k ? 'page' : undefined}
-              onClick={() => { setKind(k); setNavOpen(false); }}>
-              <span>{label}</span>
-              {counts[k] > 0 && <b title={`${counts[k]} new`}>{counts[k]}</b>}
+        <nav aria-label="Workspace">
+          <span className="tm-nav-label">Enquiries</span>
+          {KINDS.map(([k, label]) => {
+            const on = view === 'enquiries' && kind === k;
+            return (
+              <button key={k} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => go('enquiries', k)}>
+                <span>{label}</span>
+                {counts[k] > 0 && <b title={`${counts[k]} new`}>{counts[k]}</b>}
+              </button>
+            );
+          })}
+          {(access?.request || access?.invoice) && <span className="tm-nav-label">Finance</span>}
+          {access?.request && (
+            <button type="button" className={view === 'requests' ? 'on' : ''} aria-current={view === 'requests' ? 'page' : undefined} onClick={() => go('requests')}>
+              <span>{finance ? 'Money requests' : 'My requests'}</span>
+              {reqCount > 0 && <b title={finance ? `${reqCount} waiting for your approval` : `${reqCount} waiting for approval`}>{reqCount}</b>}
             </button>
-          ))}
+          )}
+          {access?.invoice && (
+            <button type="button" className={view === 'invoices' ? 'on' : ''} aria-current={view === 'invoices' ? 'page' : undefined} onClick={() => go('invoices')}>
+              <span>Invoices</span>
+            </button>
+          )}
+          {access?.approve && <span className="tm-nav-label">Admin</span>}
+          {access?.approve && (
+            <button type="button" className={view === 'activity' ? 'on' : ''} aria-current={view === 'activity' ? 'page' : undefined} onClick={() => go('activity')}>
+              <span>Activity log</span>
+            </button>
+          )}
         </nav>
         <div className="tm-me">
           <span>{me.user_metadata?.full_name || me.email}</span>
@@ -197,9 +241,13 @@ function Dashboard({ api, me }) {
         </div>
       </aside>
 
-      <main className="tm-main">
+      {view !== 'enquiries' && !access && <main className="tm-main"><p className="tm-empty">Loading…</p></main>}
+      {view === 'requests' && access?.request && <Requests api={api} me={me} finance={finance} onCount={setReqCount} menuButton={menuButton} />}
+      {view === 'activity' && access?.approve && <Activity api={api} menuButton={menuButton} onOpen={(v, id) => go(v, null, id)} />}
+      {view === 'invoices' && access?.invoice && <Invoices api={api} me={me} menuButton={menuButton} />}
+      {view === 'enquiries' && <main className="tm-main">
         <header className="tm-head">
-          <button type="button" className="tm-menu" aria-label="Show enquiry types" aria-expanded={navOpen} onClick={() => setNavOpen((v) => !v)}><i /></button>
+          {menuButton}
           <h1>{title}</h1>
           <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
           <div className="tm-head-actions">
@@ -272,9 +320,9 @@ function Dashboard({ api, me }) {
             </table>
           </div>
         )}
-      </main>
+      </main>}
 
-      {open && <Detail key={open.id} api={api} row={open} members={members} me={me} onChange={patchRow} onDelete={dropRow} onClose={() => setOpenId(null)} />}
+      {view === 'enquiries' && open && <Detail key={open.id} api={api} row={open} members={members} me={me} onChange={patchRow} onDelete={dropRow} onClose={() => setOpenId(null)} />}
     </div>
   );
 }
