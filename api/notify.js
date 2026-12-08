@@ -66,6 +66,10 @@ const TAGS = {
 };
 const day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
+// Gmail's dark mode inverts background colours but not background images,
+// so brand colours are painted twice: once as a colour, once as a flat gradient.
+const fill = (c) => `background-color:${c};background-image:linear-gradient(${c},${c})`;
+
 function emailBody(r, headline, extra, tag) {
   const link = `${SITE}/team?view=requests&id=${r.id}`;
   const rows = [
@@ -76,27 +80,32 @@ function emailBody(r, headline, extra, tag) {
 
   const [label, colour] = TAGS[tag] || TAGS.submitted;
   const square = colour
-    ? `<span style="display:inline-block;width:10px;height:10px;background:${colour};vertical-align:middle;margin-right:8px"></span>`
+    ? `<span style="display:inline-block;width:10px;height:10px;${fill(colour)};vertical-align:middle;margin-right:8px"></span>`
     : `<span style="display:inline-block;width:8px;height:8px;border:1px solid ${C.red};vertical-align:middle;margin-right:8px"></span>`;
   // stepped squares, the brand's section-title motif, built from table cells so Gmail keeps them
   const step = [[null, null, null, C.cyan], [null, null, C.green, null], [null, C.yellow, null, null], [C.orange, null, null, null]];
   const squares = `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${step.map((row) =>
-    `<tr>${row.map((c) => `<td width="16" height="16" style="width:16px;height:16px;padding:0;font-size:0;line-height:0;${c ? `background:${c}` : ''}">&nbsp;</td>`).join('')}</tr>`).join('')}</table>`;
+    `<tr>${row.map((c) => `<td width="16" height="16" style="width:16px;height:16px;padding:0;font-size:0;line-height:0;${c ? fill(c) : ''}">&nbsp;</td>`).join('')}</tr>`).join('')}</table>`;
 
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
-<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet"></head>
-<body style="margin:0;padding:0;background:${C.alabaster}">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Gmail only (it puts <u></u> before the body): undo its dark-mode text inversion on the black header */
+u + .body .gm-screen{background:#000;mix-blend-mode:screen}
+u + .body .gm-diff{background:#000;mix-blend-mode:difference}
+</style></head>
+<body class="body" style="margin:0;padding:0;background:${C.alabaster}">
 <div style="display:none;max-height:0;overflow:hidden">${esc(headline)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:${C.alabaster}">
 <tr><td align="center" style="padding:24px 8px">
 <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};font-family:${FONT};color:${C.black}">
 
-<tr><td style="background:${C.black};padding:0">
+<tr><td bgcolor="${C.black}" style="${fill(C.black)};padding:0">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
     <td style="padding:28px 24px;vertical-align:bottom">
       <img src="${SITE}/img/wordmark.png" width="150" height="36" alt="Vernacular" style="display:block;width:150px;height:auto;border:0">
-      <div style="margin-top:6px;font-size:13px;line-height:18px;color:#BDB9AF;font-family:${FONT}">Finance</div>
+      <div class="gm-screen" style="margin-top:6px"><div class="gm-diff" style="font-size:13px;line-height:18px;color:#BDB9AF;font-family:${FONT}">Finance</div></div>
     </td>
     <td align="right" style="padding:0;vertical-align:bottom">${squares}</td>
   </tr></table>
@@ -119,7 +128,7 @@ function emailBody(r, headline, extra, tag) {
 
 <tr><td style="padding:28px 24px 36px">
   <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
-    <td style="background:${C.black};border-radius:4px"><a href="${esc(link)}" style="display:inline-block;padding:14px 22px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">Open the request</a></td>
+    <td bgcolor="${C.black}" style="${fill(C.black)};border-radius:4px"><a href="${esc(link)}" style="${fill(C.black)};border-radius:4px;display:inline-block;padding:14px 22px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none"><span class="gm-screen"><span class="gm-diff" style="color:${C.white}">Open the request</span></span></a></td>
   </tr></table>
 </td></tr>
 
