@@ -67,7 +67,17 @@ export default function Team() {
   const [session, setSession] = useState(undefined); // undefined = still checking
   const [team, setTeam] = useState(undefined); // { member, admin } once checked
   // Google sign-in for someone not on the team list is refused by the database and comes back with an error
-  const [refused] = useState(() => /error_description=/.test(window.location.search + window.location.hash));
+  const [refused] = useState(() => {
+    const was = /error_description=/.test(window.location.search + window.location.hash);
+    if (was) {
+      // show the message once, then clear the error from the address so the next sign-in starts clean
+      const u = new URL(window.location.href);
+      ['error', 'error_code', 'error_description'].forEach((k) => u.searchParams.delete(k));
+      u.hash = '';
+      window.history.replaceState(null, '', u);
+    }
+    return was;
+  });
 
   useEffect(() => {
     document.title = 'Team · Vernacular';

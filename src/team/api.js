@@ -14,7 +14,10 @@ function realApi() {
     async session() { return (await sb.auth.getSession()).data.session; },
     onAuth(cb) { const { data } = sb.auth.onAuthStateChange((_e, s) => cb(s)); return () => data.subscription.unsubscribe(); },
     signIn() {
-      const back = window.location.origin + '/team' + window.location.search;
+      // come back to the same view, without any error or code left over from an earlier sign-in
+      const q = new URLSearchParams(window.location.search);
+      ['error', 'error_code', 'error_description', 'code', 'state'].forEach((k) => q.delete(k));
+      const back = window.location.origin + '/team' + (q.toString() ? `?${q}` : '');
       return sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: back, queryParams: { prompt: 'select_account' } } });
     },
     signOut: () => sb.auth.signOut(),
