@@ -1,11 +1,11 @@
-// Finance emails. The dashboard calls this after someone asks for money (approvers are told), after an
+// Finance emails. The dashboard calls this after someone asks for money (the finance inbox is told), after an
 // approver approves or rejects it (the requester is told, and finance when it is ready to pay), and after
 // finance pays it (the requester gets the receipt). The caller proves who they are
 // with their sign-in token; the request itself is read from the database, never trusted from the browser.
 // Uses the same environment variables as api/enquiry.js: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY.
 
 const FROM = 'Vernacular Finance <website@vernacularltd.com>';
-const FINANCE_INBOX = (process.env.FINANCE_INBOX || 'cowries@vernacularltd.com').toLowerCase(); // told when a request is ready to pay, and copied on every payment
+const FINANCE_INBOX = (process.env.FINANCE_INBOX || 'cowries@vernacularltd.com').toLowerCase(); // gets every new request, is told when one is ready to pay, and is copied on every payment
 const MAX_ATTACH = 25 * 1024 * 1024; // keep emails well under Resend's 40 MB limit
 const SITE = 'https://www.vernacularltd.com';
 const PUBLISHABLE = process.env.SUPABASE_ANON_KEY || 'sb_publishable_85URjRMOoTt8iTxVO0NRPg_uAeoJ3C5';
@@ -98,10 +98,10 @@ export default async function handler(req, res) {
     const mails = []; // { to, cc, subject, headline, extra, attachments }
     if (event === 'submitted') {
       if (r.requested_by !== me || r.status !== 'pending') return res.status(403).json({ ok: false });
-      // every approver except the person asking; finance hears about it once it is approved
+      // the finance inbox; whoever runs it lets the approvers know
       const files = await store.attachments(r.id, 'evidence');
       mails.push({
-        to: approvers.filter((e) => e !== me),
+        to: [FINANCE_INBOX],
         subject: `${kind(r)} request: ${money(r.amount, r.currency)} to ${r.payee_name}`,
         headline: `${name(me)} is asking for ${money(r.amount, r.currency)}. It needs approval.`,
         attachments: files.out,
