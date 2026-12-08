@@ -1,12 +1,10 @@
 // Everything the team dashboard reads or writes goes through here.
-// Real mode talks to Supabase as the signed-in user (the database only lets in @vernacularltd.com
-// Google accounts). Demo mode (dev server only, /team?demo) uses sample data in memory.
+// Real mode talks to Supabase as the signed-in user (the database only lets in Google accounts an
+// admin has added to the team list). Demo mode (dev server only, /team?demo) uses sample data in memory.
 import { createClient } from '@supabase/supabase-js';
 import { supabaseUrl, supabaseAnonKey } from '../config.js';
 import { demoApi } from './demo.js';
 
-export const TEAM_DOMAIN = 'vernacularltd.com';
-export const isTeamEmail = (e) => !!e && e.toLowerCase().endsWith('@' + TEAM_DOMAIN);
 
 function realApi() {
   if (!supabaseUrl || !supabaseAnonKey) return null;
@@ -17,7 +15,7 @@ function realApi() {
     onAuth(cb) { const { data } = sb.auth.onAuthStateChange((_e, s) => cb(s)); return () => data.subscription.unsubscribe(); },
     signIn() {
       const back = window.location.origin + '/team' + window.location.search;
-      return sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: back, queryParams: { hd: TEAM_DOMAIN, prompt: 'select_account' } } });
+      return sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: back, queryParams: { prompt: 'select_account' } } });
     },
     signOut: () => sb.auth.signOut(),
     async list() {
@@ -35,6 +33,19 @@ function realApi() {
     async addNote(id, body, author) { return must(await sb.from('enquiry_notes').insert({ enquiry_id: id, body, author }).select().single()); },
     async removeNote(noteId) { must(await sb.from('enquiry_notes').delete().eq('id', noteId)); },
     async members() { return must(await sb.rpc('team_members')); },
+    // is this person on the team list, and are they an admin
+    async myTeam() {
+      const { data } = await sb.auth.getSession();
+      const email = data.session?.user?.email?.toLowerCase();
+      const t = must(await sb.from('team_access').select('email,is_admin').eq('email', email).maybeSingle());
+      return { member: !!t, admin: !!t?.is_admin };
+    },
+    team: {
+      async list() { return must(await sb.from('team_access').select('*').order('added_at')); },
+      async add(email, isAdmin = false) { return must(await sb.from('team_access').insert({ email: email.trim().toLowerCase(), is_admin: isAdmin }).select().single()); },
+      async update(email, patch) { return must(await sb.from('team_access').update(patch).eq('email', email).select().single()); },
+      async remove(email) { must(await sb.from('team_access').delete().eq('email', email)); },
+    },
 
     // ── finance ──
     // what this person can do in Finance: { request, approve, pay, invoice }, all false if they aren't listed

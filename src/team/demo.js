@@ -43,6 +43,9 @@ export function demoApi() {
     // &as=staff (asks only), &as=none (no Finance), &as=invoices; no &as= has every right
     myAccess: () => wait(DEMO_ACCESS[new URLSearchParams(window.location.search).get('as')] || DEMO_ACCESS.all),
     notify: () => wait(),
+    // admins (no &as=, or &as=all) see Team access
+    myTeam: () => wait({ member: true, admin: ['all', null].includes(new URLSearchParams(window.location.search).get('as')) }),
+    team: teamDemo(wait),
     requests: financeDemo(me.user.email, wait),
     access: accessDemo(wait),
     audit: auditDemo(wait),
@@ -183,4 +186,25 @@ function auditDemo(wait) {
     e(300, C, 'enquiry', 'enquiry_deleted', 'Spam Bot', 'Deleted the enquiry and its notes'),
   ];
   return { list: (before) => wait(list.filter((x) => !before || x.id < before)) };
+}
+
+function teamDemo(wait) {
+  const row = (email, admin) => ({ email, is_admin: admin, added_by: 'setup', added_at: ago(500) });
+  const list = [row('chris@vernacularltd.com', true), row('tolu@vernacularltd.com', false), row('ada@vernacularltd.com', false)];
+  const lastAdmin = (email) => !list.some((a) => a.is_admin && a.email !== email);
+  const NO_ADMIN = 'Make someone else an admin first. There must always be one admin.';
+  return {
+    list: () => wait(list.map((a) => ({ ...a }))),
+    async add(email, admin = false) { const a = { ...row(email.toLowerCase(), admin), added_by: 'chris@vernacularltd.com', added_at: new Date().toISOString() }; list.push(a); return wait({ ...a }); },
+    async update(email, patch) {
+      const a = list.find((x) => x.email === email);
+      if (a.is_admin && patch.is_admin === false && lastAdmin(email)) throw new Error(NO_ADMIN);
+      Object.assign(a, patch); return wait({ ...a });
+    },
+    async remove(email) {
+      const a = list.find((x) => x.email === email);
+      if (a.is_admin && lastAdmin(email)) throw new Error(NO_ADMIN);
+      list.splice(list.indexOf(a), 1); return wait();
+    },
+  };
 }

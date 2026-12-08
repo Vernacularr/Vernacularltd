@@ -534,7 +534,7 @@ function Approvers({ api, me, onClose }) {
   const add = async (e) => {
     e.preventDefault();
     const v = email.trim().toLowerCase();
-    if (!v.endsWith('@vernacularltd.com')) { setErr('Use a @vernacularltd.com address.'); return; }
+    if (!members.some((m) => m.email === v)) { setErr('Add them to the team first (Admin, Team access), then give them Finance access.'); return; }
     if (list?.some((a) => a.email === v)) { setErr('They already have access. Change their boxes below.'); return; }
     setErr('');
     try { await api.access.add(v); setEmail(''); load(); } catch (e2) { setErr(e2.message); }
@@ -563,7 +563,7 @@ function Approvers({ api, me, onClose }) {
       </div>
 
       <form className="fx-row fx-add-person" onSubmit={add}>
-        <input value={email} onChange={(e) => setEmail(e.target.value)} list="fx-members" type="email" placeholder="name@vernacularltd.com" aria-label="Give someone access" />
+        <input value={email} onChange={(e) => setEmail(e.target.value)} list="fx-members" type="email" placeholder="Pick someone on the team" aria-label="Give someone access" />
         <datalist id="fx-members">{others.map((m) => <option key={m.email} value={m.email}>{m.name}</option>)}</datalist>
         <button className="tm-btn tm-btn-dark" type="submit" disabled={!email.trim()}>Give access</button>
       </form>

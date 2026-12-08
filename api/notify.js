@@ -8,7 +8,6 @@ const FROM = 'Vernacular Finance <website@vernacularltd.com>';
 const FINANCE_INBOX = (process.env.FINANCE_INBOX || 'cowries@vernacularltd.com').toLowerCase(); // told when a request is ready to pay, and copied on every payment
 const MAX_ATTACH = 25 * 1024 * 1024; // keep emails well under Resend's 40 MB limit
 const SITE = 'https://www.vernacularltd.com';
-const DOMAIN = '@vernacularltd.com';
 const PUBLISHABLE = process.env.SUPABASE_ANON_KEY || 'sb_publishable_85URjRMOoTt8iTxVO0NRPg_uAeoJ3C5';
 const CUR = { NGN: '₦', USD: '$', GBP: '£', EUR: '€' };
 const PAYEE = { vendor: 'Vendor', influencer: 'Influencer', other: 'Other', staff: 'Refund' };
@@ -54,7 +53,7 @@ async function signedInEmail(url, token) {
   if (!r.ok) return null;
   const u = await r.json();
   const email = (u.email || '').toLowerCase();
-  return email.endsWith(DOMAIN) && u.app_metadata?.provider === 'google' ? email : null;
+  return email && u.app_metadata?.provider === 'google' ? email : null;
 }
 
 function emailBody(r, headline, extra) {
@@ -86,6 +85,8 @@ export default async function handler(req, res) {
 
   const me = await signedInEmail(store.url, (req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
   if (!me) return res.status(401).json({ ok: false });
+  // only people an admin has added to the team
+  if (!(await store.get(`team_access?email=eq.${encodeURIComponent(me)}&select=email`).catch(() => [])).length) return res.status(401).json({ ok: false });
 
   try {
     const [r] = await store.get(`money_requests?id=eq.${id}&select=*`);

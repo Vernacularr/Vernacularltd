@@ -377,3 +377,14 @@ button.ac-subject:hover{color:var(--orange)}
 @media (prefers-reduced-motion:reduce){
   .tm *{transition:none!important;animation:none!important}
 }
+
+/* Team access */
+.tm-intro{margin:0 0 18px;max-width:62ch;color:var(--ink-2);font-size:14.5px;line-height:1.5}
+.tm-add-person{display:flex;gap:10px;align-items:center}
+.tm-add-person .tm-search{flex:1;max-width:420px}
+.tm-name b{display:block;font-weight:500}
+.tm-check{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:14px}
+.tm-check input{width:16px;height:16px;accent-color:var(--black);margin:0}
+.tm-end{text-align:right}
+.tm-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.tm-access-table tbody tr{cursor:default}

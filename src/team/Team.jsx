@@ -1,14 +1,15 @@
 // Vernacular team dashboard (/team): every enquiry sent through the website, with status,
 // owner, tags, notes, creator details for campaign shortlists, and CSV export.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getApi, isTeamEmail, TEAM_DOMAIN } from './api.js';
+import { getApi } from './api.js';
 import { fmtDate, ago, who } from './shared.js';
 import Requests, { waitingOn } from './Requests.jsx';
 import Invoices from './Invoices.jsx';
 import Activity from './Activity.jsx';
+import TeamAccess from './TeamAccess.jsx';
 import './team.css';
 
-const VIEWS = ['enquiries', 'requests', 'invoices', 'activity'];
+const VIEWS = ['enquiries', 'requests', 'invoices', 'activity', 'people'];
 
 const KINDS = [
   ['all', 'All enquiries'],
@@ -64,6 +65,9 @@ function download(name, text) {
 export default function Team() {
   const api = useMemo(getApi, []);
   const [session, setSession] = useState(undefined); // undefined = still checking
+  const [team, setTeam] = useState(undefined); // { member, admin } once checked
+  // Google sign-in for someone not on the team list is refused by the database and comes back with an error
+  const [refused] = useState(() => /error_description=/.test(window.location.search + window.location.hash));
 
   useEffect(() => {
     document.title = 'Team · Vernacular';
@@ -79,24 +83,31 @@ export default function Team() {
     api.session().then(setSession);
     return api.onAuth(setSession);
   }, [api]);
+  useEffect(() => {
+    if (!api || !session) { setTeam(undefined); return; }
+    api.myTeam().then(setTeam).catch(() => setTeam({ member: false, admin: false }));
+  }, [api, session?.user?.email]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!api) return <Gate title="Not connected yet" text="The team database hasn't been set up for this site yet." />;
   if (session === undefined) return <Gate title="Loading…" />;
   if (!session) {
     return (
-      <Gate title="Team sign-in" text={`For the Vernacular team. Sign in with your @${TEAM_DOMAIN} Google account.`}>
+      <Gate title="Team sign-in" text={refused
+        ? "That Google account hasn't been given access. Ask an admin to add it under Team access, then try again."
+        : 'For the Vernacular team. Sign in with the Google account you were given access with.'}>
         <button className="tm-btn tm-btn-dark" type="button" onClick={() => api.signIn()}>Continue with Google</button>
       </Gate>
     );
   }
-  if (!isTeamEmail(session.user.email)) {
+  if (team === undefined) return <Gate title="Loading…" />;
+  if (!team.member) {
     return (
-      <Gate title="This account isn't on the team" text={`You're signed in as ${session.user.email}. Use your @${TEAM_DOMAIN} Google account instead.`}>
+      <Gate title="This account isn't on the team" text={`You're signed in as ${session.user.email}. Ask an admin to add this email under Team access, or sign in with the account you were given access with.`}>
         <button className="tm-btn tm-btn-dark" type="button" onClick={() => api.signOut()}>Sign out</button>
       </Gate>
     );
   }
-  return <Dashboard api={api} me={session.user} />;
+  return <Dashboard api={api} me={session.user} admin={team.admin} />;
 }
 
 function Gate({ title, text, children }) {
@@ -112,7 +123,7 @@ function Gate({ title, text, children }) {
   );
 }
 
-function Dashboard({ api, me }) {
+function Dashboard({ api, me, admin }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
   const [kind, setKind] = useState('all');
@@ -122,6 +133,16 @@ function Dashboard({ api, me }) {
   const [view, setView] = useState(() => { const v = new URLSearchParams(window.location.search).get('view'); return VIEWS.includes(v) ? v : 'enquiries'; });
   const [openId, setOpenId] = useState(() => (view === 'enquiries' ? new URLSearchParams(window.location.search).get('id') : null));
   const [members, setMembers] = useState([]);
+  // enquiries this person has opened, kept in this browser: opened ones drop out of the nav counts
+  const seenKey = `tm-seen:${me.email}`;
+  const [seen, setSeen] = useState(() => { try { return new Set(JSON.parse(localStorage.getItem(seenKey) || '[]')); } catch { return new Set(); } });
+  useEffect(() => {
+    if (!openId || seen.has(openId)) return;
+    const next = new Set(seen).add(openId);
+    setSeen(next);
+    try { localStorage.setItem(seenKey, JSON.stringify([...next].slice(-2000))); } catch { /* storage full or blocked */ }
+  }, [openId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const unread = (r) => r.status === 'new' && !seen.has(r.id);
   const [navOpen, setNavOpen] = useState(false);
   const [access, setAccess] = useState(null); // null while checking
   const [reqCount, setReqCount] = useState(0);
@@ -136,7 +157,7 @@ function Dashboard({ api, me }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // someone without access who follows a Finance link lands on enquiries
-  const allowed = { enquiries: true, requests: !!access?.request, invoices: !!access?.invoice, activity: finance };
+  const allowed = { enquiries: true, requests: !!access?.request, invoices: !!access?.invoice, activity: finance, people: admin };
   useEffect(() => { if (access && !allowed[view]) go('enquiries'); }, [access]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const go = (v, k, id) => {
@@ -169,9 +190,9 @@ function Dashboard({ api, me }) {
 
   const counts = useMemo(() => {
     const c = { all: 0, brand: 0, agency: 0, creator: 0, note: 0 };
-    for (const r of rows || []) if (r.status === 'new') { c.all++; c[r.kind]++; }
+    for (const r of rows || []) if (unread(r)) { c.all++; c[r.kind]++; }
     return c;
-  }, [rows]);
+  }, [rows, seen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -211,7 +232,7 @@ function Dashboard({ api, me }) {
             return (
               <button key={k} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => go('enquiries', k)}>
                 <span>{label}</span>
-                {counts[k] > 0 && <b title={`${counts[k]} new`}>{counts[k]}</b>}
+                {counts[k] > 0 && <b title={`${counts[k]} not opened yet`}>{counts[k]}</b>}
               </button>
             );
           })}
@@ -227,7 +248,12 @@ function Dashboard({ api, me }) {
               <span>Invoices</span>
             </button>
           )}
-          {finance && <span className="tm-nav-label">Admin</span>}
+          {(finance || admin) && <span className="tm-nav-label">Admin</span>}
+          {admin && (
+            <button type="button" className={view === 'people' ? 'on' : ''} aria-current={view === 'people' ? 'page' : undefined} onClick={() => go('people')}>
+              <span>Team access</span>
+            </button>
+          )}
           {finance && (
             <button type="button" className={view === 'activity' ? 'on' : ''} aria-current={view === 'activity' ? 'page' : undefined} onClick={() => go('activity')}>
               <span>Activity log</span>
@@ -243,6 +269,7 @@ function Dashboard({ api, me }) {
 
       {view !== 'enquiries' && !access && <main className="tm-main"><p className="tm-empty">Loading…</p></main>}
       {view === 'requests' && access?.request && <Requests api={api} me={me} access={access} onCount={setReqCount} menuButton={menuButton} />}
+      {view === 'people' && admin && <TeamAccess api={api} me={me} menuButton={menuButton} />}
       {view === 'activity' && finance && <Activity api={api} menuButton={menuButton} onOpen={(v, id) => go(v, null, id)} />}
       {view === 'invoices' && access?.invoice && <Invoices api={api} me={me} menuButton={menuButton} />}
       {view === 'enquiries' && <main className="tm-main">
@@ -298,7 +325,7 @@ function Dashboard({ api, me }) {
               </thead>
               <tbody>
                 {shown.map((r) => (
-                  <tr key={r.id} className={`${r.id === openId ? 'on' : ''}${r.status === 'new' ? ' is-new' : ''}`}
+                  <tr key={r.id} className={`${r.id === openId ? 'on' : ''}${unread(r) ? ' is-new' : ''}`}
                     onClick={() => setOpenId(r.id)}>
                     <td className="tm-when" title={fmtDate(r.created_at)}>{ago(r.created_at)}</td>
                     <td className="tm-name">
