@@ -63,7 +63,7 @@ body.tm-body{background:#FFFFFF;margin:0}
 .tm-app:has(> .tm-panel){grid-template-columns:240px minmax(0,1fr) min(468px,40vw)}
 
 /* the rail: black leads */
-.tm-side{position:sticky;top:0;height:100vh;background:var(--black);color:var(--white);display:flex;flex-direction:column;padding:24px 14px 18px}
+.tm-side{position:sticky;top:0;height:100vh;height:100dvh;background:var(--black);color:var(--white);display:flex;flex-direction:column;padding:24px 14px 18px}
 .tm-side-top{display:flex;flex-direction:column;gap:6px;padding:0 10px 34px}
 .tm-side-tag{font-size:12.5px;color:#A8A49B}
 .tm-side nav{display:flex;flex-direction:column;gap:2px;overflow-y:auto;margin:0 -4px;padding:0 4px}
@@ -153,7 +153,7 @@ body.tm-body{background:#FFFFFF;margin:0}
 .s-spam::before,.f-cancelled::before,.i-void::before,.i-draft::before{background:none;box-shadow:inset 0 0 0 1.5px var(--faint)}
 
 /* detail panel */
-.tm-panel{position:sticky;top:0;height:100vh;overflow:auto;background:var(--white);border-left:1px solid var(--line);padding:28px 26px 48px;display:flex;flex-direction:column;gap:22px;
+.tm-panel{position:sticky;top:0;height:100vh;height:100dvh;overflow:auto;background:var(--white);border-left:1px solid var(--line);padding:28px 26px 48px;display:flex;flex-direction:column;gap:22px;
   animation:tm-in .22s cubic-bezier(.16,1,.3,1)}
 @keyframes tm-in{from{opacity:0;transform:translateX(16px)}}
 .tm-panel-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
@@ -213,7 +213,7 @@ body.tm-body{background:#FFFFFF;margin:0}
   .tm-head-actions .tm-btn{flex:1}
   .tm-search{max-width:none;flex-basis:100%}
   .tm-filters .tm-chips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
-  .tm-panel{width:100%;padding:22px 18px 40px}
+  .tm-panel{width:100%;padding:22px 18px calc(40px + env(safe-area-inset-bottom))}
   .tm-grid2{grid-template-columns:1fr}
   .tm-table-wrap{overflow:visible}
   .tm-table{min-width:0;display:block}
@@ -261,6 +261,7 @@ body.tm-body{background:#FFFFFF;margin:0}
 
 /* form pieces */
 .fx-form{display:flex;flex-direction:column;gap:18px}
+.fx-draft{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 16px;margin:0;padding:12px 14px;border-radius:var(--r);background:var(--alabaster);font-size:13.5px;color:var(--ink-2)}
 .fx-form fieldset,.fx-group{margin:0;padding:0;border:0;min-width:0}
 .fx-form legend{padding:0;margin-bottom:8px}
 .fx-form legend i,.fx-field i{font-style:normal;color:var(--faint);font-weight:400;margin-left:4px}

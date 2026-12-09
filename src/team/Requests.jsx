@@ -47,7 +47,9 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
   const [filter, setFilter] = useState(firstFilter);
   const [q, setQ] = useState('');
   const [openId, setOpenId] = useUrlId();
-  const [creating, setCreating] = useState(false);
+  // reopen the new-request form after a reload in the same tab
+  const [creating, setCreatingState] = useState(() => sessionStorage.getItem('tm-creating') === '1');
+  const setCreating = (on) => { if (on) sessionStorage.setItem('tm-creating', '1'); else sessionStorage.removeItem('tm-creating'); setCreatingState(on); };
 
   const load = async () => {
     try { setRows(await api.requests.list()); setError(''); } catch (e) { setError(e.message); }
@@ -181,10 +183,33 @@ function checkFiles(list) {
 }
 
 // ── New request ─────────────────────────────────────────────────────────────────────────────
+const BLANK_REQUEST = { type: 'payment', payee_type: 'influencer', payee_name: '', amount: '', currency: 'NGN', purpose: '', project: '', needed_by: '', line_manager: '' };
+// what someone has typed into a new request, kept in this browser so a reload or a closed tab doesn't lose it
+const draftKey = (email) => `tm-request-draft:${email}`;
+function readDraft(email) {
+  try {
+    const d = JSON.parse(localStorage.getItem(draftKey(email)) || 'null');
+    return d && d.f && Array.isArray(d.accounts) && d.accounts.length ? d : null;
+  } catch { return null; }
+}
+const hasContent = (f, accounts) => ['payee_name', 'amount', 'purpose', 'project', 'needed_by'].some((k) => String(f[k] || '').trim())
+  || accounts.some((a) => Object.values(a).some((v) => String(v).trim()));
+
 function NewRequest({ api, me, access, onClose, onCreated }) {
   const myName = me.user_metadata?.full_name || '';
-  const [f, setF] = useState({ type: 'payment', payee_type: 'influencer', payee_name: '', amount: '', currency: 'NGN', purpose: '', project: '', needed_by: '', line_manager: '' });
-  const [accounts, setAccounts] = useState([blankAccount()]);
+  const [restored, setRestored] = useState(() => readDraft(me.email));
+  const [f, setF] = useState(() => ({ ...BLANK_REQUEST, ...(restored?.f || {}) }));
+  const [accounts, setAccounts] = useState(() => (restored?.accounts || [blankAccount()]).map((a) => ({ ...blankAccount(), ...a })).slice(0, MAX_ACCOUNTS));
+  const keepDraft = useRef(true);
+  useEffect(() => {
+    if (!keepDraft.current) return;
+    if (hasContent(f, accounts)) localStorage.setItem(draftKey(me.email), JSON.stringify({ f, accounts, fileCount: files.length }));
+    else localStorage.removeItem(draftKey(me.email));
+  }); // runs after every change, which is cheap for a form this size
+  const startOver = () => {
+    localStorage.removeItem(draftKey(me.email));
+    setF(BLANK_REQUEST); setAccounts([blankAccount()]); setFiles([]); setRestored(null); setErr('');
+  };
   const split = accounts.length > 1; // several accounts: each has its own amount, the request is their total
   const setAcct = (i, k, clean) => (e) => setAccounts((l) => l.map((a, j) => (j === i ? { ...a, [k]: clean ? clean(e.target.value) : e.target.value } : a)));
   const addAccount = () => setAccounts((l) => {
@@ -238,6 +263,8 @@ function NewRequest({ api, me, access, onClose, onCreated }) {
         line_manager: skip ? null : f.line_manager,
       });
     } catch (e2) { setErr(e2.message); setBusy(false); return; }
+    keepDraft.current = false; // it's saved now, so the draft goes
+    localStorage.removeItem(draftKey(me.email));
     const failed = [];
     for (const file of files) { try { await api.requests.upload(row.id, file, 'evidence'); } catch { failed.push(file.name); } }
     // wait for the email, so it isn't lost if the phone is locked or the app is switched straight away
@@ -258,6 +285,13 @@ function NewRequest({ api, me, access, onClose, onCreated }) {
         <div><h2>New request</h2><p>{skip ? 'You are a line manager, so this goes straight to finance.' : 'Your line manager gets an email and approves it first. Then it goes to finance.'}</p></div>
         <button ref={closeRef} type="button" className="tm-x" onClick={onClose} aria-label="Close">×</button>
       </div>
+
+      {restored && (
+        <p className="fx-draft" role="status">
+          <span>We kept what you filled in before.{restored.fileCount ? ' Add your photos and PDFs again.' : ''}</span>
+          <button type="button" className="tm-link" onClick={startOver}>Start over</button>
+        </p>
+      )}
 
       <form className="fx-form" onSubmit={submit}>
         <fieldset className="fx-seg">
