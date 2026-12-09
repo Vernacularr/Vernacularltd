@@ -16,6 +16,8 @@ import CaseIndrive from './pages/CaseIndrive.jsx';
 import CaseGoogle from './pages/CaseGoogle.jsx';
 import CaseAdidas from './pages/CaseAdidas.jsx';
 import Privacy from './pages/Privacy.jsx';
+import Insights from './pages/Insights.jsx';
+import Article from './pages/Article.jsx';
 
 // The team dashboard loads separately, so visitors never download it.
 const Team = lazy(() => import('./team/Team.jsx'));
@@ -66,6 +68,8 @@ export default function App() {
         <Route path="/work/indrive" element={<CaseIndrive />} />
         <Route path="/work/google" element={<CaseGoogle />} />
         <Route path="/work/adidas" element={<CaseAdidas />} />
+        <Route path="/insights" element={<Insights />} />
+        <Route path="/insights/:slug" element={<Article />} />
         <Route path="/contact" element={<Contact />} />
         <Route path="/for-brands" element={<ForBrands />} />
         <Route path="/for-agencies" element={<ForAgencies />} />

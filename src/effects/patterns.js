@@ -13,7 +13,7 @@ function mapPat(){ document.querySelectorAll('.pc,.val,.pillar').forEach(functio
 window.__mapPat=mapPat; mapPat(); addEventListener('load',mapPat); setTimeout(mapPat,1500);
 /* calls to action lean towards the pointer and light up where it is */
 if(matchMedia('(hover: hover)').matches && !matchMedia('(prefers-reduced-motion: reduce)').matches){
-  var SEL='.btn,.go,.more,.ct-tabs button,.qb.more,.cp-link', cur=null;
+  var SEL='.btn,.go,.more,.ct-tabs button,.ct-tabs a,.qb.more,.cp-link', cur=null;
   document.addEventListener('pointermove',function(e){
     var el=e.target.closest&&e.target.closest(SEL);
     if(cur&&cur!==el){ cur.style.setProperty('--mx','0px'); cur.style.setProperty('--my','0px'); cur=null; }

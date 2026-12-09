@@ -14,7 +14,6 @@ export default function ForBrands() {
       <section className="pg-hero dark aud" style={{ "--c": "#F7561B" }} aria-labelledby="au-h">
         <div className="inner aud-grid">
           <div>
-            <span className="eyebrow mk rv" data-anchor="">FOR BRANDS</span>
             <h1 className="pg-h1 rv" id="au-h">Let's Connect Your Brand.</h1>
             <p className="pg-lead rv">Every brand has a story. Let's find the right way to tell yours, reach your people and get them talking.</p>
           </div>
@@ -29,7 +28,6 @@ export default function ForBrands() {
         <div className="inner">
           <div className="ct-panel on" id="panel-brands" data-solo="" style={{ "--c": "#F7561B" }}>
             <div className="ct-side">
-              <span className="ct-hook">FOR BRANDS</span>
               <h2 className="ct-h">Let's Grow Your Brand.</h2>
               <p className="ct-body">Tell us what you're working towards. We'll help you explore the right way to reach your audience.</p>
               <div className="ct-nudge">

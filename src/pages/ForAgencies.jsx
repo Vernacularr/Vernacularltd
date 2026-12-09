@@ -14,7 +14,6 @@ export default function ForAgencies() {
       <section className="pg-hero dark aud" style={{ "--c": "#16CDEB" }} aria-labelledby="au-h">
         <div className="inner aud-grid">
           <div>
-            <span className="eyebrow mk rv" data-anchor="">FOR AGENCIES</span>
             <h1 className="pg-h1 rv" id="au-h">Good Work Takes Good Partners.</h1>
             <p className="pg-lead rv">Need creators, community or production support? Tell us what your client needs and we'll bring Vernacular behind the scenes.</p>
           </div>
@@ -29,7 +28,6 @@ export default function ForAgencies() {
         <div className="inner">
           <div className="ct-panel on" id="panel-agencies" data-solo="" style={{ "--c": "#16CDEB" }}>
             <div className="ct-side">
-              <span className="ct-hook">FOR AGENCIES</span>
               <h2 className="ct-h">Let's Work Together.</h2>
               <p className="ct-body">Tell us what your clients need. We'll explore how Vernacular can support your team behind the scenes.</p>
               <div className="ct-nudge">

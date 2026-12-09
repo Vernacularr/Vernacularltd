@@ -737,8 +737,8 @@ html.pt-out .pt .tk i{opacity:0;transform:scale(4);transition:transform .26s cub
 .btn::after{content:"";position:absolute;inset:0;z-index:-1;background:radial-gradient(110px circle at var(--px,50%) var(--py,50%),rgba(247,86,27,.38),transparent 70%);opacity:0;transition:opacity .25s ease;pointer-events:none}
 .btn-cream::after,.navwrap .btn::after{background:radial-gradient(110px circle at var(--px,50%) var(--py,50%),rgba(255,194,28,.45),transparent 70%)}
 .btn:hover::after,.btn:focus-visible::after{opacity:1}
-.btn,.go,.more,.ct-tabs button,.qb.more,.cp-link{translate:var(--mx,0px) var(--my,0px);transition-property:transform,translate,scale,background-color,color,box-shadow,border-color,opacity;transition-duration:.25s;transition-timing-function:cubic-bezier(.2,.8,.2,1)}
-.btn:active,.go:active,.more:active,.ct-tabs button:active,.qb.more:active,.cp-link:active{scale:.96}
+.btn,.go,.more,.ct-tabs button,.ct-tabs a,.qb.more,.cp-link{translate:var(--mx,0px) var(--my,0px);transition-property:transform,translate,scale,background-color,color,box-shadow,border-color,opacity;transition-duration:.25s;transition-timing-function:cubic-bezier(.2,.8,.2,1)}
+.btn:active,.go:active,.more:active,.ct-tabs button:active,.ct-tabs a:active,.qb.more:active,.cp-link:active{scale:.96}
 .btn i,.go i,.more i,.cs-go i,.wk-go i,.cp-link span,.back i,.next-cs i{display:inline-block;font-style:normal;transition:transform .25s cubic-bezier(.2,.8,.2,1)}
 .btn:hover i,.go:hover i,.pc:hover .go i,.cs:hover .cs-go i,.wk:hover .wk-go i,.cp-link:hover span,.next-cs:hover i{transform:translateX(5px)}
 .back:hover i{transform:translateX(-5px)}
@@ -747,7 +747,7 @@ html.pt-out .pt .tk i{opacity:0;transform:scale(4);transition:transform .26s cub
 .cream .btn-black:hover,.cream .btn-black:focus-visible,.wwu .btn-black:hover,.wwu .btn-black:focus-visible,.ct-forms .btn-black:hover,.ct-forms .btn-black:focus-visible,.join .btn-black:hover{background:var(--orange)!important;color:var(--black)!important}
 .cream .btn-black::after,.wwu .btn-black::after,.ct-forms .btn-black::after{background:radial-gradient(110px circle at var(--px,50%) var(--py,50%),rgba(255,194,28,.55),transparent 70%)}
 .cs:hover .cs-go,.wk:hover .wk-go,.back:hover,.next-cs:hover{color:var(--orange)}
-.ct-tabs button:hover{border-color:var(--c,var(--orange))}
+.ct-tabs button:hover,.ct-tabs a:hover{border-color:var(--c,var(--orange))}
 .foot-col a,.sheet-side a:not(.btn){background:linear-gradient(currentColor,currentColor) no-repeat 0 100%/0 1.5px;transition:background-size .3s ease,color .3s}
 .foot-col a:hover,.sheet-side a:not(.btn):hover{background-size:100% 1.5px}
 @media (hover:none){.btn::after{display:none}}

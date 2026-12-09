@@ -6,8 +6,9 @@ import { revealPage } from '../lib/transition.js';
 import initPatterns from '../effects/patterns.js';
 import homeCss from '../styles/home.css?inline';
 import siteCss from '../styles/site.css?inline';
+import insightsCss from '../styles/insights.css?inline';
 
-const SHEETS = { home: homeCss, site: siteCss };
+const SHEETS = { home: homeCss, site: siteCss, insights: siteCss + insightsCss };
 
 function applyStylesheet(name) {
   let tag = document.getElementById('page-css');
@@ -36,11 +37,11 @@ function setDescription(text) {
  * Wraps every page: sets the title, loads the right stylesheet, renders the header and
  * footer, then runs the page's behaviour script once the markup is in place.
  */
-export default function Page({ path, title, description, bodyClass = '', home = false, init, children }) {
+export default function Page({ path, title, description, bodyClass = '', home = false, sheet, init, children }) {
   useLayoutEffect(() => {
     document.title = title;
     setDescription(description);
-    applyStylesheet(home ? 'home' : 'site');
+    applyStylesheet(sheet || (home ? 'home' : 'site'));
     document.body.className = bodyClass;
 
     const html = document.documentElement;

@@ -14,7 +14,6 @@ export default function ForCreators() {
       <section className="pg-hero dark aud" style={{ "--c": "#9A62F7" }} aria-labelledby="au-h">
         <div className="inner aud-grid">
           <div>
-            <span className="eyebrow mk rv" data-anchor="">FOR CREATORS</span>
             <h1 className="pg-h1 rv" id="au-h">Your Voice. Bigger Rooms.</h1>
             <p className="pg-lead rv">Got a voice, a community or a story to tell? Let's connect you with brands and campaigns worth working on.</p>
           </div>
@@ -29,7 +28,6 @@ export default function ForCreators() {
         <div className="inner">
           <div className="ct-panel on" id="panel-creators" data-solo="" style={{ "--c": "#9A62F7" }}>
             <div className="ct-side">
-              <span className="ct-hook">FOR CREATORS</span>
               <h2 className="ct-h">Let's Get To Know You.</h2>
               <p className="ct-body">Tell us about your content and where to find you. We want to connect creators with campaigns that feel right for their page.</p>
               <div className="ct-nudge">

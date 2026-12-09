@@ -19,11 +19,11 @@ export default function Contact() {
             <h1 className="pg-h1 ct-h1 rv" id="ct-h">Contact Us</h1>
             <p className="pg-lead rv">Have a brand to grow, a partnership to explore or a creative opportunity in mind? Tell us a little about it, and let's start there.</p>
           </div>
-          <div className="ct-tabs rv" role="tablist" aria-label="Who are you?">
-            <button type="button" role="tab" id="tab-brands" aria-controls="panel-brands" aria-selected="false" data-tab="brands" style={{ "--c": "#F7561B" }}>For Brands</button>
-            <button type="button" role="tab" id="tab-agencies" aria-controls="panel-agencies" aria-selected="false" data-tab="agencies" style={{ "--c": "#16CDEB" }}>For Agencies</button>
-            <button type="button" role="tab" id="tab-creators" aria-controls="panel-creators" aria-selected="false" data-tab="creators" style={{ "--c": "#9A62F7" }}>For Creators</button>
-            <button type="button" role="tab" id="tab-note" aria-controls="panel-note" aria-selected="false" data-tab="note" style={{ "--c": "#FFC21C" }}>Write Us A Note</button>
+          <div className="ct-tabs rv" aria-label="Who are you?">
+            <a href="/for-brands" style={{ "--c": "#F7561B" }}>For Brands</a>
+            <a href="/for-agencies" style={{ "--c": "#16CDEB" }}>For Agencies</a>
+            <a href="/for-creators" style={{ "--c": "#9A62F7" }}>For Creators</a>
+            <button type="button" id="tab-note" aria-controls="panel-note" aria-selected="false" data-tab="note" style={{ "--c": "#FFC21C" }}>Write Us A Note</button>
           </div>
         </div>
       </section>
