@@ -3,7 +3,7 @@ import Page from '../components/Page.jsx';
 import InsightRows from '../components/InsightRows.jsx';
 import initSite from '../effects/site.js';
 import Insights from './Insights.jsx';
-import { ARTICLES, cover } from '../insights/index.js';
+import { ARTICLES } from '../insights/index.js';
 
 const SITE = 'https://www.vernacularltd.com';
 
@@ -43,26 +43,11 @@ export default function Article() {
   const { slug } = useParams();
   const a = ARTICLES.find((x) => x.slug === slug);
   if (!a) return <Insights />;
-  const url = `${SITE}/insights/${a.slug}`;
-  const ld = {
-    '@context': 'https://schema.org',
-    '@graph': [
-      { '@type': 'Article', headline: a.headline, description: a.description, datePublished: a.date, dateModified: a.date, image: SITE + cover(a),
-        author: { '@type': 'Person', name: a.author.name, jobTitle: a.author.role, worksFor: { '@id': `${SITE}/#org` } },
-        publisher: { '@id': `${SITE}/#org` }, mainEntityOfPage: url },
-      { '@type': 'Organization', '@id': `${SITE}/#org`, name: 'Vernacular', url: SITE },
-      { '@type': 'BreadcrumbList', itemListElement: [
-        { '@type': 'ListItem', position: 1, name: 'Insights', item: `${SITE}/insights` },
-        { '@type': 'ListItem', position: 2, name: a.headline, item: url },
-      ] },
-    ],
-  };
   const others = ARTICLES.filter((x) => x.slug !== a.slug);
 
   return (
     <Page path="/insights" title={a.title} description={a.description} bodyClass="pg" sheet="insights" init={initArticle}>
       <main id="main" className="ni">
-        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(ld) }} />
         <article dangerouslySetInnerHTML={{ __html: a.html }} />
         {others.length > 0 && (
           <section className="dark" style={{ paddingBlock: 'clamp(72px,9vw,120px)' }} aria-labelledby="ar-more">

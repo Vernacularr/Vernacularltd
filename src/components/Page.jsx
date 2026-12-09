@@ -41,6 +41,9 @@ export default function Page({ path, title, description, bodyClass = '', home = 
   useLayoutEffect(() => {
     document.title = title;
     setDescription(description);
+    // pages written at build time carry a canonical link; keep it pointing at the page actually shown
+    const canon = document.querySelector('link[rel="canonical"]');
+    if (canon) canon.href = `https://www.vernacularltd.com${window.location.pathname}`;
     applyStylesheet(sheet || (home ? 'home' : 'site'));
     document.body.className = bodyClass;
 
