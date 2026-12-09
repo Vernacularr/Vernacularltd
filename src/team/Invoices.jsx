@@ -325,7 +325,7 @@ function Editor({ api, id, menuButton, onBack, onSaved, onDeleted, onDuplicate }
         </div>
 
         <div className="iv-preview" aria-label="Invoice preview">
-          {overflow && <p className="tm-error iv-note">Too much for one A4 page. Shorten the line details or split it into two invoices.</p>}
+          {overflow && <p className="tm-error iv-note">One line is too long to fit on a page. Shorten its details, or split it into two lines.</p>}
           <InvoiceSheet inv={inv} totals={t} onOverflow={setOverflow} />
         </div>
       </div>
@@ -333,25 +333,28 @@ function Editor({ api, id, menuButton, onBack, onSaved, onDeleted, onDuplicate }
   );
 }
 
-// Builds the PDF from a copy of the sheet laid out at 794 x 1122 px (A4 at 96 dpi) on a page of exactly that size,
-// so the sheet fills the page edge to edge with no browser margins.
+// Builds the PDF from a copy of the sheet's pages, each laid out at 794 x 1122 px (A4 at 96 dpi) and stacked,
+// on pages of exactly that size, so every page fills the paper edge to edge with no browser margins.
 async function exportPdf(sheet, filename) {
   const host = document.createElement('div');
   host.style.cssText = 'position:fixed;left:-10000px;top:0;width:794px;pointer-events:none';
-  const page = sheet.querySelector('.iv-page').cloneNode(true);
-  page.style.cssText = '--u:1px;width:794px;height:1122px';
-  page.querySelectorAll('tr:has(.iv-ph)').forEach((el) => el.remove()); // on-screen hints, not part of the invoice
-  page.querySelectorAll('.iv-ph').forEach((el) => el.remove());
   const wrap = document.createElement('div');
   wrap.className = sheet.className; // keeps "tight" spacing if the preview needed it
-  wrap.style.cssText = 'width:794px;box-shadow:none';
-  wrap.appendChild(page);
+  wrap.style.cssText = 'width:794px;box-shadow:none;display:block';
+  const pages = [...sheet.querySelectorAll('.iv-page')].map((p) => {
+    const page = p.cloneNode(true);
+    page.style.cssText = '--u:1px;width:794px;height:1122px;box-shadow:none;margin:0';
+    page.querySelectorAll('tr:has(.iv-ph)').forEach((el) => el.remove()); // on-screen hints, not part of the invoice
+    page.querySelectorAll('.iv-ph').forEach((el) => el.remove());
+    wrap.appendChild(page);
+    return page;
+  });
   host.className = 'tm iv-export';
   host.appendChild(wrap);
   document.body.appendChild(host);
   try {
     // the canvas renderer draws SVG unreliably, so the wordmark goes in as a sharp PNG
-    await Promise.all([...page.querySelectorAll('img')].map((img) => new Promise((resolve) => {
+    await Promise.all([...wrap.querySelectorAll('img')].map((img) => new Promise((resolve) => {
       const src = new Image();
       src.onload = () => {
         const c = document.createElement('canvas');
@@ -365,9 +368,10 @@ async function exportPdf(sheet, filename) {
     })));
     if (document.fonts) await document.fonts.ready;
     const { default: html2pdf } = await import('html2pdf.js');
+    const height = 1122 * pages.length;
     await html2pdf().set({
       margin: 0, filename, image: { type: 'jpeg', quality: 0.98 }, pagebreak: { mode: [] },
-      html2canvas: { scale: 2, useCORS: true, backgroundColor: '#F2EEE3', width: 794, height: 1122, windowWidth: 794, scrollX: 0, scrollY: 0 },
+      html2canvas: { scale: 2, useCORS: true, backgroundColor: '#F2EEE3', width: 794, height, windowWidth: 794, windowHeight: height, scrollX: 0, scrollY: 0 },
       jsPDF: { unit: 'px', format: [794, 1122], orientation: 'portrait', hotfixes: ['px_scaling'] }, // 210 x 296.8 mm
     }).from(wrap).save();
   } finally {
@@ -378,22 +382,35 @@ async function exportPdf(sheet, filename) {
 const ml = (s) => String(s || '').split('\n').map((l, i) => <Fragment key={i}>{i > 0 && <br />}{l}</Fragment>);
 const pct = (v) => `${num(v)}%`;
 
+// The invoice as A4 pages. Everything fits on one page when it can (with tighter spacing if
+// needed); when it can't, lines carry over to further pages, each with the table heading
+// repeated, and the totals and orange band sit on the last page.
 export function InvoiceSheet({ inv, totals: t, onOverflow }) {
   const d = inv.data;
   const sheetRef = useRef(null);
-  const innerRef = useRef(null);
   const cur = (n) => money(n, d.cur);
   const showQR = d.showRate && d.rows.some((r) => num(r.r) > 0);
   const lines = d.rows.filter((r) => r.t.trim() || r.s.trim() || lineAmount(d, r));
 
-  // tighten the spacing if the content runs past one page, and say so if it still doesn't fit
+  // layout = { key, tight, counts }: counts[i] is how many lines page i holds; the totals go on the last page
+  const key = JSON.stringify([d, inv.number, inv.issued_on, inv.due_on]);
+  const [layout, setLayout] = useState({ key: '', tight: false, counts: [lines.length] });
+  const current = layout.key === key ? layout : { key, tight: false, counts: [lines.length] };
+  const counts = current.counts;
+
   useLayoutEffect(() => {
-    const sheet = sheetRef.current, inner = innerRef.current;
-    if (!sheet || !inner) return;
-    sheet.classList.remove('tight');
-    let over = inner.scrollHeight > inner.clientHeight + 1;
-    if (over) { sheet.classList.add('tight'); over = inner.scrollHeight > inner.clientHeight + 1; }
-    onOverflow?.(over);
+    if (layout.key !== key) { setLayout(current); return; }
+    const pages = [...(sheetRef.current?.querySelectorAll('.iv-inner') || [])];
+    const over = pages.findIndex((el) => el.scrollHeight > el.clientHeight + 1);
+    if (over < 0) { onOverflow?.(false); return; }
+    if (!layout.tight && counts.length === 1) { setLayout({ ...layout, tight: true }); return; } // try tighter spacing first
+    const next = [...counts];
+    const last = over === next.length - 1;
+    if (next[over] > 1) { next[over] -= 1; if (last) next.push(1); else next[over + 1] += 1; } // carry a line over
+    else if (last && next[over] === 1 && over === 0) next.push(0); // the totals go on a page of their own
+    else if (last && next[over] === 1) { next[over] = 0; next.push(1); }
+    else { onOverflow?.(true); return; } // a single line is taller than a page
+    setLayout({ ...layout, counts: next });
   });
 
   const meta = [
@@ -401,65 +418,93 @@ export function InvoiceSheet({ inv, totals: t, onOverflow }) {
     ['PO no.', d.po], ['Service period', d.period], ['Project', d.project],
   ].filter(([, v]) => v && String(v).trim());
 
+  const starts = counts.map((_, i) => counts.slice(0, i).reduce((a, b) => a + b, 0));
+  const total = counts.length;
+
+  const table = (rows, first) => (
+    <table className="iv-table">
+      <thead><tr><th>Description</th>{showQR && <><th className="n">Qty</th><th className="n">Rate</th></>}<th className="n">Amount</th></tr></thead>
+      <tbody>
+        {first && lines.length === 0 && <tr><td colSpan={showQR ? 4 : 2} className="iv-ph">Add a line on the left</td></tr>}
+        {rows.map((r, i) => {
+          const rated = showQR && num(r.r) > 0;
+          return (
+            <tr key={i}>
+              <td className="d"><span className="t">{r.t}</span>{r.s && <span className="s">{r.s}</span>}</td>
+              {showQR && <><td className="n">{rated ? num(r.q || 1) : ''}</td><td className="n">{rated ? fmtNum(num(r.r)) : ''}</td></>}
+              <td className="n">{cur(lineAmount(d, r))}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+
   return (
-    <div className="iv-sheet" ref={sheetRef}>
-      <div className="iv-page">
-        <div className="iv-inner" ref={innerRef}>
-          <div className="iv-top">
-            <img className="iv-mark" src={wordmark} alt="Vernacular" />
-            <div className="iv-contact">{ml(d.contact)}</div>
-          </div>
+    <div className={`iv-sheet${current.tight ? ' tight' : ''}${total > 1 ? ' multi' : ''}`} ref={sheetRef}>
+      {counts.map((n, p) => {
+        const rows = lines.slice(starts[p], starts[p] + n);
+        const first = p === 0, last = p === total - 1;
+        return (
+          <div className="iv-page" key={p}>
+            <div className="iv-inner">
+              {first ? (
+                <>
+                  <div className="iv-top">
+                    <img className="iv-mark" src={wordmark} alt="Vernacular" />
+                    <div className="iv-contact">{ml(d.contact)}</div>
+                  </div>
+                  <div className="iv-head">
+                    <h1 className="iv-word">Invoice<b>.</b></h1>
+                    <div className="iv-meta">
+                      {meta.map(([k, v]) => <Fragment key={k}><span className="iv-lbl">{k}</span><span className="iv-v">{v}</span></Fragment>)}
+                    </div>
+                  </div>
+                  <div className="iv-parties">
+                    <div><span className="iv-lbl">Billed to</span>{d.cname.trim() ? <strong>{d.cname}</strong> : <strong className="iv-ph">Client company name</strong>}<span>{ml(d.caddr)}</span></div>
+                    <div><span className="iv-lbl">From</span><strong>{d.fname}</strong><span>{ml(d.faddr)}</span></div>
+                    <div><span className="iv-lbl">Pay to</span><strong>{d.bname}</strong>
+                      <div className="iv-bank"><span>Account name</span><span>{d.b1}</span><span>Account no.</span><span>{d.b2}</span><span>Reference</span><span>{inv.number}</span></div>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="iv-top iv-cont">
+                  <img className="iv-mark" src={wordmark} alt="Vernacular" />
+                  <div className="iv-contact"><strong>Invoice {inv.number}</strong><br />Page {p + 1} of {total}</div>
+                </div>
+              )}
 
-          <div className="iv-head">
-            <h1 className="iv-word">Invoice<b>.</b></h1>
-            <div className="iv-meta">
-              {meta.map(([k, v]) => <Fragment key={k}><span className="iv-lbl">{k}</span><span className="iv-v">{v}</span></Fragment>)}
+              {(n > 0 || first) && table(rows, first)}
+
+              {last ? (
+                <div className="iv-foot">
+                  <div />
+                  <div className="iv-sums">
+                    <div className="r"><span>Subtotal</span><span>{cur(t.sub)}</span></div>
+                    {num(d.disc) > 0 && <div className="r"><span>Discount ({pct(d.disc)})</span><span>−{cur(t.disc)}</span></div>}
+                    {num(d.fee) > 0 && <div className="r"><span>Agency fee ({pct(d.fee)})</span><span>{cur(t.fee)}</span></div>}
+                    {num(d.vat) > 0 && <div className="r"><span>VAT ({pct(d.vat)})</span><span>{cur(t.vat)}</span></div>}
+                    {num(d.wht) > 0 && <div className="r"><span>WHT deducted ({pct(d.wht)})</span><span>−{cur(t.wht)}</span></div>}
+                    <div className="r due"><span className="iv-lbl">Total due</span><span className="a">{cur(t.total)}</span></div>
+                  </div>
+                </div>
+              ) : (
+                <p className="iv-more-note">Continued on page {p + 2}</p>
+              )}
             </div>
+
+            {last ? (
+              <div className="iv-band">
+                <div className="iv-tag">{d.tag}</div>
+                <img className="iv-big" src={wordmark} alt="" />
+              </div>
+            ) : (
+              <div className="iv-band iv-band-thin" />
+            )}
           </div>
-
-          <div className="iv-parties">
-            <div><span className="iv-lbl">Billed to</span>{d.cname.trim() ? <strong>{d.cname}</strong> : <strong className="iv-ph">Client company name</strong>}<span>{ml(d.caddr)}</span></div>
-            <div><span className="iv-lbl">From</span><strong>{d.fname}</strong><span>{ml(d.faddr)}</span></div>
-            <div><span className="iv-lbl">Pay to</span><strong>{d.bname}</strong>
-              <div className="iv-bank"><span>Account name</span><span>{d.b1}</span><span>Account no.</span><span>{d.b2}</span><span>Reference</span><span>{inv.number}</span></div>
-            </div>
-          </div>
-
-          <table className="iv-table">
-            <thead><tr><th>Description</th>{showQR && <><th className="n">Qty</th><th className="n">Rate</th></>}<th className="n">Amount</th></tr></thead>
-            <tbody>
-              {lines.length === 0 && <tr><td colSpan={showQR ? 4 : 2} className="iv-ph">Add a line on the left</td></tr>}
-              {lines.map((r, i) => {
-                const rated = showQR && num(r.r) > 0;
-                return (
-                  <tr key={i}>
-                    <td className="d"><span className="t">{r.t}</span>{r.s && <span className="s">{r.s}</span>}</td>
-                    {showQR && <><td className="n">{rated ? num(r.q || 1) : ''}</td><td className="n">{rated ? fmtNum(num(r.r)) : ''}</td></>}
-                    <td className="n">{cur(lineAmount(d, r))}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-
-          <div className="iv-foot">
-            <div />
-            <div className="iv-sums">
-              <div className="r"><span>Subtotal</span><span>{cur(t.sub)}</span></div>
-              {num(d.disc) > 0 && <div className="r"><span>Discount ({pct(d.disc)})</span><span>−{cur(t.disc)}</span></div>}
-              {num(d.fee) > 0 && <div className="r"><span>Agency fee ({pct(d.fee)})</span><span>{cur(t.fee)}</span></div>}
-              {num(d.vat) > 0 && <div className="r"><span>VAT ({pct(d.vat)})</span><span>{cur(t.vat)}</span></div>}
-              {num(d.wht) > 0 && <div className="r"><span>WHT deducted ({pct(d.wht)})</span><span>−{cur(t.wht)}</span></div>}
-              <div className="r due"><span className="iv-lbl">Total due</span><span className="a">{cur(t.total)}</span></div>
-            </div>
-          </div>
-        </div>
-
-        <div className="iv-band">
-          <div className="iv-tag">{d.tag}</div>
-          <img className="iv-big" src={wordmark} alt="" />
-        </div>
-      </div>
+        );
+      })}
     </div>
   );
 }

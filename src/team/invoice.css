@@ -37,7 +37,8 @@
 }
 
 /* ── the sheet ── */
-.iv-sheet{container-type:inline-size;width:100%;box-shadow:0 18px 40px -16px rgba(22,21,19,.35)}
+.iv-sheet{container-type:inline-size;width:100%;display:flex;flex-direction:column;gap:20px}
+.iv-sheet .iv-page{box-shadow:0 18px 40px -16px rgba(22,21,19,.35)}
 .iv-page{--u:calc(100cqw / 794);--o:#F75115;--b:#171715;--a:#F2EEE3;--m:#6B645A;
   background:var(--a);color:var(--b);font-family:"Outfit",Helvetica,Arial,sans-serif;font-size:calc(var(--u)*11.5);line-height:1.45;
   height:calc(var(--u)*1122);display:flex;flex-direction:column;overflow:hidden;font-variant-numeric:tabular-nums;
@@ -83,6 +84,11 @@
 
 .iv-band{flex-shrink:0;background:var(--o);color:var(--b);overflow:hidden;padding:calc(var(--u)*16) calc(var(--u)*48) 0;display:flex;flex-direction:column;gap:calc(var(--u)*2)}
 .iv-tag{font-size:calc(var(--u)*11);font-weight:500}
+.iv-band-thin{height:calc(var(--u)*14);padding:0}
+.iv-cont{border-bottom:calc(var(--u)*2) solid var(--b);padding-bottom:calc(var(--u)*14);align-items:center}
+.iv-cont .iv-mark{height:calc(var(--u)*28)}
+.iv-cont strong{font-weight:600}
+.iv-more-note{margin:auto 0 0;text-align:right;font-size:calc(var(--u)*10);color:var(--m)}
 .iv-big{display:block;width:calc(var(--u)*716);max-width:none;height:auto;margin:calc(var(--u)*6) 0 calc(var(--u)*14) calc(var(--u)*-9)}
 
 /* ── Download PDF: print only the sheet, on one A4 page ── */
@@ -97,7 +103,7 @@
   body.tm-print-invoice .tm-main{padding:0}
   body.tm-print-invoice .iv-layout{display:block}
   body.tm-print-invoice .iv-preview{position:static;display:block}
-  body.tm-print-invoice .iv-sheet{width:210mm;box-shadow:none}
-  body.tm-print-invoice .iv-page{height:296mm}
+  body.tm-print-invoice .iv-sheet{width:210mm;gap:0}
+  body.tm-print-invoice .iv-page{height:296mm;box-shadow:none;break-after:page}
   body.tm-print-invoice .iv-ph{visibility:hidden}
 }
