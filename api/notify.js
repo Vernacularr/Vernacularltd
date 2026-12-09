@@ -54,7 +54,9 @@ async function signedInEmail(url, token) {
   if (!r.ok) return null;
   const u = await r.json();
   const email = (u.email || '').toLowerCase();
-  return email && u.app_metadata?.provider === 'google' ? email : null;
+  // Google, or an email and password account whose address has been confirmed
+  const ok = u.app_metadata?.provider === 'google' || (u.app_metadata?.provider === 'email' && u.email_confirmed_at);
+  return email && ok ? email : null;
 }
 
 // brand colours (Vernacular brand guide): black and white lead, orange secondary, extended colours small

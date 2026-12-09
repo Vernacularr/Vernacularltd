@@ -240,9 +240,15 @@ function NewRequest({ api, me, access, onClose, onCreated }) {
     } catch (e2) { setErr(e2.message); setBusy(false); return; }
     const failed = [];
     for (const file of files) { try { await api.requests.upload(row.id, file, 'evidence'); } catch { failed.push(file.name); } }
-    api.notify('submitted', row.id).catch(() => {});
+    // wait for the email, so it isn't lost if the phone is locked or the app is switched straight away
+    setBusy('email');
+    let emailed = true;
+    try { await api.notify('submitted', row.id); } catch { emailed = false; }
     setBusy(false);
-    if (failed.length) window.alert(`Your request was sent, but ${failed.join(', ')} didn't upload. Open the request and add ${failed.length > 1 ? 'them' : 'it'} again.`);
+    const problems = [];
+    if (failed.length) problems.push(`${failed.join(', ')} didn't upload. Open the request and add ${failed.length > 1 ? 'them' : 'it'} again.`);
+    if (!emailed) problems.push(`The email to ${skip ? 'finance' : 'your line manager'} didn't go out. Open the request and tap "Send the email again".`);
+    if (problems.length) window.alert(`Your request was saved, but: ${problems.join(' ')}`);
     onCreated(row);
   };
 
@@ -338,7 +344,7 @@ function NewRequest({ api, me, access, onClose, onCreated }) {
         )}
 
         {err && <p className="tm-error" role="alert">{err}</p>}
-        <button className="tm-btn tm-btn-dark fx-submit" type="submit" disabled={busy}>{busy ? 'Sending…' : skip ? 'Send to finance' : 'Send to line manager'}</button>
+        <button className="tm-btn tm-btn-dark fx-submit" type="submit" disabled={busy}>{busy === 'email' ? `Emailing ${skip ? 'finance' : 'your line manager'}…` : busy ? 'Sending…' : skip ? 'Send to finance' : 'Send to line manager'}</button>
       </form>
     </aside>
   );
@@ -366,6 +372,17 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
   const canManage = waitsOnMe(row, me.email); // the line manager's step
   const canDecide = access.approve && row.status === 'pending' && !mine; // approvers approve or reject
   const canPay = access.pay && row.status === 'approved'; // only finance pays, and only once it is approved
+  // whoever took the last step can send its email again (the server checks this too)
+  const resendEvent = mine && (row.status === 'manager' || (row.status === 'pending' && !row.manager_at)) ? 'submitted'
+    : (row.status === 'pending' && row.line_manager === me.email && row.manager_at)
+      || (['approved', 'rejected'].includes(row.status) && row.reviewed_by === me.email)
+      || (row.status === 'paid' && row.paid_by === me.email) ? 'decided' : null;
+  const [resent, setResent] = useState('');
+  const resend = async () => {
+    setBusy(true); setErr(''); setResent('');
+    try { await api.notify(resendEvent, row.id); setResent('Email sent.'); } catch { setErr("The email still didn't go out. Try again in a minute."); }
+    setBusy(false);
+  };
   const canAddEvidence = (mine && ['manager', 'pending'].includes(row.status)) || finance;
 
   const act = async (patch, email) => {
@@ -374,7 +391,7 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
       const next = await api.requests.update(row.id, patch);
       onChange(next);
       await loadNotes();
-      if (email) api.notify('decided', row.id).catch(() => {});
+      if (email) await api.notify('decided', row.id).catch(() => setErr('Saved, but the email did not go out. Tap "Send the email again" below.'));
       setReason('');
     } catch (e) { setErr(e.message); }
     setBusy(false);
@@ -497,6 +514,12 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
       )}
 
       {err && <p className="tm-error" role="alert">{err}</p>}
+      {resendEvent && (
+        <p className="fx-hint fx-resend">
+          <button type="button" className="tm-link" disabled={busy} onClick={resend}>Send the email again</button>
+          {resent && <span role="status"> {resent}</span>}
+        </p>
+      )}
 
       <section className="tm-answers" aria-label="Details">
         <h3>Details</h3>

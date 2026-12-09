@@ -20,6 +20,27 @@ function realApi() {
       const back = window.location.origin + '/team' + (q.toString() ? `?${q}` : '');
       return sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: back, queryParams: { prompt: 'select_account' } } });
     },
+    // email and password: only emails an admin has added can create an account (the database refuses the rest),
+    // and the account only works once the link in the confirmation email is clicked
+    async passwordSignIn(email, password) {
+      const { error } = await sb.auth.signInWithPassword({ email: email.trim().toLowerCase(), password });
+      if (error) throw new Error(/confirm/i.test(error.message) ? 'Confirm your email first: click the link we sent you, then sign in.'
+        : /invalid/i.test(error.message) ? "That email and password don't match. Check them, or set a new password." : error.message);
+    },
+    async signUp(email, password) {
+      const { data, error } = await sb.auth.signUp({ email: email.trim().toLowerCase(), password, options: { emailRedirectTo: `${window.location.origin}/team` } });
+      if (error) throw new Error(/database error|not been given access/i.test(error.message) ? "That email hasn't been given access. Ask an admin to add it under Team access first."
+        : /password/i.test(error.message) ? error.message.replace(/^Password/, 'The password') : error.message);
+      return { confirm: !data.session }; // true: they need to click the link in their email
+    },
+    async sendPasswordLink(email) {
+      const { error } = await sb.auth.resetPasswordForEmail(email.trim().toLowerCase(), { redirectTo: `${window.location.origin}/team?reset=1` });
+      if (error) throw new Error(error.message);
+    },
+    async setPassword(password) {
+      const { error } = await sb.auth.updateUser({ password });
+      if (error) throw new Error(error.message);
+    },
     signOut: () => sb.auth.signOut(),
     async list() {
       // newest first, in pages of 1000 so nothing is ever cut off
@@ -67,13 +88,22 @@ function realApi() {
     },
     async notify(event, id) {
       // emails finance about a new request, or the requester about a decision (api/notify.js)
-      const { data } = await sb.auth.getSession();
-      const r = await fetch('/api/notify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token}` },
-        body: JSON.stringify({ event, id }),
-      });
-      if (!r.ok) throw new Error('Email not sent');
+      // keepalive lets it finish if the page is closed; tried 3 times so a dropped connection doesn't lose it
+      for (let attempt = 1; ; attempt++) {
+        const { data } = await sb.auth.getSession();
+        try {
+          const r = await fetch('/api/notify', {
+            method: 'POST', keepalive: true,
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token}` },
+            body: JSON.stringify({ event, id }),
+          });
+          if (r.ok) return;
+          if (r.status < 500 || attempt >= 3) throw new Error('Email not sent');
+        } catch (e) {
+          if (attempt >= 3) throw e;
+        }
+        await new Promise((ok) => setTimeout(ok, attempt * 1500));
+      }
     },
     requests: {
       async list() { return must(await sb.from('money_requests').select('*').order('created_at', { ascending: false }).limit(2000)); },

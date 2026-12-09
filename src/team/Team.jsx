@@ -79,6 +79,15 @@ export default function Team() {
     return was;
   });
 
+  // arriving from a "set your password" email: ask for the new password before anything else
+  const [resetting, setResetting] = useState(() => {
+    const u = new URL(window.location.href);
+    if (!u.searchParams.has('reset')) return false;
+    u.searchParams.delete('reset');
+    window.history.replaceState(null, '', u);
+    return true;
+  });
+
   useEffect(() => {
     document.title = 'Team · Vernacular';
     let m = document.querySelector('meta[name="robots"]');
@@ -100,15 +109,8 @@ export default function Team() {
 
   if (!api) return <Gate title="Not connected yet" text="The team database hasn't been set up for this site yet." />;
   if (session === undefined) return <Gate title="Loading…" />;
-  if (!session) {
-    return (
-      <Gate title="Team sign-in" text={refused
-        ? "That Google account hasn't been given access. Ask an admin to add it under Team access, then try again."
-        : 'For the Vernacular team. Sign in with the Google account you were given access with.'}>
-        <button className="tm-btn tm-btn-dark" type="button" onClick={() => api.signIn()}>Continue with Google</button>
-      </Gate>
-    );
-  }
+  if (!session) return <SignIn api={api} refused={refused} />;
+  if (resetting) return <NewPassword api={api} email={session.user.email} onDone={() => setResetting(false)} />;
   if (team === undefined) return <Gate title="Loading…" />;
   if (!team.member) {
     return (
@@ -118,6 +120,92 @@ export default function Team() {
     );
   }
   return <Dashboard api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
+}
+
+// Sign in with Google, or with an email and password. Only emails an admin has added can get in either way.
+function SignIn({ api, refused }) {
+  const [mode, setMode] = useState('signin'); // signin | signup | forgot
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const [done, setDone] = useState(''); // a message once an email has been sent
+  const go = (m) => { setMode(m); setErr(''); setDone(''); };
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr('');
+    try {
+      if (mode === 'signin') await api.passwordSignIn(email, password);
+      else if (mode === 'signup') {
+        const { confirm } = await api.signUp(email, password);
+        if (confirm) setDone(`We sent a link to ${email.trim()}. Click it to confirm your email, then sign in here.`);
+      } else {
+        await api.sendPasswordLink(email);
+        setDone(`If ${email.trim()} has been given access, we sent it a link to set a new password.`);
+      }
+    } catch (e2) { setErr(e2.message); }
+    setBusy(false);
+  };
+
+  const titles = { signin: 'Team sign-in', signup: 'Create your password', forgot: 'Set a new password' };
+  const texts = {
+    signin: refused ? "That Google account hasn't been given access. Ask an admin to add it under Team access, then try again." : 'For the Vernacular team. Use the email you were given access with.',
+    signup: 'Use the email an admin gave access to. We will email you a link to confirm it.',
+    forgot: "Forgot it, or only used Google so far? We'll email you a link to set one.",
+  };
+
+  return (
+    <Gate title={done ? 'Check your email' : titles[mode]} text={done || texts[mode]}>
+      {!done && (
+        <form className="tm-signin" onSubmit={submit}>
+          <label className="fx-field"><span>Email</span>
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" autoFocus /></label>
+          {mode !== 'forgot' && (
+            <label className="fx-field"><span>Password{mode === 'signup' ? ' (at least 8 characters)' : ''}</span>
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={mode === 'signup' ? 8 : undefined}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} /></label>
+          )}
+          {err && <p className="tm-error" role="alert">{err}</p>}
+          <button className="tm-btn tm-btn-dark" type="submit" disabled={busy}>
+            {busy ? 'One moment…' : { signin: 'Sign in', signup: 'Create account', forgot: 'Email me a link' }[mode]}</button>
+        </form>
+      )}
+      <p className="tm-signin-links">
+        {mode !== 'signin' && <button type="button" className="tm-link" onClick={() => go('signin')}>Back to sign in</button>}
+        {mode === 'signin' && <button type="button" className="tm-link" onClick={() => go('signup')}>New here? Create a password</button>}
+        {mode === 'signin' && <button type="button" className="tm-link" onClick={() => go('forgot')}>Forgot your password?</button>}
+      </p>
+      {mode === 'signin' && (
+        <>
+          <div className="tm-or"><span>or</span></div>
+          <button className="tm-btn" type="button" onClick={() => api.signIn()}>Continue with Google</button>
+        </>
+      )}
+    </Gate>
+  );
+}
+
+function NewPassword({ api, email, onDone }) {
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const submit = async (e) => {
+    e.preventDefault();
+    setBusy(true); setErr('');
+    try { await api.setPassword(password); onDone(); } catch (e2) { setErr(e2.message); setBusy(false); }
+  };
+  return (
+    <Gate title="Set a new password" text={`For ${email}. From now on you can sign in with this email and password.`}>
+      <form className="tm-signin" onSubmit={submit}>
+        <label className="fx-field"><span>New password (at least 8 characters)</span>
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} autoComplete="new-password" autoFocus /></label>
+        {err && <p className="tm-error" role="alert">{err}</p>}
+        <button className="tm-btn tm-btn-dark" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save password'}</button>
+      </form>
+      <p className="tm-signin-links"><button type="button" className="tm-link" onClick={onDone}>Skip for now</button></p>
+    </Gate>
+  );
 }
 
 function Gate({ title, text, children }) {

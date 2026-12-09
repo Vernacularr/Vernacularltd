@@ -24,11 +24,11 @@ insert into public.team_access (email, added_by)
 select email, 'setup' from public.finance_access on conflict do nothing;
 
 -- ── Who counts as the team ──────────────────────────────────────────────────────────────────
--- signed in with Google, and on the list above
+-- signed in with Google or a confirmed email and password, and on the list above
 create or replace function public.is_team() returns boolean
 language sql stable security definer set search_path = public as $$
   select coalesce(
-    (auth.jwt() -> 'app_metadata' ->> 'provider') = 'google'
+    (auth.jwt() -> 'app_metadata' ->> 'provider') in ('google', 'email')
     and exists (select 1 from public.team_access t where t.email = lower(auth.jwt() ->> 'email')),
     false)
 $$;

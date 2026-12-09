@@ -23,9 +23,11 @@ export function demoApi() {
   const log = (id, body) => (notes[id] ||= []).push({ id: crypto.randomUUID(), created_at: new Date().toISOString(), author: me.user.email, kind: 'event', body });
   return {
     demo: true,
-    session: () => wait(me),
+    // &signedout shows the sign-in screen
+    session: () => wait(new URLSearchParams(window.location.search).has('signedout') ? null : me),
     onAuth: () => () => {},
     signIn() {}, signOut() {},
+    passwordSignIn: () => wait(), signUp: () => wait({ confirm: true }), sendPasswordLink: () => wait(), setPassword: () => wait(),
     list: () => wait(rows.map((r) => ({ ...r }))),
     async update(id, patch) {
       const r = rows.find((x) => x.id === id);
