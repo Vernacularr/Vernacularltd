@@ -157,6 +157,12 @@ function SignIn({ api, refused }) {
 
   return (
     <Gate title={done ? 'Check your email' : titles[mode]} text={done || texts[mode]}>
+      {mode === 'signin' && (
+        <>
+          <button className="tm-btn tm-btn-dark" type="button" onClick={() => api.signIn()}>Continue with Google</button>
+          <div className="tm-or"><span>or use your email</span></div>
+        </>
+      )}
       {!done && (
         <form className="tm-signin" onSubmit={submit}>
           <label className="fx-field"><span>Email</span>
@@ -167,7 +173,7 @@ function SignIn({ api, refused }) {
                 autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} /></label>
           )}
           {err && <p className="tm-error" role="alert">{err}</p>}
-          <button className="tm-btn tm-btn-dark" type="submit" disabled={busy}>
+          <button className={`tm-btn${mode === 'signin' ? '' : ' tm-btn-dark'}`} type="submit" disabled={busy}>
             {busy ? 'One moment…' : { signin: 'Sign in', signup: 'Create account', forgot: 'Email me a link' }[mode]}</button>
         </form>
       )}
@@ -176,12 +182,6 @@ function SignIn({ api, refused }) {
         {mode === 'signin' && <button type="button" className="tm-link" onClick={() => go('signup')}>New here? Create a password</button>}
         {mode === 'signin' && <button type="button" className="tm-link" onClick={() => go('forgot')}>Forgot your password?</button>}
       </p>
-      {mode === 'signin' && (
-        <>
-          <div className="tm-or"><span>or</span></div>
-          <button className="tm-btn" type="button" onClick={() => api.signIn()}>Continue with Google</button>
-        </>
-      )}
     </Gate>
   );
 }

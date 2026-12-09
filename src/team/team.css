@@ -55,7 +55,7 @@ body.tm-body{background:#FFFFFF;margin:0}
 .tm-signin{display:flex;flex-direction:column;gap:14px}
 .tm-signin .tm-error{margin:0}
 .tm-gate-card .tm-signin-links{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 16px;margin:16px 0 0;font-size:14px}
-.tm-or{display:flex;align-items:center;gap:12px;margin:22px 0 16px;color:var(--mute);font-size:13px}
+.tm-or{display:flex;align-items:center;gap:12px;margin:20px 0;color:var(--mute);font-size:13px}
 .tm-or::before,.tm-or::after{content:"";flex:1;height:1px;background:var(--line)}
 
 /* layout */
