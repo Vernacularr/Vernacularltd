@@ -39,7 +39,7 @@ export default function Insights() {
 
       <section className="dark" style={{ paddingBottom: 'clamp(80px,10vw,130px)' }} aria-label="Articles">
         <div className="inner">
-          <a className="ni-feat rv" data-aud={featured.audience} href={`/insights/${featured.slug}`}>
+          {featured && <a className="ni-feat rv" data-aud={featured.audience} href={`/insights/${featured.slug}`}>
             <div className="ni-art"><img src={cover(featured)} alt={featured.coverAlt} /></div>
             <div className="ni-feat-txt">
               <span className="ni-tag">{audienceName(featured.audience)}</span>
@@ -47,7 +47,7 @@ export default function Insights() {
               <h2>{featured.headline}</h2>
               <span className="btn btn-line">Read the piece <i aria-hidden="true">→</i></span>
             </div>
-          </a>
+          </a>}
 
           <div className="ni-listhead">
             <h2>Everything we've written</h2>

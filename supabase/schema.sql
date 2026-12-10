@@ -143,3 +143,6 @@ grant select, update, delete on public.enquiries to authenticated;
 grant select, insert, delete on public.enquiry_notes to authenticated;
 -- the website's server (service-role key) saves new enquiries and marks them emailed
 grant select, insert, update, delete on public.enquiries, public.enquiry_notes to service_role;
+
+-- signed-in users edit rows only through the policies above; truncate would skip them
+revoke truncate, trigger, references on public.enquiries, public.enquiry_notes from authenticated;

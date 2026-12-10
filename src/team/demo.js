@@ -1,3 +1,4 @@
+import seed from '../../supabase/insights-seed.json';
 // Sample data for trying the dashboard on the dev server (/team?demo). Never used in production.
 const ago = (h) => new Date(Date.now() - h * 3600e3).toISOString();
 const row = (o) => ({ id: crypto.randomUUID(), status: 'new', tags: [], assigned_to: null, email_sent: true, updated_at: o.created_at, page: '/contact', ...o });
@@ -48,7 +49,15 @@ export function demoApi() {
     myAccess: () => wait(DEMO_ACCESS[new URLSearchParams(window.location.search).get('as')] || DEMO_ACCESS.all),
     notify: () => wait(),
     // admins (no &as=, or &as=all) see Team access
-    myTeam: () => { const as = new URLSearchParams(window.location.search).get('as'); return wait({ member: true, admin: ['all', null].includes(as), enquiries: as !== 'finance' }); },
+    // &as=writer writes Insights only; &as=mary approves them
+    myTeam: () => {
+      const as = new URLSearchParams(window.location.search).get('as');
+      return wait({ member: true, admin: ['all', null].includes(as), enquiries: !['finance', 'writer', 'mary'].includes(as),
+        insights: { write: ['all', null, 'writer', 'mary'].includes(as), approve: ['all', null, 'mary'].includes(as) },
+        links: ['all', null, 'links'].includes(as) });
+    },
+    insights: insightsDemo(wait),
+    links: linksDemo(me.user.email, wait),
     team: teamDemo(wait),
     requests: financeDemo(me.user.email, wait),
     access: accessDemo(wait),
@@ -227,5 +236,100 @@ function teamDemo(wait) {
       if (a.is_admin && lastAdmin(email)) throw new Error(NO_ADMIN);
       list.splice(list.indexOf(a), 1); return wait();
     },
+  };
+}
+
+// ── Insights sample data: the three live articles, one draft waiting for review ──
+function insightsDemo(wait) {
+  const now = () => new Date().toISOString();
+  const rows = seed.map((a, i) => ({ id: crypto.randomUUID(), slug: a.slug, status: 'approved', doc: a.doc, live: a.doc, published_at: `${a.doc.date}T09:00:00Z`,
+    preview_token: crypto.randomUUID(), review_note: null, submitted_by: 'samuel@vernacularltd.com', reviewed_by: 'mary@vernacularltd.com', created_by: 'samuel@vernacularltd.com', updated_by: 'samuel@vernacularltd.com', updated_at: ago(30 + i) }));
+  rows.unshift({ id: crypto.randomUUID(), slug: 'why-creators-should-own-their-audience', status: 'review', live: null, published_at: null, preview_token: crypto.randomUUID(), review_note: null,
+    submitted_by: 'samuel@vernacularltd.com', reviewed_by: null, created_by: 'samuel@vernacularltd.com', updated_by: 'samuel@vernacularltd.com', updated_at: ago(3),
+    doc: { headline: 'Why creators should own their audience', description: 'Platforms change the rules overnight. Here is how creators keep their community when they do.', audience: 'creators', kind: 'Creator playbook',
+      question: 'What happens to my audience if the app changes?', answer: 'You lose reach overnight unless your regulars can find you somewhere you control.', author: { name: 'Samuel Obiora', role: 'Copywriter' },
+      cover: { mode: 'build', spec: { comp: 'object', illo: 'ringlight' }, alt: 'A ring light inside a purple oval' },
+      blocks: [{ id: 'd1', type: 'p', text: 'Every creator has a story about the week the algorithm changed.' }, { id: 'd2', type: 'h2', text: 'Rent the reach, own the relationship' }, { id: 'd3', type: 'p', text: 'Treat each platform as a **discovery channel**, not a home.' }] } });
+  const events = {};
+  const ev = (id, action, note) => (events[id] ||= []).push({ id: Math.random(), at: now(), actor: 'chris@vernacularltd.com', action, note });
+  const find = (id) => rows.find((r) => r.id === id);
+  return {
+    list: () => wait(rows.map((r) => ({ ...r }))),
+    get: (id) => wait({ ...find(id) }),
+    async create(row) { const r = { id: crypto.randomUUID(), status: 'draft', live: null, published_at: null, preview_token: crypto.randomUUID(), review_note: null, created_by: 'chris@vernacularltd.com', updated_at: now(), ...row }; rows.unshift(r); return wait({ ...r }); },
+    async update(id, patch) {
+      const r = find(id);
+      if (patch.status && patch.status !== r.status) ev(id, patch.status, patch.review_note);
+      if ((patch.doc || patch.slug) && r.status === 'approved' && !patch.status) patch = { ...patch, status: 'draft' };
+      Object.assign(r, patch, { updated_at: now(), updated_by: 'chris@vernacularltd.com' });
+      return wait({ ...r });
+    },
+    async remove(id) { rows.splice(rows.findIndex((r) => r.id === id), 1); return wait(); },
+    events: (id) => wait([...(events[id] || [])]),
+    slugTaken: (slug, id) => wait(rows.some((r) => r.slug === slug && r.id !== id)),
+    upload: (blob) => wait(URL.createObjectURL(blob)),
+    async act(action, id) {
+      const r = find(id);
+      if (action === 'publish') { r.live = { ...r.doc, date: r.doc.date || new Date().toISOString().slice(0, 10) }; r.doc = r.live; r.published_at ||= now(); ev(id, 'published'); }
+      if (action === 'unpublish') { r.live = null; ev(id, 'unpublished'); }
+      return wait({ ok: true, rebuilt: true, article: { ...r } });
+    },
+  };
+}
+
+// ── links page sample data: what was on Linktree ──
+function linksDemo(me, wait) {
+  const doc = {
+    bio: "Brand, marketing and studio production. We don't market at people. We market through communities.",
+    socials: [
+      { kind: 'instagram', url: 'https://www.instagram.com/vernacularco/' },
+      { kind: 'tiktok', url: 'https://www.tiktok.com/@vernacularco' },
+      { kind: 'website', url: 'https://www.vernacularltd.com/' },
+      { kind: 'x', url: 'https://x.com/vernacularco' },
+      { kind: 'linkedin', url: 'https://www.linkedin.com/company/vernacularltd/' },
+    ],
+    items: [
+      { id: 's1', type: 'link', title: 'Claim your 13th Month', note: '', url: 'https://www.vernacularltd.com/', hidden: false, featured: true },
+      { id: 's2', type: 'heading', title: 'Work with Vernacular' },
+      { id: 's3', type: 'link', title: 'Looking for an execution partner?', note: "Let's talk", url: 'https://www.vernacularltd.com/for-agencies', hidden: false, featured: false },
+      { id: 's4', type: 'link', title: 'Looking for a creative partner to help your brand connect with people?', note: 'Explore brand solutions', url: 'https://www.vernacularltd.com/for-brands', hidden: false, featured: false },
+      { id: 's5', type: 'link', title: 'Got influence, creativity or a community?', note: 'Join our creator network', url: 'https://www.vernacularltd.com/for-creators', hidden: false, featured: false },
+      { id: 's6', type: 'link', title: 'Explore our website', note: '', url: 'https://www.vernacularltd.com/', hidden: false, featured: false },
+    ],
+  };
+  const row = { id: 1, doc, live: structuredClone(doc), published_at: new Date(Date.now() - 3 * 86400e3).toISOString(), published_by: 'chris@vernacularltd.com', updated_at: new Date(Date.now() - 3 * 86400e3).toISOString(), updated_by: 'chris@vernacularltd.com' };
+  const copy = () => structuredClone(row);
+  // made-up visits for the last 120 days, so the Stats tab has something to show
+  const ev = [];
+  const links = doc.items.filter((x) => x.type === 'link');
+  const pick = (pairs) => { let r = Math.random() * pairs.reduce((a, p) => a + p[1], 0); for (const [v, w] of pairs) { if ((r -= w) < 0) return v; } return pairs[0][0]; };
+  for (let d = 119; d >= 0; d--) {
+    const views = Math.round(18 + 14 * Math.sin(d / 9) + Math.random() * 16 + (d < 10 ? 25 : 0));
+    for (let i = 0; i < views; i++) {
+      const at = new Date(Date.now() - d * 86400e3 - Math.random() * 80000e3).toISOString();
+      const base = { at, source: pick([['Instagram', 52], ['TikTok', 27], ['X', 7], ['Direct', 9], ['LinkedIn', 5]]), country: pick([['NG', 78], ['GH', 6], ['GB', 7], ['US', 5], ['KE', 4]]), device: pick([['Phone', 88], ['Desktop', 9], ['Tablet', 3]]), visitor: `${d}-${Math.floor(Math.random() * views * 0.8)}` };
+      ev.push({ ...base, kind: 'view' });
+      if (Math.random() < 0.46) { const l = pick(links.map((x, j) => [x, j === 0 ? 5 : 6 - j])); ev.push({ ...base, kind: 'click', item_id: l.id, item_title: l.title, url: l.url }); }
+    }
+  }
+  const stats = (days) => {
+    const since = days ? Date.now() - days * 86400e3 : 0;
+    const e = ev.filter((x) => Date.parse(x.at) >= since);
+    const v = e.filter((x) => x.kind === 'view'), c = e.filter((x) => x.kind === 'click');
+    const count = (list, key) => Object.entries(list.reduce((m, x) => ((m[x[key]] = (m[x[key]] || 0) + 1), m), {})).map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n);
+    const dayOf = (x) => new Date(Date.parse(x.at) + 3600e3).toISOString().slice(0, 10);
+    const dm = {};
+    e.forEach((x) => { const k = dayOf(x); (dm[k] ||= { day: k, views: 0, clicks: 0 })[x.kind === 'view' ? 'views' : 'clicks']++; });
+    const lm = {};
+    c.forEach((x) => { (lm[x.item_id] ||= { id: x.item_id, title: x.item_title, url: x.url, clicks: 0 }).clicks++; });
+    return { views: v.length, visitors: new Set(v.map((x) => x.visitor)).size, clicks: c.length, first: ev[0].at,
+      days: Object.values(dm).sort((a, b) => a.day.localeCompare(b.day)), links: Object.values(lm).sort((a, b) => b.clicks - a.clicks),
+      sources: count(v, 'source'), countries: count(v, 'country'), devices: count(v, 'device') };
+  };
+  return {
+    stats: (days) => wait(stats(days)),
+    get: () => wait(copy()),
+    async save(d) { row.doc = structuredClone(d); row.updated_at = new Date().toISOString(); row.updated_by = me; return wait(copy()); },
+    async publish(d) { row.doc = structuredClone(d); row.live = structuredClone(d); row.published_at = row.updated_at = new Date().toISOString(); row.published_by = row.updated_by = me; return wait(copy()); },
   };
 }

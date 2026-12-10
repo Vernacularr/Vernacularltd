@@ -8,7 +8,7 @@ import { ARTICLES } from '../insights/index.js';
 const SITE = 'https://www.vernacularltd.com';
 
 // Copy-link button, the "In this piece" list that follows your place, and the reading bar.
-function initArticle() {
+export function initArticle() {
   initSite();
   const toast = document.querySelector('.ni-toast');
   let tt = 0;
@@ -43,11 +43,15 @@ export default function Article() {
   const { slug } = useParams();
   const a = ARTICLES.find((x) => x.slug === slug);
   if (!a) return <Insights />;
-  const others = ARTICLES.filter((x) => x.slug !== a.slug);
+  return <ArticleView a={a} others={ARTICLES.filter((x) => x.slug !== a.slug)} />;
+}
 
+// the article page; the private preview (pages/Preview.jsx) uses it too, with a note on top
+export function ArticleView({ a, others = [], banner = null, init = initArticle }) {
   return (
-    <Page path="/insights" title={a.title} description={a.description} bodyClass="pg" sheet="insights" init={initArticle}>
+    <Page path="/insights" title={a.title} description={a.description} bodyClass="pg" sheet="insights" init={init}>
       <main id="main" className="ni">
+        {banner}
         <article dangerouslySetInnerHTML={{ __html: a.html }} />
         {others.length > 0 && (
           <section className="dark" style={{ paddingBlock: 'clamp(72px,9vw,120px)' }} aria-labelledby="ar-more">

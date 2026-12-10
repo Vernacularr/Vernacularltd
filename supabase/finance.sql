@@ -561,3 +561,6 @@ create policy "approvers read the log" on public.audit_log for select to authent
 revoke all on public.audit_log from anon, authenticated;
 grant select on public.audit_log to authenticated;
 grant select on public.audit_log to service_role;
+
+-- signed-in users edit rows only through the policies above; truncate would skip them
+revoke truncate, trigger, references on public.finance_access, public.money_requests, public.request_notes, public.request_files, public.invoices from authenticated;

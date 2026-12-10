@@ -62,8 +62,10 @@ function realApi() {
     async myTeam() {
       const { data } = await sb.auth.getSession();
       const email = data.session?.user?.email?.toLowerCase();
-      const t = must(await sb.from('team_access').select('email,is_admin,can_enquiries').eq('email', email).maybeSingle());
-      return { member: !!t, admin: !!t?.is_admin, enquiries: !!t?.can_enquiries };
+      const t = must(await sb.from('team_access').select('*').eq('email', email).maybeSingle());
+      return { member: !!t, admin: !!t?.is_admin, enquiries: !!t?.can_enquiries,
+        insights: { write: !!(t?.can_write_insights || t?.can_approve_insights), approve: !!t?.can_approve_insights },
+        links: !!(t?.can_edit_links || t?.is_admin) };
     },
     team: {
       async list() { return must(await sb.from('team_access').select('*').order('added_at')); },
@@ -138,6 +140,41 @@ function realApi() {
       async update(id, patch) { return must(await sb.from('invoices').update(patch).eq('id', id).select().single()); },
       async remove(id) { must(await sb.from('invoices').delete().eq('id', id)); },
       async logDownload(id) { must(await sb.rpc('log_invoice_download', { p_id: id })); },
+    },
+    // the links page (vernacularltd.com/links): one row, doc is being edited, live is on the site
+    links: {
+      async get() { return must(await sb.from('link_page').select('*').eq('id', 1).single()); },
+      async save(doc) { return must(await sb.from('link_page').update({ doc }).eq('id', 1).select().single()); },
+      async publish(doc) { return must(await sb.from('link_page').update({ doc, live: doc }).eq('id', 1).select().single()); },
+      // views, visitors, clicks and the breakdowns for the last `days` days (null: all time)
+      async stats(days) { return must(await sb.rpc('link_stats', { p_days: days })); },
+    },
+    insights: {
+      async list() { return must(await sb.from('articles').select('id,slug,status,doc,live,published_at,preview_token,review_note,submitted_by,reviewed_by,created_by,updated_by,updated_at').order('updated_at', { ascending: false })); },
+      async get(id) { return must(await sb.from('articles').select('*').eq('id', id).single()); },
+      async create(row) { return must(await sb.from('articles').insert(row).select().single()); },
+      async update(id, patch) { return must(await sb.from('articles').update(patch).eq('id', id).select().single()); },
+      async remove(id) { must(await sb.from('articles').delete().eq('id', id)); },
+      async events(id) { return must(await sb.from('article_events').select('*').eq('article_id', id).order('at')); },
+      async slugTaken(slug, id) { return (must(await sb.from('articles').select('id').eq('slug', slug).neq('id', id))).length > 0; },
+      // a picture for an article: stored publicly, returns its address
+      async upload(blob, name) {
+        const path = `${new Date().toISOString().slice(0, 7)}/${crypto.randomUUID()}-${name}`;
+        must(await sb.storage.from('insights').upload(path, blob, { contentType: blob.type || 'image/jpeg', upsert: false, cacheControl: '31536000' }));
+        return sb.storage.from('insights').getPublicUrl(path).data.publicUrl;
+      },
+      // emails and publishing (api/insights.js)
+      async act(action, id) {
+        const { data } = await sb.auth.getSession();
+        const r = await fetch('/api/insights', {
+          method: 'POST', keepalive: true,
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token}` },
+          body: JSON.stringify({ action, id }),
+        });
+        const out = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(out.error || 'That didn\'t work. Try again in a minute.');
+        return out;
+      },
     },
     audit: {
       // newest first; pass the last id you have to get older entries

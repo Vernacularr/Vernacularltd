@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Every public page. Add a <url> here when a new page or case study goes live. -->
+<!-- Every public page. Add a <url> here when a new page or case study goes live.
+     Insights articles are added by the build (scripts/prerender.mjs) from the database. -->
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://www.vernacularltd.com/</loc><lastmod>2026-11-25</lastmod></url>
   <url><loc>https://www.vernacularltd.com/about</loc><lastmod>2026-11-25</lastmod></url>

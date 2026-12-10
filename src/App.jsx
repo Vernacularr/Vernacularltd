@@ -18,6 +18,8 @@ import CaseAdidas from './pages/CaseAdidas.jsx';
 import Privacy from './pages/Privacy.jsx';
 import Insights from './pages/Insights.jsx';
 import Article from './pages/Article.jsx';
+import Preview from './pages/Preview.jsx';
+import Links from './pages/Links.jsx';
 
 // The team dashboard loads separately, so visitors never download it.
 const Team = lazy(() => import('./team/Team.jsx'));
@@ -52,7 +54,9 @@ export default function App() {
   const location = useLocation();
   useInternalLinks();
   if (location.pathname === '/team') return <Suspense fallback={null}><Team /></Suspense>;
-  if (!showFullSite) return <WIPPage />;
+  // the page in the social bios: always on, even while the rest of the site shows the holding page
+  if (location.pathname.replace(/\/$/, '') === '/links') return <Links />;
+  if (!showFullSite && !location.pathname.startsWith('/insights/preview/')) return <WIPPage />;
   return (
     <>
       {/* page-change animation: the orange staircase */}
@@ -69,6 +73,7 @@ export default function App() {
         <Route path="/work/google" element={<CaseGoogle />} />
         <Route path="/work/adidas" element={<CaseAdidas />} />
         <Route path="/insights" element={<Insights />} />
+        <Route path="/insights/preview/:token" element={<Preview />} />
         <Route path="/insights/:slug" element={<Article />} />
         <Route path="/contact" element={<Contact />} />
         <Route path="/for-brands" element={<ForBrands />} />

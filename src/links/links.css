@@ -1,0 +1,93 @@
+/* The links page (/links). Scoped under .lk so it can sit inside the /team editor as a preview.
+   Brand: black page, white wordmark, Alabaster text, the stepped squares as the one bold mark,
+   each link carries the next square colour; the highlighted link is an orange block. Outfit only. */
+.lk{
+  /* the main site's own colours (src/styles/site.css), so the page matches vernacularltd.com */
+  --black:#1B1B1A;--black-2:#242322;--white:#FFFFFF;--alabaster:#F2EEE4;--mute:#A8A49B;
+  --orange:#F7561B;--yellow:#FFC21C;--green:#0AA021;--cyan:#16CDEB;--purple:#9A62F7;
+  position:relative;min-height:100svh;background:var(--black);color:var(--alabaster);overflow:hidden;
+  font-family:"Outfit",system-ui,-apple-system,"Segoe UI",sans-serif;font-size:16px;line-height:1.45;letter-spacing:-.01em;
+  -webkit-font-smoothing:antialiased;text-align:left}
+.lk *{box-sizing:border-box}
+.lk a{color:inherit;text-decoration:none}
+.lk :focus-visible{outline:2px solid var(--orange);outline-offset:3px}
+
+/* the stepped squares, top right: the page's one bold mark */
+.lk-steps{position:absolute;top:0;right:0;width:150px;height:120px;pointer-events:none}
+.lk-steps i{position:absolute;height:30px}
+.lk-steps i:nth-child(1){left:0;top:90px;width:40px;background:var(--orange)}
+.lk-steps i:nth-child(2){left:40px;top:60px;width:40px;background:var(--yellow)}
+.lk-steps i:nth-child(3){left:80px;top:30px;width:46px;background:var(--green)}
+.lk-steps i:nth-child(4){left:126px;top:0;width:24px;background:var(--cyan)}
+@media (prefers-reduced-motion:no-preference){
+  .lk:not(.lk-preview) .lk-steps i{animation:lk-step .5s cubic-bezier(.2,.8,.2,1) both}
+  .lk:not(.lk-preview) .lk-steps i:nth-child(1){animation-delay:.05s}
+  .lk:not(.lk-preview) .lk-steps i:nth-child(2){animation-delay:.13s}
+  .lk:not(.lk-preview) .lk-steps i:nth-child(3){animation-delay:.21s}
+  .lk:not(.lk-preview) .lk-steps i:nth-child(4){animation-delay:.29s}
+}
+@keyframes lk-step{from{transform:translateY(-100%);opacity:0}to{transform:none;opacity:1}}
+
+.lk-in{position:relative;width:100%;max-width:560px;margin:0 auto;padding:max(28px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(28px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));
+  min-height:100svh;display:flex;flex-direction:column}
+
+.lk-top{padding:52px 0 30px}
+/* wordmark: never under 40px tall (brand rule) */
+.lk-mark{display:inline-block}
+.lk-mark span{display:block;height:40px;aspect-ratio:3392/816;background:url(/img/wordmark.png) left center/contain no-repeat}
+.lk-bio{margin:26px 0 0;max-width:34ch;font-size:19px;line-height:1.42;letter-spacing:-.015em;color:var(--alabaster);text-wrap:pretty}
+.lk-socials{list-style:none;margin:22px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:4px;margin-left:-11px}
+.lk-socials a{display:grid;place-items:center;width:44px;height:44px;border-radius:4px;color:var(--alabaster);transition:color .2s,background .2s}
+.lk-socials a:hover{color:var(--white);background:var(--black-2)}
+
+/* the links: flat rows on hairlines, each with its square */
+.lk-list{display:flex;flex-direction:column;border-top:1.5px solid rgba(242,238,227,.22)}
+.lk-h{margin:0;padding:30px 0 10px;font-size:15px;font-weight:600;letter-spacing:-.01em;line-height:1.1;color:var(--mute);border-bottom:1px solid rgba(242,238,227,.12)}
+.lk-link{--c:var(--orange);--on:var(--black);position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;justify-content:space-between;gap:18px;
+  padding:18px 2px 18px 0;border-bottom:1px solid rgba(242,238,227,.12);min-height:68px;transition:color .25s ease,padding .3s cubic-bezier(.2,.8,.2,1)}
+.lk-link.c-purple{--c:var(--purple);--on:var(--white)}
+.lk-link.c-yellow{--c:var(--yellow);--on:var(--black)}
+.lk-link.c-green{--c:var(--green);--on:var(--white)}
+.lk-link.c-cyan{--c:var(--cyan);--on:var(--black)}
+.lk-link::before{content:"";position:absolute;inset:0;background:var(--c);transform:translateY(101%);transition:transform .4s cubic-bezier(.2,.8,.2,1);z-index:-1}
+.lk-t{display:flex;flex-direction:column;gap:3px;min-width:0}
+.lk-t b{font-size:20px;font-weight:600;letter-spacing:-.02em;line-height:1.15;color:var(--white)}
+.lk-t span{font-size:15px;color:var(--mute)}
+.lk-sq{flex:none;width:16px;height:16px;background:var(--c);transition:background .25s ease}
+.lk-link:hover,.lk-link:focus-visible{color:var(--on);padding-left:14px;padding-right:14px}
+.lk-link:hover::before,.lk-link:focus-visible::before{transform:none}
+.lk-link:hover .lk-t b,.lk-link:focus-visible .lk-t b,.lk-link:hover .lk-t span,.lk-link:focus-visible .lk-t span{color:var(--on)}
+.lk-link:hover .lk-sq,.lk-link:focus-visible .lk-sq{background:var(--on)}
+.lk-link:focus-visible{outline-offset:-2px}
+
+/* the highlighted link: an orange block with white text */
+.lk-link.feat{margin:14px 0 4px;padding:20px 18px;border:0;border-radius:4px;background:var(--c);min-height:76px}
+.lk-link.feat::before{background:var(--white)}
+.lk-link.feat .lk-t b{font-size:22px;color:var(--on)}
+.lk-link.feat .lk-t span{color:var(--on);opacity:.86}
+.lk-link.feat .lk-sq{background:var(--on)}
+.lk-link.feat:hover,.lk-link.feat:focus-visible{padding-left:18px;padding-right:18px}
+.lk-link.feat:hover .lk-t b,.lk-link.feat:focus-visible .lk-t b,.lk-link.feat:hover .lk-t span,.lk-link.feat:focus-visible .lk-t span{color:var(--black)}
+.lk-link.feat:hover .lk-sq,.lk-link.feat:focus-visible .lk-sq{background:var(--c)}
+.lk-list>.lk-link.feat:first-child{margin-top:20px}
+.lk-list:has(>.lk-link.feat:first-child){border-top:0}
+
+.lk-empty{margin:0;padding:26px 0;color:var(--mute)}
+.lk-foot{margin-top:auto;padding-top:48px;font-size:14px;color:var(--mute)}
+.lk-foot a:hover{color:var(--white)}
+
+@media (prefers-reduced-motion:reduce){.lk-link,.lk-link::before{transition:none}}
+@media (max-width:420px){
+  .lk-steps{width:100px;height:80px}
+  .lk-steps i{height:20px}
+  .lk-steps i:nth-child(1){top:60px;width:27px}
+  .lk-steps i:nth-child(2){left:27px;top:40px;width:27px}
+  .lk-steps i:nth-child(3){left:54px;top:20px;width:30px}
+  .lk-steps i:nth-child(4){left:84px;width:16px}
+  .lk-top{padding-top:40px}
+  .lk-bio{font-size:18px}
+}
+
+/* inside the /team editor the page is drawn in a phone-sized frame */
+.lk.lk-preview{min-height:100%}
+.lk.lk-preview .lk-in{min-height:100%}

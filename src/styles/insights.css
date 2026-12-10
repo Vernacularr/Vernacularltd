@@ -237,3 +237,11 @@ a:hover .ni-tk i:nth-child(4),.ni-art:hover .ni-tk i:nth-child(4){transform:tran
 .ni-feat .ni-art{min-height:0;background:#171715}
 .ni-feat .ni-art>img{object-fit:contain}
 @media (max-width:900px){.ni-feat{grid-template-columns:1fr}.ni-feat .ni-art{aspect-ratio:16/9}}
+
+/* the private preview link: a note pinned to the top, and in-article pictures */
+.ni-preview-bar{position:sticky;top:0;z-index:60;display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;padding:12px clamp(20px,4vw,48px);background:var(--orange);color:var(--black);font-size:15px;line-height:1.4}
+.ni-preview-bar b{font-weight:600}
+.ni-fig{margin:36px 0}
+.ni-fig img{display:block;width:100%;height:auto;border-radius:12px;background:#E7E2D6}
+.ni-fig figcaption{margin-top:10px;font-size:14px;line-height:1.5;color:var(--ink-2,#5b5750)}
+@media (min-width:1100px){.ni-fig.wide{margin-inline:-80px}}

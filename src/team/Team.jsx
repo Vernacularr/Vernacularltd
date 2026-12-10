@@ -7,9 +7,11 @@ import Requests, { waitingOn } from './Requests.jsx';
 import Invoices from './Invoices.jsx';
 import Activity from './Activity.jsx';
 import TeamAccess from './TeamAccess.jsx';
+import Insights from './Insights.jsx';
+import Links from './Links.jsx';
 import './team.css';
 
-const VIEWS = ['enquiries', 'requests', 'invoices', 'activity', 'people'];
+const VIEWS = ['enquiries', 'insights', 'links', 'requests', 'invoices', 'activity', 'people'];
 
 const KINDS = [
   ['all', 'All enquiries'],
@@ -119,7 +121,7 @@ export default function Team() {
       </Gate>
     );
   }
-  return <Dashboard api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
+  return <Dashboard api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} insights={team.insights || {}} links={!!team.links} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
 }
 
 // Sign in with Google, or with an email and password. Only emails an admin has added can get in either way.
@@ -221,7 +223,7 @@ function Gate({ title, text, children }) {
   );
 }
 
-function Dashboard({ api, me, admin, canEnquiries, onTeamChanged }) {
+function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChanged }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
   const [kind, setKind] = useState('all');
@@ -254,9 +256,9 @@ function Dashboard({ api, me, admin, canEnquiries, onTeamChanged }) {
   useEffect(() => { loadAccess(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // what this person can open; a link to something they can't use lands on the first thing they can
-  const allowed = { enquiries: !!canEnquiries, requests: !!access?.request, invoices: !!access?.invoice, activity: finance || admin, people: admin };
+  const allowed = { enquiries: !!canEnquiries, insights: !!insights.write, links: !!links, requests: !!access?.request, invoices: !!access?.invoice, activity: finance || admin, people: admin };
   const firstAllowed = VIEWS.find((v) => allowed[v]);
-  useEffect(() => { if (access && !allowed[view] && firstAllowed) go(firstAllowed); }, [access, canEnquiries, admin]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (access && !allowed[view] && firstAllowed) go(firstAllowed); }, [access, canEnquiries, admin, insights.write, links]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const go = (v, k, id) => {
     const u = new URL(window.location.href);
@@ -335,6 +337,17 @@ function Dashboard({ api, me, admin, canEnquiries, onTeamChanged }) {
               </button>
             );
           })}
+          {(insights.write || links) && <span className="tm-nav-label">Content</span>}
+          {insights.write && (
+            <button type="button" className={view === 'insights' ? 'on' : ''} aria-current={view === 'insights' ? 'page' : undefined} onClick={() => go('insights')}>
+              <span>Insights</span>
+            </button>
+          )}
+          {links && (
+            <button type="button" className={view === 'links' ? 'on' : ''} aria-current={view === 'links' ? 'page' : undefined} onClick={() => go('links')}>
+              <span>Links</span>
+            </button>
+          )}
           {(access?.request || access?.invoice) && <span className="tm-nav-label">Finance</span>}
           {access?.request && (
             <button type="button" className={view === 'requests' ? 'on' : ''} aria-current={view === 'requests' ? 'page' : undefined} onClick={() => go('requests')}>
@@ -372,6 +385,8 @@ function Dashboard({ api, me, admin, canEnquiries, onTeamChanged }) {
       {view === 'people' && admin && <TeamAccess api={api} me={me} menuButton={menuButton} onChanged={() => { loadAccess(); onTeamChanged(); }} />}
       {view === 'activity' && (finance || admin) && <Activity api={api} menuButton={menuButton} onOpen={(v, id) => go(v, null, id)} />}
       {view === 'invoices' && access?.invoice && <Invoices api={api} me={me} menuButton={menuButton} />}
+      {view === 'links' && links && <Links api={api} menuButton={menuButton} />}
+      {view === 'insights' && insights.write && <Insights api={api} me={me} rights={insights} menuButton={menuButton} />}
       {view === 'enquiries' && canEnquiries && <main className="tm-main">
         <header className="tm-head">
           {menuButton}

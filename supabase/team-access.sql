@@ -168,3 +168,6 @@ create trigger audit_team after insert or update or delete on public.team_access
   for each row execute function public.audit_team();
 
 select email, is_admin, can_enquiries, added_by from public.team_access order by is_admin desc, email;
+
+-- signed-in users edit rows only through the policies above; truncate would skip them
+revoke truncate, trigger, references on public.team_access from authenticated;

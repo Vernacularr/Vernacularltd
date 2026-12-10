@@ -4,11 +4,16 @@
 // before any script runs. The app then starts as normal and replaces the fallback text.
 import fs from 'node:fs';
 import path from 'node:path';
+import { renderArticle, summaryOf } from '../src/insights/render.js';
 
 const SITE = 'https://www.vernacularltd.com';
 const dist = path.resolve('dist');
 const shell = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
-const articles = JSON.parse(fs.readFileSync('src/insights/articles.json', 'utf8'));
+const rows = JSON.parse(fs.readFileSync('src/insights/live.json', 'utf8'));
+const articles = rows.map((r) => ({ ...summaryOf(r.doc, r.slug, r.published_at), doc: r.doc, published: r.published_at }));
+const abs = (u) => (!u ? '' : /^https?:/.test(u) ? u : SITE + u);
+// the share picture: the 1200 x 630 crop when the cover builder made one, otherwise the cover
+const shareImage = (a) => abs(a.doc.cover?.og || a.cover);
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const AUD = { brands: 'For brands', agencies: 'For agencies', creators: 'For creators' };
 
@@ -52,8 +57,8 @@ write('insights', page({
   url: `${SITE}/insights`,
   title: 'Insights · Vernacular',
   description: hubDesc,
-  image: `${SITE}/img/insights/${articles[0].slug}.jpg`,
-  imageAlt: articles[0].coverAlt,
+  image: articles[0] ? shareImage(articles[0]) : '',
+  imageAlt: articles[0]?.coverAlt,
   type: 'website',
   body: `<p>Insights</p><h1>Straight talk on attention that turns into belief.</h1><p>${esc(hubDesc)}</p><ul>${articles.map((a) =>
     `<li><a href="/insights/${a.slug}">${esc(a.headline)}</a> (${AUD[a.audience]}). ${esc(a.description)}</li>`).join('')}</ul>`,
@@ -64,12 +69,12 @@ write('insights', page({
 // each article
 for (const a of articles) {
   const url = `${SITE}/insights/${a.slug}`;
-  const image = `${SITE}/img/insights/${a.slug}.jpg`;
-  const body = fs.readFileSync(`src/insights/${a.slug}.html`, 'utf8');
+  const image = shareImage(a);
+  const body = renderArticle(a.doc, a.slug);
   write(`insights/${a.slug}`, page({
     url, title: a.title, description: a.description, image, imageAlt: a.coverAlt, type: 'article', body,
     ld: { '@context': 'https://schema.org', '@graph': [
-      { '@type': 'Article', headline: a.headline, description: a.description, datePublished: a.date, dateModified: a.date, image,
+      { '@type': 'Article', headline: a.headline, description: a.description, datePublished: a.date, dateModified: (a.doc.updated || a.date), image,
         author: { '@type': 'Person', name: a.author.name, jobTitle: a.author.role }, publisher: { '@id': `${SITE}/#org` }, mainEntityOfPage: url },
       { '@type': 'Organization', '@id': `${SITE}/#org`, name: 'Vernacular', url: SITE, logo: `${SITE}/icon-512.png` },
       { '@type': 'BreadcrumbList', itemListElement: [
@@ -78,4 +83,27 @@ for (const a of articles) {
     ] },
   }));
 }
+// the links page in the social bios: its share preview; the links themselves load when it opens
+write('links', page({
+  url: `${SITE}/links`,
+  title: 'Vernacular links',
+  description: "Brand, marketing and studio production. We don't market at people. We market through communities.",
+  image: `${SITE}/icon-512.png`,
+  imageAlt: 'Vernacular',
+  type: 'website',
+  body: '<h1>Vernacular</h1><p><a href="/">Visit vernacularltd.com</a></p>',
+}));
+
+// the sitemap: every page in public/sitemap.xml, with the Insights articles as they are now
+const sitemapPath = path.join(dist, 'sitemap.xml');
+const day = (d) => (d || '').slice(0, 10) || new Date().toISOString().slice(0, 10);
+const newest = articles.reduce((m, a) => (a.date > m ? a.date : m), '2026-12-09');
+const insightsUrls = [`  <url><loc>${SITE}/insights</loc><lastmod>${newest}</lastmod></url>`,
+  ...articles.map((a) => `  <url><loc>${SITE}/insights/${a.slug}</loc><lastmod>${day(a.doc.updated || a.date)}</lastmod></url>`)].join('\n');
+const sitemap = fs.readFileSync(sitemapPath, 'utf8')
+  .split('\n').filter((l) => !l.includes(`${SITE}/insights`)).join('\n')
+  .replace('  <url><loc>' + SITE + '/contact', `${insightsUrls}\n  <url><loc>${SITE}/contact`);
+if (!sitemap.includes(`${SITE}/insights</loc>`)) throw new Error('sitemap: Insights not added');
+fs.writeFileSync(sitemapPath, sitemap);
+
 console.log(`prerendered /insights and ${articles.length} articles`);

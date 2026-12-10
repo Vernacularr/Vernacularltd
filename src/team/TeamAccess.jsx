@@ -6,9 +6,12 @@ import { useEffect, useState } from 'react';
 import { fmtDate, who } from './shared.js';
 
 const FIN = ['can_request', 'can_approve', 'can_pay', 'can_invoice'];
-const TEAM = ['can_enquiries', 'is_line_manager', 'is_admin'];
+const TEAM = ['can_enquiries', 'can_write_insights', 'can_approve_insights', 'can_edit_links', 'is_line_manager', 'is_admin'];
 const COLS = [
   ['can_enquiries', 'Enquiries', 'Sees and answers website enquiries'],
+  ['can_write_insights', 'Writes Insights', 'Writes articles, sends them for review and publishes them once approved'],
+  ['can_approve_insights', 'Approves Insights', 'Approves articles or asks for changes. Nothing is published without this'],
+  ['can_edit_links', 'Edits links', 'Edits and publishes the links page in the social bios (vernacularltd.com/links). Admins can too'],
   ['can_request', 'Request payment', 'Asks for payments and refunds, sees their own requests'],
   ['is_line_manager', 'Line manager', 'Approves the requests sent to them before finance sees them. Their own requests go straight to finance'],
   ['can_approve', 'Approve', 'Sees every request, approves or rejects'],
