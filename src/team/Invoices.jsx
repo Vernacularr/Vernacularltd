@@ -26,7 +26,7 @@ export function calc(d) {
   const net = sub - disc;
   const fee = net * num(d.fee) / 100;
   const base = net + fee;
-  const vat = base * num(d.vat) / 100;
+  const vat = sub * num(d.vat) / 100; // VAT is charged on the subtotal only, not on the agency fee
   const wht = base * num(d.wht) / 100;
   return { sub, disc, fee, vat, wht, total: Math.round((base + vat - wht) * 100) / 100 };
 }
