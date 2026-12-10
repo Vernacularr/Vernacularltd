@@ -38,6 +38,7 @@ export default function Links({ api, menuButton }) {
   const [saving, setSaving] = useState('saved'); // saved | waiting | saving | failed
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
+  const [drag, setDrag] = useState(null); // { from, to } while an item is being dragged
   const [tab, setTab] = useState(() => (new URLSearchParams(window.location.search).get('tab') === 'stats' ? 'stats' : 'edit'));
   const timer = useRef(null);
   const latest = useRef(null);
@@ -82,6 +83,35 @@ export default function Links({ api, menuButton }) {
     set({ [key]: next });
   };
   const drop = (list, key, i) => set({ [key]: list.filter((_, j) => j !== i) });
+  // a heading moves with the links under it (down to the next heading); a link moves on its own
+  const blockOf = (i) => {
+    if (items[i]?.type !== 'heading') return [i, i + 1];
+    let end = i + 1;
+    while (end < items.length && items[end].type !== 'heading') end++;
+    return [i, end];
+  };
+  // put item i (and its links, if it's a heading) before position `to` of the list as it is now
+  const moveTo = (i, to) => {
+    const [a, b] = blockOf(i);
+    if (to >= a && to <= b) return;
+    const next = [...items];
+    const part = next.splice(a, b - a);
+    next.splice(to > a ? to - (b - a) : to, 0, ...part);
+    set({ items: next });
+  };
+  // a heading jumps over the whole group above or below it; a link moves one place
+  const step = (i, by) => {
+    if (items[i].type !== 'heading') return move(items, 'items', i, by);
+    const [a, b] = blockOf(i);
+    if (by < 0) {
+      let to = a - 1;
+      while (to > 0 && items[to].type !== 'heading') to--;
+      return moveTo(i, Math.max(0, to));
+    }
+    if (b >= items.length) return undefined;
+    return moveTo(i, blockOf(b)[1]);
+  };
+  const groupOf = (i) => { for (let j = i; j >= 0; j--) if (items[j].type === 'heading') return j; return -1; };
   const setSocial = (i, patch) => set({ socials: socials.map((s, j) => (j === i ? { ...s, ...patch } : s)) });
 
   const problems = [
@@ -179,12 +209,26 @@ export default function Links({ api, menuButton }) {
 
           <section>
             <h2>Links</h2>
-            <p className="lk-desk-help">Top to bottom, as they appear. A heading starts a new group.</p>
+            <p className="lk-desk-help">Top to bottom, as they appear. A heading starts a group: the links under it move with it. Drag the handle to rearrange.</p>
             <ol className="lk-desk-list">
               {items.map((it, i) => (
-                <li key={it.id} className={`lk-desk-item ${it.type}${it.hidden ? ' off' : ''}`}>
+                <li key={it.id}
+                  className={`lk-desk-item ${it.type}${it.hidden ? ' off' : ''}${it.type === 'link' && groupOf(i) >= 0 ? ' in-group' : ''}${drag && drag.from === i ? ' dragging' : ''}${drag && drag.to === i ? ' drop-before' : ''}${drag && drag.to === items.length && i === items.length - 1 ? ' drop-after' : ''}`}
+                  onDragOver={(e) => {
+                    if (!drag) return;
+                    e.preventDefault();
+                    const box = e.currentTarget.getBoundingClientRect();
+                    const to = e.clientY > box.top + box.height / 2 ? i + 1 : i;
+                    if (to !== drag.to) setDrag({ ...drag, to });
+                  }}
+                  onDrop={(e) => { e.preventDefault(); if (drag) moveTo(drag.from, drag.to); setDrag(null); }}>
+                  <button type="button" className="lk-desk-handle" draggable aria-label={`Drag to move ${it.title || (it.type === 'heading' ? 'this heading' : 'this link')}`} title="Drag to move"
+                    onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', it.id); e.dataTransfer.setDragImage(e.currentTarget.closest('li'), 20, 20); setDrag({ from: i, to: i }); }}
+                    onDragEnd={() => setDrag(null)}>
+                    <svg width="12" height="18" viewBox="0 0 12 18" aria-hidden="true"><g fill="currentColor"><circle cx="3" cy="3" r="1.6" /><circle cx="9" cy="3" r="1.6" /><circle cx="3" cy="9" r="1.6" /><circle cx="9" cy="9" r="1.6" /><circle cx="3" cy="15" r="1.6" /><circle cx="9" cy="15" r="1.6" /></g></svg>
+                  </button>
                   {it.type === 'heading' ? (
-                    <label className="fx-field"><span>Heading</span>
+                    <label className="fx-field"><span>Heading{blockOf(i)[1] - i > 1 ? <i>{`${blockOf(i)[1] - i - 1} link${blockOf(i)[1] - i - 1 === 1 ? '' : 's'} under it`}</i> : <i>No links under it yet</i>}</span>
                       <input value={it.title || ''} maxLength={60} onChange={(e) => setItem(i, { title: e.target.value })} placeholder="Work with Vernacular" />
                     </label>
                   ) : (
@@ -213,7 +257,8 @@ export default function Links({ api, menuButton }) {
                     </div>
                   )}
                   <Order i={i} n={items.length} what={it.title || (it.type === 'heading' ? 'heading' : 'link')}
-                    onMove={(by) => move(items, 'items', i, by)} onRemove={() => drop(items, 'items', i)} />
+                    last={it.type === 'heading' ? blockOf(i)[1] >= items.length : i === items.length - 1}
+                    group={it.type === 'heading'} onMove={(by) => step(i, by)} onRemove={() => drop(items, 'items', i)} />
                 </li>
               ))}
             </ol>
@@ -238,11 +283,13 @@ export default function Links({ api, menuButton }) {
   );
 }
 
-function Order({ i, n, what, onMove, onRemove }) {
+function Order({ i, n, what, onMove, onRemove, last, group }) {
+  const up = group ? `Move ${what} and its links up` : `Move ${what} up`;
+  const down = group ? `Move ${what} and its links down` : `Move ${what} down`;
   return (
     <div className="lk-desk-order">
-      <button type="button" className="tm-btn" onClick={() => onMove(-1)} disabled={i === 0} aria-label={`Move ${what} up`} title="Move up">↑</button>
-      <button type="button" className="tm-btn" onClick={() => onMove(1)} disabled={i === n - 1} aria-label={`Move ${what} down`} title="Move down">↓</button>
+      <button type="button" className="tm-btn" onClick={() => onMove(-1)} disabled={i === 0} aria-label={up} title={group ? 'Move the group up' : 'Move up'}>↑</button>
+      <button type="button" className="tm-btn" onClick={() => onMove(1)} disabled={last ?? i === n - 1} aria-label={down} title={group ? 'Move the group down' : 'Move down'}>↓</button>
       <button type="button" className="tm-btn lk-desk-remove" onClick={onRemove} aria-label={`Remove ${what}`}>Remove</button>
     </div>
   );

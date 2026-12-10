@@ -88,6 +88,16 @@
   .lk-bio{font-size:18px}
 }
 
+/* editor preview only: items not on the live page yet, greyed out with what they still need */
+.lk .lk-ghost{opacity:.5;outline:1.5px dashed rgba(242,238,228,.45);outline-offset:-1.5px;cursor:default}
+.lk .lk-link.lk-ghost{padding-left:12px;padding-right:12px}
+.lk .lk-link.lk-ghost::before{display:none}
+.lk .lk-link.lk-ghost:hover{padding-left:12px;padding-right:12px;color:inherit}
+.lk .lk-link.lk-ghost:hover .lk-t b{color:var(--white)}.lk .lk-link.lk-ghost:hover .lk-t span{color:var(--mute)}.lk .lk-link.lk-ghost:hover .lk-sq{background:var(--c)}
+.lk .lk-h.lk-ghost{padding-left:12px;padding-right:12px}
+.lk .lk-why{display:block;margin-top:4px;font-size:13px;font-weight:500;color:var(--yellow);letter-spacing:0}
+.lk .lk-link.feat.lk-ghost .lk-why{color:var(--on)}
+
 /* inside the /team editor the page is drawn in a phone-sized frame */
 .lk.lk-preview{min-height:100%}
 .lk.lk-preview .lk-in{min-height:100%}

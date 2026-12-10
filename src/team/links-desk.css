@@ -117,3 +117,14 @@
   .ls-totals>div:nth-child(n+3){border-top:1px solid var(--rule)}
   .ls-totals dd{font-size:34px}
 }
+
+/* drag to rearrange; links under a heading sit indented, so the groups read at a glance */
+.lk-desk-handle{flex:none;align-self:center;display:grid;place-items:center;width:28px;height:40px;margin-left:-6px;border:0;border-radius:var(--r);background:none;color:var(--faint);cursor:grab;touch-action:none}
+.lk-desk-handle:hover{color:var(--ink);background:var(--well)}
+.lk-desk-handle:active{cursor:grabbing}
+.lk-desk-item.in-group{margin-left:22px;padding-left:12px!important;border-left:2px solid var(--line)}
+.lk-desk-item.dragging{opacity:.4}
+.lk-desk-item.drop-before{box-shadow:inset 0 3px 0 var(--orange)}
+.lk-desk-item.drop-after{box-shadow:inset 0 -3px 0 var(--orange)}
+.lk-desk-item.heading .lk-desk-handle{align-self:flex-end}
+@media (max-width:640px){.lk-desk-handle{display:none}.lk-desk-item.in-group{margin-left:10px}}

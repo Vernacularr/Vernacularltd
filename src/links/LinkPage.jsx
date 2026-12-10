@@ -44,9 +44,24 @@ export default function LinkPage({ doc, preview = false, onTap }) {
   const d = doc || {};
   const socials = (d.socials || []).filter((s) => SOCIALS[s.kind] && safeUrl(s.url));
   let n = 0;
-  const items = (d.items || []).filter((it) => it.type === 'heading' ? (it.title || '').trim() : !it.hidden && safeUrl(it.url) && (it.title || '').trim());
-  // a heading with no links under it is left out
-  const shown = items.filter((it, i) => it.type !== 'heading' || (items[i + 1] && items[i + 1].type !== 'heading'));
+  const all = d.items || [];
+  // what keeps an item off the live page, or '' when it's ready to show
+  const ready = (it) => it.type === 'link' && !it.hidden && safeUrl(it.url) && (it.title || '').trim();
+  const why = (it, i) => {
+    if (it.type === 'heading') {
+      if (!(it.title || '').trim()) return 'Type the heading';
+      let j = i + 1;
+      while (j < all.length && all[j].type !== 'heading') { if (ready(all[j])) return ''; j++; }
+      return 'Shows once a finished link sits under it';
+    }
+    if (it.hidden) return 'Hidden';
+    if (!(it.title || '').trim() && !String(it.url || '').trim()) return 'Add the text and where it goes';
+    if (!(it.title || '').trim()) return 'Add the text';
+    if (!safeUrl(it.url)) return String(it.url || '').trim() ? 'Needs a full address, like https://…' : 'Add where it goes';
+    return '';
+  };
+  // the live page shows only what's ready; the editor's preview also shows the rest, greyed out, with what's missing
+  const shown = all.map((it, i) => ({ it, missing: why(it, i) })).filter((x) => preview || !x.missing);
 
   return (
     <div className={`lk${preview ? ' lk-preview' : ''}`}>
@@ -69,17 +84,27 @@ export default function LinkPage({ doc, preview = false, onTap }) {
         </header>
 
         <nav className="lk-list" aria-label="Links">
-          {shown.map((it) => {
-            if (it.type === 'heading') return <h2 key={it.id} className="lk-h">{it.title}</h2>;
-            const c = (COLOURS[it.colour] && it.colour) || audienceColour(it.url) || (it.featured ? 'orange' : OTHERS[n++ % OTHERS.length]);
+          {shown.map(({ it, missing }) => {
+            if (it.type === 'heading') {
+              return (
+                <h2 key={it.id} className={`lk-h${missing ? ' lk-ghost' : ''}`}>
+                  {(it.title || '').trim() || 'Heading'}
+                  {missing && <small className="lk-why">{missing}</small>}
+                </h2>
+              );
+            }
+            const c = (COLOURS[it.colour] && it.colour) || audienceColour(it.url) || (it.featured ? 'orange' : OTHERS[missing ? n % OTHERS.length : n++ % OTHERS.length]);
+            const Tag = missing ? 'div' : 'a';
             return (
-              <a key={it.id} className={`lk-link c-${c}${it.featured ? ' feat' : ''}`} href={safeUrl(it.url)} rel="noopener" tabIndex={preview ? -1 : undefined} onClick={() => onTap?.(it.id)}>
+              <Tag key={it.id} className={`lk-link c-${c}${it.featured ? ' feat' : ''}${missing ? ' lk-ghost' : ''}`}
+                {...(missing ? {} : { href: safeUrl(it.url), rel: 'noopener', tabIndex: preview ? -1 : undefined, onClick: () => onTap?.(it.id) })}>
                 <span className="lk-t">
-                  <b>{it.title}</b>
+                  <b>{(it.title || '').trim() || 'Untitled link'}</b>
                   {it.note && <span>{it.note}</span>}
+                  {missing && <small className="lk-why">Not on the page: {missing.charAt(0).toLowerCase() + missing.slice(1)}</small>}
                 </span>
                 <i className="lk-sq" aria-hidden="true" />
-              </a>
+              </Tag>
             );
           })}
           {!shown.length && <p className="lk-empty">{preview ? 'Add a link to see it here.' : 'Links are on their way.'}</p>}
