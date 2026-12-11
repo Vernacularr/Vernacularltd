@@ -5,6 +5,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { renderArticle, summaryOf } from '../src/insights/render.js';
+import { NEWS, TYPES } from '../src/news/stories.js';
+import { renderStory } from '../src/news/render.js';
 
 const SITE = 'https://www.vernacularltd.com';
 const dist = path.resolve('dist');
@@ -94,16 +96,53 @@ write('links', page({
   body: '<h1>Vernacular</h1><p><a href="/">Visit vernacularltd.com</a></p>',
 }));
 
+// News: the hub and every story, from src/news/stories.js
+const newsDesc = "Announcements from Vernacular: the launches we've led, the work we've signed and the results it delivered.";
+const ORG = { '@type': 'Organization', '@id': `${SITE}/#org`, name: 'Vernacular', url: SITE, logo: `${SITE}/icon-512.png` };
+write('news', page({
+  url: `${SITE}/news`,
+  title: 'News · Vernacular',
+  description: newsDesc,
+  image: NEWS[0] ? abs(NEWS[0].share) : '',
+  imageAlt: NEWS[0]?.headline,
+  type: 'website',
+  body: `<p>News</p><h1>What we're launching, winning and building.</h1><p>${esc(newsDesc)}</p><ul>${NEWS.map((s) =>
+    `<li><a href="/news/${s.slug}">${esc(s.headline)}</a> (${TYPES[s.type]}, ${s.date}). ${esc(s.summary)}</li>`).join('')}</ul>`,
+  ld: { '@context': 'https://schema.org', '@type': 'CollectionPage', name: 'News', url: `${SITE}/news`, description: newsDesc,
+    hasPart: NEWS.map((s) => ({ '@type': 'NewsArticle', headline: s.headline, url: `${SITE}/news/${s.slug}` })) },
+}));
+NEWS.forEach((s, i) => {
+  const url = `${SITE}/news/${s.slug}`;
+  const image = abs(s.share);
+  const html = page({
+    url, title: s.seoTitle, description: s.description, image, imageAlt: (s.cover || s.pair[0]).alt, type: 'article',
+    body: renderStory(s, { prev: NEWS[i + 1] || null }),
+    ld: { '@context': 'https://schema.org', '@graph': [
+      { '@type': 'NewsArticle', headline: s.headline, description: s.description, datePublished: s.date, dateModified: s.date,
+        image: [image, abs((s.cover || s.pair[0]).src)], keywords: s.keywords, articleSection: TYPES[s.type],
+        author: { '@id': `${SITE}/#org` }, publisher: { '@id': `${SITE}/#org` }, mainEntityOfPage: url },
+      ORG,
+      { '@type': 'BreadcrumbList', itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'News', item: `${SITE}/news` },
+        { '@type': 'ListItem', position: 2, name: s.headline, item: url }] },
+    ] },
+  });
+  write(`news/${s.slug}`, html.replace('</head>', `  <meta name="keywords" content="${esc(s.keywords)}" />\n    <meta property="article:published_time" content="${s.date}" />\n  </head>`));
+});
+
 // the sitemap: every page in public/sitemap.xml, with the Insights articles as they are now
 const sitemapPath = path.join(dist, 'sitemap.xml');
 const day = (d) => (d || '').slice(0, 10) || new Date().toISOString().slice(0, 10);
 const newest = articles.reduce((m, a) => (a.date > m ? a.date : m), '2026-12-09');
 const insightsUrls = [`  <url><loc>${SITE}/insights</loc><lastmod>${newest}</lastmod></url>`,
   ...articles.map((a) => `  <url><loc>${SITE}/insights/${a.slug}</loc><lastmod>${day(a.doc.updated || a.date)}</lastmod></url>`)].join('\n');
+const newsUrls = [`  <url><loc>${SITE}/news</loc><lastmod>${NEWS[0]?.date || newest}</lastmod></url>`,
+  ...NEWS.map((s) => `  <url><loc>${SITE}/news/${s.slug}</loc><lastmod>${s.date}</lastmod></url>`)].join('\n');
 const sitemap = fs.readFileSync(sitemapPath, 'utf8')
-  .split('\n').filter((l) => !l.includes(`${SITE}/insights`)).join('\n')
-  .replace('  <url><loc>' + SITE + '/contact', `${insightsUrls}\n  <url><loc>${SITE}/contact`);
+  .split('\n').filter((l) => !l.includes(`${SITE}/insights`) && !l.includes(`${SITE}/news`)).join('\n')
+  .replace('  <url><loc>' + SITE + '/contact', `${insightsUrls}\n${newsUrls}\n  <url><loc>${SITE}/contact`);
 if (!sitemap.includes(`${SITE}/insights</loc>`)) throw new Error('sitemap: Insights not added');
+if (!sitemap.includes(`${SITE}/news</loc>`)) throw new Error('sitemap: News not added');
 fs.writeFileSync(sitemapPath, sitemap);
 
-console.log(`prerendered /insights and ${articles.length} articles`);
+console.log(`prerendered /insights and ${articles.length} articles, /news and ${NEWS.length} stories`);

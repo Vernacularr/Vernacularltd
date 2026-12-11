@@ -17,6 +17,8 @@ import CaseGoogle from './pages/CaseGoogle.jsx';
 import CaseAdidas from './pages/CaseAdidas.jsx';
 import Privacy from './pages/Privacy.jsx';
 import Insights from './pages/Insights.jsx';
+import News from './pages/News.jsx';
+import NewsItem from './pages/NewsItem.jsx';
 import Article from './pages/Article.jsx';
 import Preview from './pages/Preview.jsx';
 import Links from './pages/Links.jsx';
@@ -75,6 +77,8 @@ export default function App() {
         <Route path="/insights" element={<Insights />} />
         <Route path="/insights/preview/:token" element={<Preview />} />
         <Route path="/insights/:slug" element={<Article />} />
+        <Route path="/news" element={<News />} />
+        <Route path="/news/:slug" element={<NewsItem />} />
         <Route path="/contact" element={<Contact />} />
         <Route path="/for-brands" element={<ForBrands />} />
         <Route path="/for-agencies" element={<ForAgencies />} />
