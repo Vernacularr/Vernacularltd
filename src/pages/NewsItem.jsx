@@ -1,19 +1,24 @@
 import { useParams } from 'react-router-dom';
 import Page from '../components/Page.jsx';
 import News, { NewsRows, initNews } from './News.jsx';
-import { NEWS } from '../news/stories.js';
-import { renderStory } from '../news/render.js';
+import { NEWS } from '../news/index.js';
+import { renderNews } from '../news/render.js';
 
 export default function NewsItem() {
   const { slug } = useParams();
   const i = NEWS.findIndex((s) => s.slug === slug);
   if (i < 0) return <News />;
   const s = NEWS[i];
-  const others = NEWS.filter((x) => x.slug !== s.slug);
+  return <NewsView s={s} html={renderNews(s.doc, s.slug, { prev: NEWS[i + 1] || null })} others={NEWS.filter((x) => x.slug !== s.slug)} />;
+}
+
+// the story page; the private preview (pages/Preview.jsx) uses it too, with a note on top
+export function NewsView({ s, html, others = [], banner = null }) {
   return (
     <Page path="/news" title={`${s.seoTitle} · Vernacular`} description={s.description} bodyClass="pg" sheet="insights" init={initNews}>
       <main id="main" className="ni">
-        <article dangerouslySetInnerHTML={{ __html: renderStory(s, { prev: NEWS[i + 1] || null }) }} />
+        {banner}
+        <article dangerouslySetInnerHTML={{ __html: html }} />
         {others.length > 0 && (
           <section className="dark" style={{ paddingBlock: 'clamp(72px,9vw,120px)' }} aria-labelledby="mn-h">
             <div className="inner">

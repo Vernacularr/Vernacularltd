@@ -1,4 +1,4 @@
-// Insights: emails and publishing for the article editor in /team.
+// Articles and news: emails and publishing for the editor in /team.
 //   review     a writer sent an article for review: email the approvers (Mary) the private preview link
 //   decision   an approver approved it or asked for changes: email the writer
 //   publish    put an approved article on the site, then rebuild the site so it gets its own search-ready page
@@ -7,9 +7,10 @@
 // Environment: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY (as api/notify.js), and
 // VERCEL_DEPLOY_HOOK, the project's deploy hook address (Vercel: Settings, Git, Deploy Hooks).
 
-import { missing } from '../src/insights/render.js';
+import { missing, isNews, nounOf } from '../src/posts.js';
+import { TYPES } from '../src/news/render.js';
 
-const FROM = 'Vernacular Insights <website@vernacularltd.com>';
+const from = (section) => `Vernacular ${section} <website@vernacularltd.com>`;
 const SITE = 'https://www.vernacularltd.com';
 const PUBLISHABLE = process.env.SUPABASE_ANON_KEY || 'sb_publishable_85URjRMOoTt8iTxVO0NRPg_uAeoJ3C5';
 const C = { black: '#171715', white: '#FFFFFF', alabaster: '#F2EEE3', orange: '#F75115', ink: '#45433F', mute: '#6E6B64', line: '#E4E0D5' };
@@ -47,7 +48,7 @@ async function signedInEmail(url, token) {
   return email && ok ? email : null;
 }
 
-function email({ label, headline, rows, link, button, lead }) {
+function email({ section, label, headline, rows, link, button, lead }) {
   const text = `${headline}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\n${button}: ${link}\n`;
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
@@ -59,7 +60,7 @@ function email({ label, headline, rows, link, button, lead }) {
 <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};font-family:${FONT};color:${C.black}">
 <tr><td bgcolor="${C.black}" style="${fill(C.black)};padding:28px 24px">
   <img src="${SITE}/img/wordmark.png" width="150" height="36" alt="Vernacular" style="display:block;width:150px;height:auto;border:0">
-  <div class="gm-screen" style="margin-top:6px"><div class="gm-diff" style="font-size:13px;line-height:18px;color:#BDB9AF;font-family:${FONT}">Insights</div></div>
+  <div class="gm-screen" style="margin-top:6px"><div class="gm-diff" style="font-size:13px;line-height:18px;color:#BDB9AF;font-family:${FONT}">${esc(section)}</div></div>
 </td></tr>
 <tr><td style="padding:32px 24px 8px">
   <div style="font-size:14px;line-height:20px;font-weight:600;color:${C.black}"><span style="display:inline-block;width:10px;height:10px;${fill(C.orange)};vertical-align:middle;margin-right:8px"></span>${esc(label)}</div>
@@ -84,12 +85,12 @@ function email({ label, headline, rows, link, button, lead }) {
   return { text, html };
 }
 
-async function send(to, subject, body, replyTo) {
+async function send(section, to, subject, body, replyTo) {
   if (!to.length || !process.env.RESEND_API_KEY) return;
   const r = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: FROM, to, subject: subject.slice(0, 150), ...body, ...(replyTo ? { reply_to: replyTo } : {}) }),
+    body: JSON.stringify({ from: from(section), to, subject: subject.slice(0, 150), ...body, ...(replyTo ? { reply_to: replyTo } : {}) }),
   });
   if (!r.ok) throw new Error(`Resend ${r.status}: ${await r.text().catch(() => '')}`);
 }
@@ -116,23 +117,28 @@ export default async function handler(req, res) {
   if (!me) return res.status(401).json({ ok: false, error: 'Sign in again.' });
   const [person] = await store.get(`team_access?email=eq.${encodeURIComponent(me)}&select=email,can_write_insights,can_approve_insights`).catch(() => []);
   const approver = !!person?.can_approve_insights;
-  if (!person || !(person.can_write_insights || approver)) return res.status(403).json({ ok: false, error: "You haven't been given Insights." });
+  if (!person || !(person.can_write_insights || approver)) return res.status(403).json({ ok: false, error: "You haven't been given articles and news." });
 
   try {
     const [a] = await store.get(`articles?id=eq.${id}&select=*`);
-    if (!a) return res.status(404).json({ ok: false, error: 'That article no longer exists.' });
+    if (!a) return res.status(404).json({ ok: false, error: 'That no longer exists.' });
     const doc = a.doc || {};
-    const title = plain(doc.headline) || 'Untitled article';
+    const news = isNews(doc);
+    const noun = nounOf(doc);
+    const section = news ? 'News' : 'Insights';
+    const title = plain(doc.headline) || `Untitled ${noun}`;
     const preview = `${SITE}/insights/preview/${a.preview_token}`;
     const open = `${SITE}/team?view=insights&id=${a.id}`;
 
     if (action === 'review') {
       if (a.status !== 'review') return res.status(409).json({ ok: false, error: 'It is not waiting for review.' });
       const approvers = (await store.get('team_access?can_approve_insights=eq.true&select=email')).map((p) => p.email).filter((e) => e !== me);
-      await send(approvers, `Review needed: ${title}`, email({
+      await send(section, approvers, `Review needed: ${title}`, email({
+        section,
         label: 'Needs your review', lead: title,
-        headline: `${name(me)} has sent this article for review. Read the preview, then approve it or ask for changes in the dashboard.`,
-        rows: [['For', { brands: 'Brands', agencies: 'Agencies', creators: 'Creators' }[doc.audience] || 'Brands'], ['Written by', doc.author?.name || name(me)], ['Preview (not live)', preview]],
+        headline: `${name(me)} has sent this ${noun} for review. Read the preview, then approve it or ask for changes in the dashboard.`,
+        rows: [...(news ? [['Type', `News, ${TYPES[doc.category] || 'Launch'}`], ['Sent by', name(me)]]
+          : [['For', { brands: 'Brands', agencies: 'Agencies', creators: 'Creators' }[doc.audience] || 'Brands'], ['Written by', doc.author?.name || name(me)]]), ['Preview (not live)', preview]],
         link: open, button: 'Review it',
       }), me);
       return res.status(200).json({ ok: true });
@@ -142,9 +148,10 @@ export default async function handler(req, res) {
       if (!approver || !['approved', 'changes'].includes(a.status) || a.reviewed_by !== me) return res.status(403).json({ ok: false });
       const to = [a.submitted_by || a.created_by].filter((e) => e && e !== me);
       const ok = a.status === 'approved';
-      await send(to, ok ? `Approved: ${title}` : `Changes asked: ${title}`, email({
+      await send(section, to, ok ? `Approved: ${title}` : `Changes asked: ${title}`, email({
+        section,
         label: ok ? 'Approved' : 'Changes asked', lead: title,
-        headline: ok ? `${name(me)} approved your article. Publish it from the dashboard whenever you're ready.` : `${name(me)} has asked for changes. Make them, then send it for review again.`,
+        headline: ok ? `${name(me)} approved your ${noun}. Publish it from the dashboard whenever you're ready.` : `${name(me)} has asked for changes. Make them, then send it for review again.`,
         rows: [...(a.review_note ? [['Note', a.review_note]] : []), ['Preview (not live)', preview]],
         link: open, button: ok ? 'Open it to publish' : 'Open it',
       }), me);
@@ -155,7 +162,8 @@ export default async function handler(req, res) {
       if (a.status !== 'approved') return res.status(409).json({ ok: false, error: 'Mary needs to approve it first.' });
       const gaps = missing(doc);
       if (gaps.length) return res.status(422).json({ ok: false, error: `Add ${gaps.join(', ')} first.` });
-      const date = a.live?.date || doc.date || today();
+      // an article keeps its first published date; a news story shows the date its writer set
+      const date = (news ? doc.date || a.live?.date : a.live?.date || doc.date) || today();
       const live = { ...doc, date, ...(a.live ? { updated: today() } : {}) };
       const [next] = await store.patch(`articles?id=eq.${id}`, { live, doc: { ...doc, date }, published_at: a.published_at || new Date().toISOString() });
       await store.post('article_events', { article_id: id, actor: me, action: a.live ? 'updated' : 'published' });

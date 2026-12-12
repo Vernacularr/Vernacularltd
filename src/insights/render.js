@@ -35,7 +35,7 @@ export const slugify = (s) => String(s || '').toLowerCase().normalize('NFKD').re
   .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
 
 const initials = (name) => String(name || '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
-const plain = (text) => String(text || '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*+/g, '');
+export const plain = (text) => String(text || '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*+/g, '');
 
 // every bit of readable text in the blocks, for the reading time and the search fallback
 function blockText(b) {
@@ -79,7 +79,7 @@ export function anchors(blocks) {
   return ids;
 }
 
-function block(b, ids) {
+export function block(b, ids) {
   const items = (b.items || []).filter((i) => (typeof i === 'string' ? i.trim() : Object.values(i).some((v) => String(v || '').trim())));
   switch (b.type) {
     case 'p': return b.text?.trim() ? paras(b.text) : '';

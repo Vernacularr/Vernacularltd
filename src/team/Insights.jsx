@@ -1,11 +1,13 @@
-// Insights: write an article from the site's own building blocks, preview it exactly as it will
+// Articles and news: write an article or a news story from the site's own building blocks, preview it exactly as it will
 // look, send it to Mary for review, and publish it when it's approved.
 // The rules live in the database (supabase/insights.sql); emails and publishing in api/insights.js.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ago, fmtDate, who, useUrlId } from './shared.js';
-import { readingMinutes, missing } from '../insights/render.js';
+import { readingMinutes } from '../insights/render.js';
+import { TYPES } from '../news/render.js';
+import { isNews, missing, nounOf, pathOf } from '../posts.js';
 import {
-  AUDIENCE, KINDS, BLOCKS, GROUPS, LINKS, newBlock, blankDoc, slugFrom, sameDoc,
+  AUDIENCE, KINDS, BLOCKS, GROUPS, LINKS, offered, newBlock, blankDoc, blankNews, shareKey, exportNewsShare, slugFrom, sameDoc,
   COMPOSITIONS, GROUNDS, OBJECT_NAMES, STARTER, previewSvg, specKey, illustrationPrompt, preparePicture, exportCover, accentOf,
 } from './insightsKit.js';
 import { objectSvg } from './covers.js';
@@ -21,23 +23,26 @@ function standing(a) {
   const word = STATUS[a.status];
   return { word: a.live ? `Live, ${word.toLowerCase()} edits` : word, cls: `a-${a.status}` };
 }
-const headlineOf = (a) => (a.doc?.headline || '').replace(/\*+/g, '') || 'Untitled article';
+const headlineOf = (a) => (a.doc?.headline || '').replace(/\*+/g, '') || `Untitled ${nounOf(a.doc)}`;
+const SHOW = [['all', 'Articles and news'], ['article', 'Articles'], ['news', 'News']];
 const previewUrl = (a) => `${window.location.origin}/insights/preview/${a.preview_token}`;
 
 export default function Insights({ api, me, rights, menuButton }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState(rights.approve ? 'mine' : 'all');
+  const [kind, setKind] = useState('all'); // all | article | news
+  const [picking, setPicking] = useState(false);
   const [openId, setOpenId] = useUrlId();
   const [busy, setBusy] = useState(false);
 
   const load = async () => { try { setRows(await api.insights.list()); setError(''); } catch (e) { setError(e.message); } };
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const create = async () => {
-    setBusy(true); setError('');
+  const create = async (news) => {
+    setPicking(false); setBusy(true); setError('');
     try {
-      const doc = blankDoc(me.user_metadata?.full_name || '');
+      const doc = news ? blankNews() : blankDoc(me.user_metadata?.full_name || '');
       const r = await api.insights.create({ slug: `draft-${Math.random().toString(36).slice(2, 8)}`, doc });
       setRows((rs) => [r, ...(rs || [])]);
       setOpenId(r.id);
@@ -46,9 +51,9 @@ export default function Insights({ api, me, rights, menuButton }) {
   };
 
   const needsMe = (a) => (rights.approve ? a.status === 'review' : ['changes', 'approved'].includes(a.status) && (a.created_by === me.email || a.submitted_by === me.email) && !(a.live && sameDoc(a.doc, a.live)));
-  const shown = useMemo(() => (rows || []).filter((a) => ({
+  const shown = useMemo(() => (rows || []).filter((a) => (kind === 'all' || (kind === 'news') === isNews(a.doc)) && ({
     all: true, mine: needsMe(a), draft: ['draft', 'changes'].includes(a.status) && !a.live, review: a.status === 'review', live: !!a.live,
-  }[filter])), [rows, filter]); // eslint-disable-line react-hooks/exhaustive-deps
+  }[filter])), [rows, filter, kind]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (openId) {
     return <Editor key={openId} api={api} me={me} rights={rights} id={openId} menuButton={menuButton}
@@ -60,13 +65,15 @@ export default function Insights({ api, me, rights, menuButton }) {
     <main className="tm-main">
       <header className="tm-head">
         {menuButton}
-        <h1>Insights</h1>
+        <h1>Articles and news</h1>
         <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
         <div className="tm-head-actions">
-          <a className="tm-btn" href="/insights" target="_blank" rel="noreferrer">View the site</a>
-          <button type="button" className="tm-btn tm-btn-dark" onClick={create} disabled={busy}>New article</button>
+          <a className="tm-btn" href="/insights" target="_blank" rel="noreferrer">View Insights</a>
+          <a className="tm-btn" href="/news" target="_blank" rel="noreferrer">View News</a>
+            <button type="button" className="tm-btn tm-btn-dark" onClick={() => setPicking((v) => !v)} disabled={busy} aria-expanded={picking}>{busy ? 'Starting…' : 'New'}</button>
         </div>
       </header>
+      {picking && <NewMenu onPick={create} onClose={() => setPicking(false)} />}
 
       <div className="tm-filters">
         <div className="tm-chips" role="group" aria-label="Show">
@@ -76,20 +83,22 @@ export default function Insights({ api, me, rights, menuButton }) {
             </button>
           ))}
         </div>
+        <div className="in-seg" role="group" aria-label="Articles or news">
+          {SHOW.map(([k, l]) => <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)}>{l}</button>)}
+        </div>
       </div>
 
       {error && <p className="tm-error" role="alert">{error}</p>}
-      {!rows && !error && <p className="tm-empty">Loading articles…</p>}
+      {!rows && !error && <p className="tm-empty">Loading articles and news…</p>}
       {rows && !shown.length && (
         <div className="tm-empty">
-          <p>{rows.length ? (filter === 'mine' ? 'Nothing is waiting for you.' : 'Nothing here right now.') : 'No articles yet.'}</p>
-          {!rows.length && <button type="button" className="tm-btn tm-btn-dark" onClick={create} disabled={busy}>Write the first one</button>}
+          <p>{rows.length ? (filter === 'mine' ? 'Nothing is waiting for you.' : 'Nothing here right now.') : 'No articles or news yet.'}</p>
         </div>
       )}
       {rows && shown.length > 0 && (
         <div className="tm-table-wrap">
           <table className="tm-table in-table">
-            <thead><tr><th scope="col">Article</th><th scope="col">For</th><th scope="col">Status</th><th scope="col">Last change</th></tr></thead>
+            <thead><tr><th scope="col">Title</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Last change</th></tr></thead>
             <tbody>
               {shown.map((a) => {
                 const s = standing(a);
@@ -97,9 +106,11 @@ export default function Insights({ api, me, rights, menuButton }) {
                   <tr key={a.id} onClick={() => setOpenId(a.id)}>
                     <td className="tm-name">
                       <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(a.id); }}>{headlineOf(a)}</button>
-                      <small>{a.doc?.author?.name || who(a.created_by)}{a.live ? ` · /insights/${a.slug}` : ''}</small>
+                      <small>{(!isNews(a.doc) && a.doc?.author?.name) || who(a.created_by)}{a.live ? ` · ${pathOf(a.doc)}/${a.slug}` : ''}</small>
                     </td>
-                    <td><span className="in-aud" data-aud={a.doc?.audience}>{AUDIENCE.find(([k]) => k === a.doc?.audience)?.[1] || 'Brands'}</span></td>
+                    <td>{isNews(a.doc)
+                      ? <span className="in-aud" data-type={a.doc.category}>News, {(TYPES[a.doc.category] || 'Launch').toLowerCase()}</span>
+                      : <span className="in-aud" data-aud={a.doc?.audience}>Article, {(AUDIENCE.find(([k]) => k === a.doc?.audience)?.[1] || 'Brands').toLowerCase()}</span>}</td>
                     <td><span className={`tm-status ${s.cls}`}>{s.word}</span></td>
                     <td className="tm-when" title={fmtDate(a.updated_at)}>{ago(a.updated_at)}{a.updated_by ? ` by ${who(a.updated_by)}` : ''}</td>
                   </tr>
@@ -110,6 +121,24 @@ export default function Insights({ api, me, rights, menuButton }) {
         </div>
       )}
     </main>
+  );
+}
+
+// choose what to write
+function NewMenu({ onPick, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    ref.current?.querySelector('button')?.focus();
+    const key = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="in-new" ref={ref} role="group" aria-label="What are you writing?">
+      <p>What are you writing?</p>
+      <button type="button" onClick={() => onPick(false)}><b>Article</b><small>Advice or a point of view, for brands, agencies or creators. Goes to Insights.</small></button>
+      <button type="button" onClick={() => onPick(true)}><b>News</b><small>An announcement: a launch, client win, new person, press or merger. Goes to News.</small></button>
+    </div>
   );
 }
 
@@ -145,10 +174,17 @@ function Editor({ api, me, rights, id, menuButton, onBack, onDeleted }) {
     setSave('saving');
     try {
       let nextSlug = s;
-      if (s !== a.slug && await api.insights.slugTaken(s, a.id)) { setSlugErr('Another article already uses this address. Change it a little.'); nextSlug = a.slug; } else setSlugErr('');
+      if (s !== a.slug && await api.insights.slugTaken(s, a.id)) { setSlugErr('Another piece already uses this address. Change it a little.'); nextSlug = a.slug; } else setSlugErr('');
       let d2 = d;
       // redraw the cover pictures when what's on the cover changed
-      if (d.cover?.mode === 'build' && d.cover.drawn !== specKey(d)) {
+      // a news story's share picture is made from its photo; if that fails, the photo itself is used
+      if (isNews(d) && coverReady(d) && d.cover.drawn !== shareKey(d)) {
+        const drawn = shareKey(d);
+        const og = await exportNewsShare(d).then((blob) => api.insights.upload(blob, 'share.jpg')).catch(() => '');
+        d2 = { ...d, cover: { ...d.cover, og, drawn } };
+        setDoc((cur) => (cur === d ? d2 : { ...cur, cover: { ...cur.cover, og, drawn } }));
+      }
+      if (!isNews(d) && d.cover?.mode === 'build' && d.cover.drawn !== specKey(d)) {
         const ready = coverReady(d);
         if (ready) {
           const { hero, og } = await exportCover(d);
@@ -187,8 +223,8 @@ function Editor({ api, me, rights, id, menuButton, onBack, onDeleted }) {
   if (!art || !doc) {
     return (
       <main className="tm-main">
-        <header className="tm-head">{menuButton}<button type="button" className="tm-btn" onClick={onBack}>All articles</button></header>
-        {err ? <p className="tm-error" role="alert">{err}</p> : <p className="tm-empty">Opening the article…</p>}
+        <header className="tm-head">{menuButton}<button type="button" className="tm-btn" onClick={onBack}>Back to the list</button></header>
+        {err ? <p className="tm-error" role="alert">{err}</p> : <p className="tm-empty">Opening it…</p>}
       </main>
     );
   }
@@ -198,6 +234,8 @@ function Editor({ api, me, rights, id, menuButton, onBack, onDeleted }) {
   const isLive = !!art.live;
   const unchangedLive = isLive && sameDoc(doc, art.live);
   const gaps = missing(doc);
+  const news = isNews(doc);
+  const noun = nounOf(doc);
 
   const run = async (label, fn) => {
     setBusy(label); setErr(''); setNote('');
@@ -230,13 +268,13 @@ function Editor({ api, me, rights, id, menuButton, onBack, onDeleted }) {
   const publish = () => run('publish', async () => {
     const saved = await flush();
     if (!saved) return;
-    if (!window.confirm(isLive ? 'Publish these changes to the live article?' : `Publish it at vernacularltd.com/insights/${saved.slug}?`)) return;
+    if (!window.confirm(isLive ? `Publish these changes to the live ${noun}?` : `Publish it at vernacularltd.com${pathOf(doc)}/${saved.slug}?`)) return;
     const out = await api.insights.act('publish', art.id);
     setArt(out.article); setDoc(out.article.doc); loadEvents();
     setNote(out.rebuilt ? 'Published. The site is rebuilding: it will be live in about 2 minutes.' : 'Published, but the site did not rebuild. Ask an admin to check the deploy hook.');
   });
   const unpublish = () => run('unpublish', async () => {
-    if (!window.confirm('Take this article off the website? You can publish it again later.')) return;
+    if (!window.confirm(`Take this ${noun} off the website? You can publish it again later.`)) return;
     const out = await api.insights.act('unpublish', art.id);
     setArt(out.article); loadEvents();
     setNote('Taken off the site. It disappears in about 2 minutes.');
@@ -255,7 +293,7 @@ function Editor({ api, me, rights, id, menuButton, onBack, onDeleted }) {
     <main className="tm-main in-main">
       <header className="tm-head in-head">
         {menuButton}
-        <button type="button" className="tm-btn" onClick={back}>All articles</button>
+        <button type="button" className="tm-btn" onClick={back}>Back to the list</button>
         <h1 title={headlineOf({ doc })}>{headlineOf({ doc })}</h1>
         <span className={`tm-status ${st.cls}`}>{st.word}</span>
         <span className="tm-count" aria-live="polite">{saveWord}</span>
@@ -274,7 +312,7 @@ function Editor({ api, me, rights, id, menuButton, onBack, onDeleted }) {
           {art.status === 'approved' && !unchangedLive && (
             <button type="button" className="tm-btn tm-btn-dark" onClick={publish} disabled={!!busy || gaps.length > 0}>{busy === 'publish' ? 'Publishing…' : isLive ? 'Publish changes' : 'Publish'}</button>
           )}
-          {isLive && <a className="tm-btn" href={`/insights/${art.slug}`} target="_blank" rel="noreferrer">View live</a>}
+          {isLive && <a className="tm-btn" href={`${pathOf(doc)}/${art.slug}`} target="_blank" rel="noreferrer">View live</a>}
         </div>
       </header>
 
@@ -292,14 +330,15 @@ function Editor({ api, me, rights, id, menuButton, onBack, onDeleted }) {
         <div className="in-callout" role="note"><b>{who(art.reviewed_by)} asked for changes</b><p>{art.review_note}</p></div>
       )}
       {art.status === 'review' && !rights.approve && <p className="in-state">Waiting for Mary. You can keep editing; she sees the latest version.</p>}
-      {art.status === 'approved' && !unchangedLive && <p className="in-state">{isLive ? 'Approved. Publish to update the live article.' : 'Approved by Mary. Publish it whenever you are ready.'} Edits from now on need approving again.</p>}
+      {art.status === 'approved' && !unchangedLive && <p className="in-state">{isLive ? `Approved. Publish to update the live ${noun}.` : 'Approved by Mary. Publish it whenever you are ready.'} Edits from now on need approving again.</p>}
+      {art.status === 'approved' && !unchangedLive && gaps.length > 0 && <p className="in-state">Before it can go live, add {gaps.join(', ')}.</p>}
       {err && <p className="tm-error" role="alert">{err}</p>}
       {note && <p className="in-note" role="status">{note}</p>}
 
       <div className="in-layout">
         <div className="in-edit">
-          <div className="in-tabs" role="tablist" aria-label="Article">
-            {[['write', 'Write'], ['cover', 'Cover'], ['details', 'Details and search'], ['history', 'History']].map(([k, l]) => (
+          <div className="in-tabs" role="tablist" aria-label={news ? 'News story' : 'Article'}>
+            {[['write', 'Write'], ['cover', 'Cover'], ...(news ? [['facts', 'At a glance']] : []), ['details', 'Details and search'], ['history', 'History']].map(([k, l]) => (
               <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}>
                 {l}{k === 'cover' && !doc.cover?.src && !coverReady(doc) ? <i className="in-dot" title="Needs a cover" /> : null}
               </button>
@@ -307,12 +346,13 @@ function Editor({ api, me, rights, id, menuButton, onBack, onDeleted }) {
           </div>
 
           {tab === 'write' && <Write doc={doc} change={change} set={set} api={api} />}
-          {tab === 'cover' && <CoverTab doc={doc} change={change} api={api} />}
+          {tab === 'cover' && (news ? <NewsCover doc={doc} change={change} api={api} /> : <CoverTab doc={doc} change={change} api={api} />)}
+          {tab === 'facts' && news && <Facts doc={doc} set={set} />}
           {tab === 'details' && <Details doc={doc} set={set} change={change} slug={slug} setSlug={(s) => { setSlug(s); change((d) => ({ ...d, slugSet: true })); }} live={isLive} slugErr={slugErr} />}
           {tab === 'history' && <History art={art} events={events} />}
 
           <div className="in-foot">
-            {!isLive && <button type="button" className="tm-delete" onClick={remove} disabled={!!busy}>Delete article</button>}
+            {!isLive && <button type="button" className="tm-delete" onClick={remove} disabled={!!busy}>Delete {noun}</button>}
             {isLive && (rights.approve || mine) && <button type="button" className="tm-link" onClick={unpublish} disabled={!!busy}>Take it off the site</button>}
           </div>
         </div>
@@ -326,6 +366,7 @@ function Editor({ api, me, rights, id, menuButton, onBack, onDeleted }) {
 // is there enough to draw the cover?
 function coverReady(doc) {
   const c = doc.cover || {};
+  if (isNews(doc)) return !!c.src && (c.layout !== 'pair' || !!c.second?.src);
   if (c.mode === 'upload') return !!c.src;
   const s = c.spec || {};
   return { scene: !!s.art, feed: !!s.person || (s.posts || []).some((p) => p.title?.trim()), spotlight: !!s.photo, statement: !!s.phrase?.trim(), measure: !!s.figure?.trim(), chorus: true, object: true }[s.comp || 'scene'];
@@ -379,6 +420,7 @@ const Field = ({ label, hint, children }) => <label className="fx-field in-field
 function Write({ doc, change, set, api }) {
   const [menuAt, setMenuAt] = useState(null); // index to insert at
   const blocks = doc.blocks || [];
+  const news = isNews(doc);
   const setBlocks = (fn) => change((d) => ({ ...d, blocks: fn(d.blocks || []) }));
   const patch = (bid, p) => setBlocks((bs) => bs.map((b) => (b.id === bid ? { ...b, ...p } : b)));
   const insert = (at, type) => { setBlocks((bs) => [...bs.slice(0, at), newBlock(type), ...bs.slice(at)]); setMenuAt(null); };
@@ -388,18 +430,19 @@ function Write({ doc, change, set, api }) {
 
   return (
     <div className="in-write">
-      <section className="in-top" aria-label="Headline and short answer">
+      <section className="in-top" aria-label={news ? 'Headline and summary' : 'Headline and short answer'}>
         <Txt big value={doc.headline} onChange={set('headline')} placeholder="Headline" label="Headline" maxLength={180} rich={false} />
-        <div className="in-qa">
+        {news && <Field label="Summary" hint="One or two sentences, shown under the headline and in the News list"><Txt value={doc.summary} onChange={set('summary')} placeholder="Who did what, where, and what Vernacular's part was." rows={2} maxLength={400} rich={false} /></Field>}
+        {!news && <div className="in-qa">
           <Field label="The reader's question" hint="Shown as their message bubble"><Txt value={doc.question} onChange={set('question')} placeholder="Why does our feed go quiet after every sale?" maxLength={160} rich={false} /></Field>
           <Field label="The short answer" hint="One or two sentences"><Txt value={doc.answer} onChange={set('answer')} placeholder="Answer it plainly, in under 25 words." maxLength={300} /></Field>
-        </div>
+        </div>}
       </section>
 
       <ol className="in-blocks">
         {blocks.map((b, i) => (
           <li key={b.id} className={`in-block t-${b.type}`}>
-            <Adder open={menuAt === i} onOpen={() => setMenuAt(menuAt === i ? null : i)} onPick={(t) => insert(i, t)} />
+            <Adder news={news} open={menuAt === i} onOpen={() => setMenuAt(menuAt === i ? null : i)} onPick={(t) => insert(i, t)} />
             <div className="in-block-head">
               <span>{BLOCKS[b.type]?.label}</span>
               <span className="in-block-tools">
@@ -408,26 +451,26 @@ function Write({ doc, change, set, api }) {
                 <button type="button" onClick={() => drop(i)} aria-label={`Remove this ${BLOCKS[b.type]?.label.toLowerCase()}`} title="Remove">×</button>
               </span>
             </div>
-            <BlockFields b={b} patch={(p) => patch(b.id, p)} api={api} onSlash={b.type === 'p' && !b.text ? () => setMenuAt(`r${i}`) : undefined} />
-            {menuAt === `r${i}` && <Menu onPick={(t) => replaceEmpty(i, t)} onClose={() => setMenuAt(null)} />}
+            <BlockFields news={news} b={b} patch={(p) => patch(b.id, p)} api={api} onSlash={b.type === 'p' && !b.text ? () => setMenuAt(`r${i}`) : undefined} />
+            {menuAt === `r${i}` && <Menu news={news} onPick={(t) => replaceEmpty(i, t)} onClose={() => setMenuAt(null)} />}
           </li>
         ))}
       </ol>
-      <Adder last open={menuAt === blocks.length} onOpen={() => setMenuAt(menuAt === blocks.length ? null : blocks.length)} onPick={(t) => insert(blocks.length, t)} />
+      <Adder news={news} last open={menuAt === blocks.length} onOpen={() => setMenuAt(menuAt === blocks.length ? null : blocks.length)} onPick={(t) => insert(blocks.length, t)} />
       <p className="in-help">Type <kbd>/</kbd> in an empty paragraph to add anything. Leave a blank line between paragraphs. Select words and press <kbd>Ctrl</kbd>+<kbd>B</kbd> for bold, <kbd>I</kbd> for italic, <kbd>K</kbd> for a link.</p>
     </div>
   );
 }
 
-function Adder({ open, onOpen, onPick, last }) {
+function Adder({ open, onOpen, onPick, last, news }) {
   return (
     <div className={`in-adder${last ? ' last' : ''}${open ? ' open' : ''}`}>
       <button type="button" onClick={onOpen} aria-expanded={open}>{last ? '+ Add' : '+'}</button>
-      {open && <Menu onPick={onPick} onClose={onOpen} />}
+      {open && <Menu news={news} onPick={onPick} onClose={onOpen} />}
     </div>
   );
 }
-function Menu({ onPick, onClose }) {
+function Menu({ onPick, onClose, news }) {
   const ref = useRef(null);
   useEffect(() => {
     ref.current?.querySelector('button')?.focus();
@@ -437,11 +480,11 @@ function Menu({ onPick, onClose }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="in-menu" ref={ref} role="menu">
-      {GROUPS.map((g) => (
+      {GROUPS.filter((g) => offered(news).some(([, v]) => v.group === g)).map((g) => (
         <div key={g} className="in-menu-group">
           <p>{g}</p>
-          {Object.entries(BLOCKS).filter(([, v]) => v.group === g).map(([k, v]) => (
-            <button key={k} type="button" role="menuitem" onClick={() => onPick(k)}><b>{v.label}</b>{v.hint && <small>{v.hint}</small>}</button>
+          {offered(news).filter(([, v]) => v.group === g).map(([k, v]) => (
+            <button key={k} type="button" role="menuitem" onClick={() => onPick(k)}><b>{v.label}</b>{v.hint && !(news && k === 'h2') && <small>{v.hint}</small>}</button>
           ))}
         </div>
       ))}
@@ -480,12 +523,12 @@ function LinkPicker({ value, onChange, mid }) {
   );
 }
 
-function BlockFields({ b, patch, api, onSlash }) {
+function BlockFields({ b, patch, api, onSlash, news }) {
   const t = (k, props = {}) => <Txt value={b[k]} onChange={(v) => patch({ [k]: v })} {...props} />;
   switch (b.type) {
     case 'p': return t('text', { rows: 2, placeholder: 'Write, or type / to add a heading, quote, card or picture', label: 'Paragraph', onSlash });
     case 'h2': return (<>{t('text', { placeholder: 'Section heading', label: 'Section heading', rich: false })}
-      <label className="iv-check"><input type="checkbox" checked={b.toc !== false} onChange={(e) => patch({ toc: e.target.checked })} /> List it under "In this piece"</label></>);
+      {!news && <label className="iv-check"><input type="checkbox" checked={b.toc !== false} onChange={(e) => patch({ toc: e.target.checked })} /> List it under "In this piece"</label>}</>);
     case 'h3': return t('text', { placeholder: 'Subheading', label: 'Subheading', rich: false });
     case 'pull': return t('text', { placeholder: 'One line worth repeating', label: 'Pull quote' });
     case 'voice': return (<><Field label="Who said it">{t('label', { rich: false })}</Field><Field label="Quote">{t('text', { placeholder: '"In their words…"' })}</Field></>);
@@ -526,6 +569,11 @@ function BlockFields({ b, patch, api, onSlash }) {
       <LinkPicker value={b.link} onChange={(link) => patch({ link })} mid={b.type === 'mid'} />
     </>);
     case 'image': return <PictureField b={b} patch={patch} api={api} />;
+    case 'photos': return <PhotosField b={b} patch={patch} api={api} />;
+    case 'quote': return (<><Field label="What they said" hint="No quote marks needed">{t('text', { rows: 2 })}</Field>
+      <div className="in-grid"><Field label="Name">{t('by', { rich: false, placeholder: 'Mary Onoja' })}</Field><Field label="Role and company">{t('role', { rich: false, placeholder: 'Brand Manager, Vernacular' })}</Field></div></>);
+    case 'button': return (<><Field label="Button text">{t('button', { rich: false, placeholder: 'See the case study' })}</Field>
+      <LinkPicker value={b.link} onChange={(link) => patch({ link })} /></>);
     default: return null;
   }
 }
@@ -554,6 +602,101 @@ function PictureField({ b, patch, api }) {
         <Field label="Caption" hint="Optional"><Txt value={b.caption} onChange={(v) => patch({ caption: v })} /></Field>
         <label className="iv-check"><input type="checkbox" checked={!!b.wide} onChange={(e) => patch({ wide: e.target.checked })} /> Wider than the text on big screens</label>
       </div>
+    </div>
+  );
+}
+
+// two or three photos side by side
+function PhotosField({ b, patch, api }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const items = b.items || [];
+  const add = async (files) => {
+    const room = [...files].slice(0, 3 - items.length);
+    if (!room.length) return;
+    setBusy(true); setErr('');
+    const done = [];
+    try {
+      for (const f of room) {
+        const p = await preparePicture(f, { max: 1400 });
+        done.push({ src: await api.insights.upload(p.blob, `photo.${p.ext}`), w: p.w, h: p.h, alt: '' });
+      }
+      if (files.length > room.length) setErr('A row holds three photos. Add another photo row for the rest.');
+    } catch (e) { setErr(e.message); }
+    if (done.length) patch({ items: [...items, ...done] });
+    setBusy(false);
+  };
+  return (
+    <div className="in-photos">
+      {items.length > 0 && <ol>{items.map((p, i) => (
+        <li key={p.src}>
+          <img src={p.src} alt="" />
+          <Field label="Alt text" hint="What it shows"><Txt rich={false} value={p.alt} onChange={(alt) => patch({ items: items.map((x, j) => (j === i ? { ...x, alt } : x)) })} /></Field>
+          <span className="in-block-tools">
+            <button type="button" disabled={i === 0} onClick={() => { const n = [...items]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; patch({ items: n }); }} aria-label="Move left" title="Move left">←</button>
+            <button type="button" disabled={i === items.length - 1} onClick={() => { const n = [...items]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; patch({ items: n }); }} aria-label="Move right" title="Move right">→</button>
+            <button type="button" onClick={() => patch({ items: items.filter((_, j) => j !== i) })} aria-label="Remove photo" title="Remove">×</button>
+          </span>
+        </li>))}</ol>}
+      {items.length < 3 && <label className="tm-btn in-file">{busy ? 'Uploading…' : items.length ? 'Add another photo' : 'Choose photos'}
+        <input type="file" multiple accept="image/jpeg,image/png,image/webp" onChange={(e) => { add(e.target.files); e.target.value = ''; }} disabled={busy} /></label>}
+      {err && <p className="tm-error">{err}</p>}
+    </div>
+  );
+}
+
+// a news story's cover: one wide photo, or two portrait posters side by side
+function NewsCover({ doc, change, api }) {
+  const cover = doc.cover || {};
+  const pair = cover.layout === 'pair';
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+  const setCover = (p) => change((d) => ({ ...d, cover: { ...(d.cover || {}), ...p } }));
+  const setSecond = (p) => change((d) => ({ ...d, cover: { ...(d.cover || {}), second: { ...(d.cover?.second || {}), ...p } } }));
+  const pick = async (key, file) => {
+    if (!file) return;
+    setBusy(key); setErr('');
+    try {
+      const p = await preparePicture(file, { max: pair ? 1350 : 2000 });
+      const src = await api.insights.upload(p.blob, `cover.${p.ext}`);
+      (key === 'second' ? setSecond : setCover)({ src, w: p.w, h: p.h });
+    } catch (e) { setErr(e.message); }
+    setBusy('');
+  };
+  const one = (key, p, setP, label) => (
+    <div className="in-pic" key={key}>
+      {p?.src ? <img src={p.src} alt="" /> : <div className="in-pic-empty">No {label} yet</div>}
+      <div>
+        <label className="tm-btn in-file">{busy === key ? 'Uploading…' : `${p?.src ? 'Replace' : 'Choose'} the ${label}`}
+          <input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => pick(key, e.target.files[0])} disabled={!!busy} /></label>
+        <Field label="Alt text" hint="What it shows. Needed to publish"><Txt rich={false} value={p?.alt} onChange={(alt) => setP({ alt })} maxLength={300} /></Field>
+      </div>
+    </div>
+  );
+  return (
+    <div className="in-cover in-news-cover">
+      <div className="in-seg" role="group" aria-label="Cover layout">
+        <button type="button" aria-pressed={!pair} onClick={() => setCover({ layout: 'photo' })}>One photo</button>
+        <button type="button" aria-pressed={pair} onClick={() => setCover({ layout: 'pair' })}>Two posters</button>
+      </div>
+      <p className="in-help">{pair ? 'Two portrait posters of the same size, shown side by side.' : 'A landscape photo works best. Its top and bottom are trimmed to a wide shape.'} The picture for WhatsApp and LinkedIn is made from it.</p>
+      {one('first', cover, setCover, pair ? 'first poster' : 'photo')}
+      {pair && one('second', cover.second, setSecond, 'second poster')}
+      {err && <p className="tm-error">{err}</p>}
+    </div>
+  );
+}
+
+// the "At a glance" panel beside a news story
+function Facts({ doc, set }) {
+  const facts = doc.facts?.length ? doc.facts : [{ label: '', text: '' }];
+  const put = (i, p) => set('facts')(facts.map((x, j) => (j === i ? { ...x, ...p } : x)));
+  return (
+    <div className="in-facts">
+      <p className="in-help">Short facts shown beside the story, like the date, place and partners. Lines with a gap are left out.</p>
+      <Items items={facts} make={set('facts')} addLabel="Add a fact" render={(f, i) => (
+        <div className="in-grid2"><Txt rich={false} value={f.label} onChange={(label) => put(i, { label })} placeholder="Location" label="Label" maxLength={60} />
+          <Txt rich={false} value={f.text} onChange={(text) => put(i, { text })} placeholder="Ikeja, Lagos, Nigeria" label="Fact" maxLength={300} /></div>)} />
     </div>
   );
 }
@@ -707,9 +850,25 @@ function CoverTab({ doc, change, api }) {
 // ── Details and search ──────────────────────────────────────────────────────────────────────
 function Details({ doc, set, change, slug, setSlug, live, slugErr }) {
   const len = (s) => (s || '').length;
-  const auto = readingMinutes({ ...doc, minutes: 0 });
+  const news = isNews(doc);
+  const auto = news ? 0 : readingMinutes({ ...doc, minutes: 0 });
+  const path = pathOf(doc).slice(1);
   return (
     <div className="in-details">
+      {news && (<>
+        <fieldset className="in-aud-pick">
+          <legend>Type of news</legend>
+          {Object.entries(TYPES).map(([k, l]) => (
+            <label key={k} className={doc.category === k ? 'on' : ''} data-type={k}>
+              <input type="radio" name="category" checked={doc.category === k} onChange={() => set('category')(k)} /> {l}
+            </label>
+          ))}
+        </fieldset>
+        <Field label="Date on the story" hint="Leave blank to use the day it's published">
+          <input type="date" value={doc.date || ''} onChange={(e) => set('date')(e.target.value)} />
+        </Field>
+      </>)}
+      {!news && (<>
       <fieldset className="in-aud-pick">
         <legend>Who it's for</legend>
         {AUDIENCE.map(([k, l]) => (
@@ -731,6 +890,7 @@ function Details({ doc, set, change, slug, setSlug, live, slugErr }) {
         <Field label="Author"><input value={doc.author?.name || ''} onChange={(e) => change((d) => ({ ...d, author: { ...d.author, name: e.target.value } }))} maxLength={80} /></Field>
         <Field label="Their role" hint="Shown as “Role, Vernacular”"><input value={doc.author?.role || ''} onChange={(e) => change((d) => ({ ...d, author: { ...d.author, role: e.target.value } }))} maxLength={60} placeholder="Copywriter" /></Field>
       </div>
+      </>)}
 
       <h4 className="in-sub">Google and link previews</h4>
       <Field label="Title in Google" hint={`${len(doc.title)} of about 60 characters. Leave blank to use the headline`}>
@@ -739,13 +899,14 @@ function Details({ doc, set, change, slug, setSlug, live, slugErr }) {
       <Field label="Description" hint={`${len(doc.description)} of about 155 characters. Needed to publish`}>
         <textarea rows={3} value={doc.description || ''} onChange={(e) => set('description')(e.target.value)} maxLength={220} placeholder="What a reader gets from this, in one or two sentences." />
       </Field>
-      <Field label="Web address" hint={live ? "Fixed: the article is live, and people may have the link" : 'Follows the headline until you change it'}>
-        <div className="in-slug"><span>vernacularltd.com/insights/</span>
+      {news && <Field label="Keywords" hint="Optional, separated by commas"><input value={doc.keywords || ''} onChange={(e) => set('keywords')(e.target.value)} maxLength={300} /></Field>}
+      <Field label="Web address" hint={live ? "Fixed: it's live, and people may have the link" : 'Follows the headline until you change it'}>
+        <div className="in-slug"><span>vernacularltd.com/{path}/</span>
           <input value={slug} disabled={live} onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-{2,}/g, '-').slice(0, 90))} /></div>
       </Field>
       {slugErr && <p className="tm-error">{slugErr}</p>}
       <div className="in-serp" aria-label="How it may look in Google">
-        <small>vernacularltd.com › insights › {slug}</small>
+        <small>vernacularltd.com › {path} › {slug}</small>
         <b>{(doc.title || doc.headline || 'Your headline').replace(/\*+/g, '')}</b>
         <span>{doc.description || 'Your description appears here.'}</span>
       </div>
@@ -763,7 +924,7 @@ function History({ art, events }) {
           <li key={e.id}><b>{who(e.actor)}</b> {words[e.action] || e.action} <small>{fmtDate(e.at)}</small>{e.note && <p>{e.note}</p>}</li>
         ))}
       </ol>
-      <p className="in-help">The private preview link stays the same for this article. Anyone with it can read the latest draft.</p>
+      <p className="in-help">The private preview link stays the same for this piece. Anyone with it can read the latest draft.</p>
     </div>
   );
 }
@@ -802,7 +963,7 @@ function LivePreview({ doc, slug }) {
         <span className="in-help">Updates as you type</span>
       </div>
       <div className="in-frame-box" ref={box}>
-        <iframe ref={frame} title="Article preview" src="/insights/preview/live"
+        <iframe ref={frame} title="Preview" src="/insights/preview/live"
           style={{ width: vw, height: `calc((100dvh - 150px) / ${scale})`, transform: `scale(${scale})` }} />
       </div>
     </aside>

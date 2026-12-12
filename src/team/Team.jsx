@@ -340,7 +340,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
           {(insights.write || links) && <span className="tm-nav-label">Content</span>}
           {insights.write && (
             <button type="button" className={view === 'insights' ? 'on' : ''} aria-current={view === 'insights' ? 'page' : undefined} onClick={() => go('insights')}>
-              <span>Insights</span>
+              <span>Articles and news</span>
             </button>
           )}
           {links && (

@@ -96,7 +96,11 @@ begin
   end if;
   -- the web address can't change once people may have the link
   if new.slug is distinct from old.slug and old.live is not null then
-    raise exception 'This article is live, so its web address can''t change';
+    raise exception 'This is live, so its web address can''t change';
+  end if;
+  -- articles live at /insights and news at /news, so a live piece can't switch between them
+  if old.live is not null and coalesce(new.doc->>'type', 'article') <> coalesce(old.doc->>'type', 'article') then
+    raise exception 'This is live, so it can''t switch between article and news';
   end if;
 
   if server then return new; end if;
@@ -168,7 +172,13 @@ create policy "article events: team reads" on public.article_events for select t
 create or replace function public.published_articles() returns table (slug text, doc jsonb, published_at timestamptz)
 language sql stable security definer set search_path = public as $$
   select a.slug, a.live, a.published_at from public.articles a
-  where a.live is not null order by a.published_at desc
+  where a.live is not null and coalesce(a.live->>'type', 'article') <> 'news' order by a.published_at desc
+$$;
+-- the published news stories, by the date on the story (supabase/news.sql added these)
+create or replace function public.published_news() returns table (slug text, doc jsonb, published_at timestamptz)
+language sql stable security definer set search_path = public as $$
+  select a.slug, a.live, a.published_at from public.articles a
+  where a.live is not null and a.live->>'type' = 'news' order by a.live->>'date' desc, a.published_at desc
 $$;
 -- one article's working copy, for whoever has its private preview link
 create or replace function public.article_preview(token uuid) returns table (slug text, doc jsonb, status text, live boolean)
@@ -176,8 +186,10 @@ language sql stable security definer set search_path = public as $$
   select a.slug, a.doc, a.status, a.live is not null from public.articles a where a.preview_token = token
 $$;
 revoke all on function public.published_articles() from public;
+revoke all on function public.published_news() from public;
 revoke all on function public.article_preview(uuid) from public;
 grant execute on function public.published_articles() to anon, authenticated;
+grant execute on function public.published_news() to anon, authenticated;
 grant execute on function public.article_preview(uuid) to anon, authenticated;
 
 -- ── Pictures: covers and in-article images, public so the website can show them ─────────────

@@ -1,12 +1,15 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { ArticleView, initArticle } from './Article.jsx';
+import { NewsView } from './NewsItem.jsx';
 import { renderArticle, summaryOf } from '../insights/render.js';
+import { renderNews, newsSummary } from '../news/render.js';
+import { isNews, nounOf, pathOf } from '../posts.js';
 import { supabaseUrl, supabaseAnonKey } from '../config.js';
 
 const STATUS = { draft: 'a draft', review: 'waiting for review', changes: 'being changed', approved: 'approved, not published yet' };
 
-// The private preview of an article: /insights/preview/<link>. Anyone with the link can read the
+// The private preview of an article or news story: /insights/preview/<link>. Anyone with the link can read the
 // latest draft, exactly as it will look live. Search engines are told not to list it.
 // Inside the editor (/insights/preview/live in a frame) it shows whatever the editor sends it, as you type.
 export default function Preview() {
@@ -36,7 +39,7 @@ export default function Preview() {
     fetch(`${supabaseUrl}/rest/v1/rpc/article_preview`, {
       method: 'POST', headers: { apikey: supabaseAnonKey, 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
     }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((rows) => (rows[0] ? setItem(rows[0]) : setErr('This preview link no longer works. The article may have been deleted.')))
+      .then((rows) => (rows[0] ? setItem(rows[0]) : setErr('This preview link no longer works. It may have been deleted.')))
       .catch(() => setErr("The preview couldn't load. Check your connection and refresh."));
     return undefined;
   }, [token, live]);
@@ -52,13 +55,17 @@ export default function Preview() {
     );
   }
 
-  const a = { ...summaryOf(item.doc, item.slug), html: renderArticle(item.doc, item.slug) };
-  a.title = `Preview: ${a.title}`;
   const banner = live ? null : (
     <div className="ni-preview-bar" role="note">
       <b>Preview</b>
-      <span>{item.live ? `This is the latest draft. The live version is at /insights/${item.slug}.` : 'Only people with this link can see it.'} It's {item.live && item.status === 'approved' ? 'approved' : STATUS[item.status] || 'a draft'}.</span>
+      <span>{item.live ? `This is the latest draft. The live ${nounOf(item.doc)} is at ${pathOf(item.doc)}/${item.slug}.` : 'Only people with this link can see it.'} It's {item.live && item.status === 'approved' ? 'approved' : STATUS[item.status] || 'a draft'}.</span>
     </div>
   );
+  if (isNews(item.doc)) {
+    const s = newsSummary(item.doc, item.slug);
+    return <NewsView s={{ ...s, seoTitle: `Preview: ${s.seoTitle}` }} html={renderNews(item.doc, item.slug)} banner={banner} />;
+  }
+  const a = { ...summaryOf(item.doc, item.slug), html: renderArticle(item.doc, item.slug) };
+  a.title = `Preview: ${a.title}`;
   return <ArticleView a={a} banner={banner} init={initArticle} />;
 }

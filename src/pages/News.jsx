@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import Page from '../components/Page.jsx';
 import initSite from '../effects/site.js';
-import { NEWS, TYPES, TYPE_PLURAL, PRESS, longDate, dayOf, monthYear, coverOf } from '../news/stories.js';
+import { NEWS } from '../news/index.js';
+import { TYPES, TYPE_PLURAL, PRESS, longDate, dayOf, monthYear } from '../news/render.js';
 
 // copy buttons ([data-copy] = text to copy, or "url" for this page) with a short confirmation
 export function initNews() {
@@ -38,7 +39,7 @@ export default function News() {
   const lead = NEWS[0];
   const types = Object.keys(TYPES).filter((k) => NEWS.some((s) => s.type === k));
   const shown = type === 'all' ? NEWS : NEWS.filter((s) => s.type === type);
-  const art = lead && coverOf(lead);
+  const art = lead?.cover;
 
   return (
     <Page
@@ -93,7 +94,7 @@ export default function News() {
                     </div>
                   )}
                 </div>
-                <div><NewsRows items={shown} /></div>
+                {NEWS.length ? <div><NewsRows items={shown} /></div> : <div className="ni-empty"><span>No news yet. Check back soon.</span></div>}
               </div>
 
               <aside className="ni-side" aria-label="For press">

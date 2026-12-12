@@ -188,3 +188,21 @@
 .in-head .tm-status.a-draft{color:#D9D5CB}
 .in-head .tm-status.a-draft::before{box-shadow:inset 0 0 0 1.5px #D9D5CB}
 .in-head h1{font-size:clamp(22px,2.4vw,30px)!important;max-width:min(36ch,40vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* articles or news: the choice under New, and news labels in the site's own tag colours */
+.in-new{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;max-width:760px;margin:0 0 24px}
+.in-new p{grid-column:1/-1;margin:0;font-weight:600}
+.in-new button{display:flex;flex-direction:column;gap:4px;padding:16px 18px;border:1px solid var(--field);border-radius:var(--r);background:var(--white);text-align:left;color:var(--ink);cursor:pointer}
+.in-new button:hover,.in-new button:focus-visible{border-color:var(--black);background:var(--well)}
+@media (max-width:560px){.in-new{grid-template-columns:1fr}}
+.in-new b{font-size:15px;font-weight:600}
+.in-new small{font-size:13px;line-height:1.4;color:var(--mute)}
+[data-type=launch]{--dot:#FFC21C}[data-type=client]{--dot:#0AA021}[data-type=team]{--dot:#4C8DF0}[data-type=press]{--dot:#8B867C}[data-type=merger]{--dot:#171715}
+.in-aud[data-type]::before,.in-aud-pick label[data-type]::before{background:var(--dot)}
+.in-news-cover{display:flex;flex-direction:column;gap:16px;align-items:stretch}
+.in-news-cover .in-seg{align-self:flex-start}
+.in-photos{display:flex;flex-direction:column;gap:12px;align-items:flex-start}
+.in-photos ol{list-style:none;margin:0;padding:0;width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.in-photos li{display:flex;flex-direction:column;gap:8px}
+.in-photos img{width:100%;aspect-ratio:4/5;object-fit:cover;border-radius:var(--r);background:var(--well)}
+@media (max-width:560px){.in-photos ol{grid-template-columns:1fr}.in-photos img{aspect-ratio:3/2}}

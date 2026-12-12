@@ -1,4 +1,4 @@
-// Insights editor: the blocks a writer can add, the cover builder's options, and picture handling.
+// Articles and news editor: the blocks a writer can add, the cover builder's options, and picture handling.
 import { coverSvg, COLOURS, CATEGORIES } from './covers.js';
 import { slugify } from '../insights/render.js';
 
@@ -21,9 +21,16 @@ export const BLOCKS = {
   glance: { label: 'At a glance', group: 'Cards', hint: 'A numbered summary of the piece', make: () => ({ items: ['', ''] }) },
   faq: { label: 'Questions', group: 'Cards', hint: 'Questions that open to show the answer', make: () => ({ items: [{ q: '', a: '' }] }) },
   image: { label: 'Picture', group: 'Media', hint: 'A picture with a caption', make: () => ({ src: '', alt: '', caption: '', wide: false }) },
+  quote: { label: 'Quote', group: 'Highlights', hint: 'What someone said, with their name and role', make: () => ({ text: '', by: '', role: '' }) },
+  photos: { label: 'Photo row', group: 'Media', hint: 'Two or three photos side by side', make: () => ({ items: [] }) },
+  button: { label: 'Button', group: 'Calls to action', hint: 'A link to a case study or page', make: () => ({ button: '', link: '/contact' }) },
   mid: { label: 'Call to action, mid-piece', group: 'Calls to action', hint: 'A short nudge between sections', make: () => ({ title: '', text: '', button: '', link: '#next-step' }) },
   end: { label: 'Call to action, closing', group: 'Calls to action', hint: 'The box that ends the piece', make: () => ({ title: '', text: '', button: '', link: '/contact' }) },
 };
+// what the Add menu offers in each kind of piece
+const NEWS_ONLY = ['quote', 'photos', 'button'];
+const IN_NEWS = ['p', 'h2', 'h3', 'list', 'quote', 'proof', 'image', 'photos', 'button'];
+export const offered = (news) => Object.entries(BLOCKS).filter(([k]) => (news ? IN_NEWS.includes(k) : !NEWS_ONLY.includes(k)));
 export const GROUPS = ['Text', 'Highlights', 'Cards', 'Media', 'Calls to action'];
 export const LINKS = [['/contact', 'Contact page'], ['/for-brands', 'For brands page'], ['/for-agencies', 'For agencies page'], ['/for-creators', 'For creators page'], ['#next-step', 'The closing call to action']];
 
@@ -34,6 +41,13 @@ export const blankDoc = (author) => ({
   author: { name: author || '', role: '' },
   cover: { mode: 'build', spec: { comp: 'scene' }, alt: '' },
   blocks: [newBlock('p')],
+});
+
+export const blankNews = () => ({
+  type: 'news', headline: '', summary: '', category: 'launch', date: '', title: '', description: '', keywords: '',
+  cover: { layout: 'photo', src: '', alt: '' },
+  blocks: [newBlock('p')],
+  facts: [{ label: '', text: '' }],
 });
 
 // a web address from the headline: short, lower case, no little words at the ends
@@ -119,6 +133,28 @@ export async function preparePicture(file, { max = 2000, keepPng = false } = {})
   x.drawImage(img, 0, 0, c.width, c.height);
   const blob = await toBlob(c, png ? 'image/png' : 'image/jpeg', 0.86);
   return { blob, w: c.width, h: c.height, ext: png ? 'png' : 'jpg' };
+}
+
+// a news story's share picture (1200 x 630): the cover photo cropped, or both posters side by side
+export const shareKey = (doc) => [doc.cover?.layout || 'photo', doc.cover?.src || '', (doc.cover?.layout === 'pair' && doc.cover?.second?.src) || ''].join('|');
+export async function exportNewsShare(doc) {
+  const { cover } = doc;
+  const load = async (u) => loadImage(await readAsDataUrl(await (await fetch(u)).blob()));
+  const c = document.createElement('canvas');
+  c.width = 1200; c.height = 630;
+  const x = c.getContext('2d');
+  x.fillStyle = '#1B1B1A'; x.fillRect(0, 0, 1200, 630);
+  const a = await load(cover.src);
+  if (cover.layout === 'pair') {
+    const imgs = [a, await load(cover.second.src)];
+    const size = imgs.map((i) => { const s = Math.min(570 / i.naturalHeight, 560 / i.naturalWidth); return [i.naturalWidth * s, i.naturalHeight * s]; });
+    let left = (1200 - size[0][0] - size[1][0] - 24) / 2;
+    imgs.forEach((i, k) => { x.drawImage(i, left, (630 - size[k][1]) / 2, ...size[k]); left += size[k][0] + 24; });
+  } else {
+    const s = Math.max(1200 / a.naturalWidth, 630 / a.naturalHeight);
+    x.drawImage(a, (1200 - a.naturalWidth * s) / 2, (630 - a.naturalHeight * s) / 2, a.naturalWidth * s, a.naturalHeight * s);
+  }
+  return toBlob(c, 'image/jpeg', 0.86);
 }
 
 // Outfit, embedded so the cover's label draws in the brand font inside the exported picture

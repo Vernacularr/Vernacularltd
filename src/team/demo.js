@@ -1,4 +1,5 @@
 import seed from '../../supabase/insights-seed.json';
+import newsSeed from '../../supabase/news-seed.json';
 // Sample data for trying the dashboard on the dev server (/team?demo). Never used in production.
 const ago = (h) => new Date(Date.now() - h * 3600e3).toISOString();
 const row = (o) => ({ id: crypto.randomUUID(), status: 'new', tags: [], assigned_to: null, email_sent: true, updated_at: o.created_at, page: '/contact', ...o });
@@ -239,10 +240,10 @@ function teamDemo(wait) {
   };
 }
 
-// ── Insights sample data: the three live articles, one draft waiting for review ──
+// ── Articles and news sample data: the three live articles and two live stories, one draft waiting for review ──
 function insightsDemo(wait) {
   const now = () => new Date().toISOString();
-  const rows = seed.map((a, i) => ({ id: crypto.randomUUID(), slug: a.slug, status: 'approved', doc: a.doc, live: a.doc, published_at: `${a.doc.date}T09:00:00Z`,
+  const rows = [...newsSeed, ...seed].map((a, i) => ({ id: crypto.randomUUID(), slug: a.slug, status: 'approved', doc: a.doc, live: a.doc, published_at: `${a.doc.date}T09:00:00Z`,
     preview_token: crypto.randomUUID(), review_note: null, submitted_by: 'samuel@vernacularltd.com', reviewed_by: 'mary@vernacularltd.com', created_by: 'samuel@vernacularltd.com', updated_by: 'samuel@vernacularltd.com', updated_at: ago(30 + i) }));
   rows.unshift({ id: crypto.randomUUID(), slug: 'why-creators-should-own-their-audience', status: 'review', live: null, published_at: null, preview_token: crypto.randomUUID(), review_note: null,
     submitted_by: 'samuel@vernacularltd.com', reviewed_by: null, created_by: 'samuel@vernacularltd.com', updated_by: 'samuel@vernacularltd.com', updated_at: ago(3),

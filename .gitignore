@@ -3,3 +3,4 @@ dist
 .DS_Store
 # written by scripts/fetch-insights.mjs before each build
 src/insights/live.json
+src/news/live.json
