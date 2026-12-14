@@ -17,7 +17,15 @@ export const INVOICE_DEFAULTS = {
   tag: 'We market through communities, not at them.',
   rows: [{ t: '', s: '', q: '1', r: '', a: '' }],
 };
-const withDefaults = (inv) => ({ ...inv, data: { ...INVOICE_DEFAULTS, ...(inv.data || {}), rows: inv.data?.rows?.length ? inv.data.rows : INVOICE_DEFAULTS.rows } });
+// VAT is charged on the subtotal (after any discount) plus the agency fee: vatOn 'both'.
+// 10 to 14 December 2026 it was charged on the subtotal alone: vatOn 'sub'. Invoices that had
+// already gone out keep the rule they were made with, so their totals never change.
+const withDefaults = (inv) => {
+  const data = { ...INVOICE_DEFAULTS, ...(inv.data || {}), rows: inv.data?.rows?.length ? inv.data.rows : INVOICE_DEFAULTS.rows };
+  if (inv.status === 'draft') data.vatOn = 'both';
+  else if (!data.vatOn) data.vatOn = Math.abs(calc({ ...data, vatOn: 'both' }).total - Number(inv.total)) < 0.01 ? 'both' : 'sub';
+  return { ...inv, data };
+};
 
 const lineAmount = (d, r) => (d.showRate && num(r.r) > 0 ? num(r.q || 1) * num(r.r) : num(r.a));
 export function calc(d) {
@@ -26,7 +34,7 @@ export function calc(d) {
   const net = sub - disc;
   const fee = net * num(d.fee) / 100;
   const base = net + fee;
-  const vat = sub * num(d.vat) / 100; // VAT is charged on the subtotal only, not on the agency fee
+  const vat = (d.vatOn === 'sub' ? sub : base) * num(d.vat) / 100;
   const wht = base * num(d.wht) / 100;
   return { sub, disc, fee, vat, wht, total: Math.round((base + vat - wht) * 100) / 100 };
 }
@@ -47,7 +55,7 @@ export default function Invoices({ api, me, menuButton }) {
     setBusy(true); setError('');
     try {
       const day = today();
-      const data = from ? { ...from.data } : { ...INVOICE_DEFAULTS };
+      const data = { ...(from ? from.data : INVOICE_DEFAULTS), vatOn: 'both' };
       const r = await api.invoices.create({ number: '', status: 'draft', issued_on: day, due_on: addDays(day, 14), currency: data.cur, total: calc(data).total, client_name: data.cname || null, project: data.project || null, data });
       setRows((rs) => [r, ...(rs || [])]);
       setOpenId(r.id);
@@ -163,7 +171,7 @@ function Editor({ api, id, menuButton, onBack, onSaved, onDeleted, onDuplicate }
   const save = async (extra = {}) => {
     setBusy(true); setErr('');
     try {
-      const d = inv.data;
+      const d = (extra.status || inv.status) === 'draft' ? { ...inv.data, vatOn: 'both' } : inv.data;
       const next = await api.invoices.update(inv.id, {
         number: inv.number.trim(), status: inv.status, issued_on: inv.issued_on || null, due_on: inv.due_on || null,
         client_name: d.cname.trim() || null, project: d.project.trim() || null, currency: d.cur, total: calc(d).total, data: d, ...extra,
@@ -302,6 +310,7 @@ function Editor({ api, id, menuButton, onBack, onSaved, onDeleted, onDuplicate }
               <label className="fx-field"><span>VAT %</span><input {...bind('vat', onlyAmount)} inputMode="decimal" className="fx-money" /></label>
               <label className="fx-field"><span>WHT %</span><input {...bind('wht', onlyAmount)} inputMode="decimal" className="fx-money" /></label>
             </div>
+            {d.vatOn === 'sub' && num(d.fee) > 0 && num(d.vat) > 0 && <p className="fx-hint">This invoice went out with VAT on the subtotal only, so it keeps that total.</p>}
             <p className="iv-total">Total due <b>{money(t.total, d.cur)}</b></p>
           </fieldset>
 

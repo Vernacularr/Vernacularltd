@@ -183,8 +183,8 @@ function invoicesDemo(me, wait) {
   const inv = (o) => ({ id: crypto.randomUUID(), currency: 'NGN', created_by: me, updated_at: ago(5), ...o });
   const rows = [
     inv({ number: 'VN-2026-003', status: 'draft', client_name: 'Acme Foods', project: 'Snack launch', issued_on: day(0), due_on: day(14), total: 0, data: { cname: 'Acme Foods', project: 'Snack launch', rows: [{ t: 'Creator campaign', s: '6 creators, 12 TikToks', q: 1, r: '', a: '2400000' }] } }),
-    inv({ number: 'VN-2026-002', status: 'sent', client_name: 'GlowCo', project: 'November retainer', issued_on: day(-40), due_on: day(-10), total: 1612500, data: { cname: 'GlowCo', project: 'November retainer', rows: [{ t: 'Monthly retainer', s: 'Strategy, creator management, reporting', q: 1, r: '', a: '1500000' }] } }),
-    inv({ number: 'VN-2026-001', status: 'paid', client_name: 'Northstar', project: 'Fintech pilot', issued_on: day(-70), due_on: day(-56), total: 860000, data: { cname: 'Northstar', rows: [{ t: 'Pilot campaign', s: '', q: 1, r: '', a: '800000' }] } }),
+    inv({ number: 'VN-2026-002', status: 'sent', client_name: 'GlowCo', project: 'November retainer', issued_on: day(-40), due_on: day(-10), total: 1687500, data: { cname: 'GlowCo', project: 'November retainer', rows: [{ t: 'Monthly retainer', s: 'Strategy, creator management, reporting', q: 1, r: '', a: '1500000' }] } }),
+    inv({ number: 'VN-2026-001', status: 'paid', client_name: 'Northstar', project: 'Fintech pilot', issued_on: day(-70), due_on: day(-56), total: 903000, data: { cname: 'Northstar', rows: [{ t: 'Pilot campaign', s: '', q: 1, r: '', a: '800000' }] } }),
   ];
   return {
     list: () => wait(rows.map(({ data, ...r }) => ({ ...r }))),
