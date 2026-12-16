@@ -1,4 +1,5 @@
 {
+  "redirects": [{ "source": "/creators/", "destination": "/creators", "permanent": true }],
   "rewrites": [
     { "source": "/creators", "destination": "https://vernacular-creators.vercel.app/creators" },
     { "source": "/creators/:path*", "destination": "https://vernacular-creators.vercel.app/creators/:path*" },
