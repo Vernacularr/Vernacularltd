@@ -1,5 +1,9 @@
 {
-  "rewrites": [{ "source": "/((?!api/).*)", "destination": "/index.html" }],
+  "rewrites": [
+    { "source": "/creators", "destination": "https://vernacular-creators.vercel.app/creators" },
+    { "source": "/creators/:path*", "destination": "https://vernacular-creators.vercel.app/creators/:path*" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ],
   "headers": [
     {
       "source": "/img/(.*)",
