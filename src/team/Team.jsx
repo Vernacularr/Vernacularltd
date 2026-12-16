@@ -37,9 +37,11 @@ const CSV_COLUMNS = [
   ['created_at', 'Received'], ['kind', 'Type'], ['status', 'Status'], ['name', 'Name'], ['email', 'Email'], ['phone', 'Phone / WhatsApp'],
   ['company', 'Company'], ['role', 'Role'], ['handle', 'Main handle'], ['other_handles', 'Other handles'], ['platform', 'Platform'],
   ['followers', 'Followers'], ['location', 'Based in'], ['content_type', 'Content'], ['heard_from', 'Heard about us'],
-  ['assigned_to', 'Owner'], ['tags', 'Tags'], ['page', 'Sent from'],
+  ['assigned_to', 'Owner'], ['tags', 'Tags'], ['campaign', 'Form'], ['page', 'Sent from'],
 ];
 
+// campaign forms (Links > Forms) send a "Campaign" row first; everything else came from the website's own forms
+const campaignOf = (r) => r.fields?.find((f) => f.label === 'Campaign')?.value || '';
 const answer = (r, re) => r.fields?.find((f) => re.test(f.label))?.value;
 const summary = (r) => answer(r, /achieve|help with|client need|message|subject/i) || r.content_type || '';
 const subjectFor = (r) => `${KIND_ONE[r.kind]} enquiry from ${r.name || 'the website'}`;
@@ -51,7 +53,7 @@ function toCsv(rows) {
   };
   const head = [...CSV_COLUMNS.map(([, h]) => h), 'All answers'];
   const lines = rows.map((r) => [
-    ...CSV_COLUMNS.map(([k]) => (k === 'created_at' ? fmtDate(r[k]) : k === 'status' ? STATUS_NAME[r[k]] : k === 'kind' ? KIND_ONE[r[k]] : r[k])),
+    ...CSV_COLUMNS.map(([k]) => (k === 'created_at' ? fmtDate(r[k]) : k === 'status' ? STATUS_NAME[r[k]] : k === 'kind' ? KIND_ONE[r[k]] : k === 'campaign' ? campaignOf(r) || 'Website' : r[k])),
     (r.fields || []).map((f) => `${f.label.trim()}: ${f.value}`).join(' | '),
   ].map(cell).join(','));
   return '﻿' + [head.map(cell).join(','), ...lines].join('\r\n');
@@ -230,6 +232,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
   const [status, setStatus] = useState('open');
   const [owner, setOwner] = useState('anyone');
   const [q, setQ] = useState('');
+  const [source, setSource] = useState('any'); // any | site | a campaign name
   const [view, setView] = useState(() => { const v = new URLSearchParams(window.location.search).get('view'); return VIEWS.includes(v) ? v : 'enquiries'; });
   const [openId, setOpenId] = useState(() => (view === 'enquiries' ? new URLSearchParams(window.location.search).get('id') : null));
   const [members, setMembers] = useState([]);
@@ -302,6 +305,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
       if (status === 'open' ? !OPEN.includes(r.status) : status !== 'any' && r.status !== status) return false;
       if (owner === 'me' && r.assigned_to !== me.email) return false;
       if (owner === 'none' && r.assigned_to) return false;
+      if (source !== 'any' && (campaignOf(r) || 'site') !== source) return false;
       if (words.length) {
         const hay = [r.name, r.email, r.phone, r.company, r.handle, r.other_handles, r.platform, r.location, r.content_type, r.role,
           ...(r.tags || []), ...(r.fields || []).map((f) => f.value)].join(' ').toLowerCase();
@@ -309,7 +313,9 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
       }
       return true;
     });
-  }, [rows, kind, status, owner, q, me.email]);
+  }, [rows, kind, status, owner, source, q, me.email]);
+  // the forms that have sent something to this list, newest first
+  const campaigns = useMemo(() => [...new Set((rows || []).filter((r) => kind === 'all' || r.kind === kind).map(campaignOf).filter(Boolean))], [rows, kind]);
 
   const open = rows?.find((r) => r.id === openId);
   const patchRow = (next) => setRows((rs) => rs.map((r) => (r.id === next.id ? next : r)));
@@ -414,6 +420,16 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
               <option value="none">Unassigned</option>
             </select>
           </label>
+          {(campaigns.length > 0 || source !== 'any') && (
+            <label className="tm-owner">
+              <span>From</span>
+              <select value={source} onChange={(e) => setSource(e.target.value)}>
+                <option value="any">Any form</option>
+                <option value="site">Website forms</option>
+                {[...new Set([...campaigns, ...(source === 'any' || source === 'site' ? [] : [source])])].map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </label>
+          )}
         </div>
 
         {error && <p className="tm-error" role="alert">Couldn't load enquiries: {error}</p>}
@@ -446,6 +462,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
                     <td className="tm-name">
                       <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); }}>{r.name || 'No name'}</button>
                       <small>{r.email || r.phone || ''}</small>
+                      {campaignOf(r) && <span className="tm-src">{campaignOf(r)}</span>}
                     </td>
                     {!creators && kind === 'all' && <td><span className={`tm-kind k-${r.kind}`}>{KIND_ONE[r.kind]}</span></td>}
                     {creators ? (<>
@@ -564,7 +581,7 @@ function Detail({ api, row, members, me, onChange, onDelete, onClose }) {
         <dl>
           {row.fields.map((f, i) => (<div key={i}><dt>{f.label.trim()}</dt><dd>{f.value}</dd></div>))}
         </dl>
-        <p className="tm-meta">Sent from {row.page || 'the website'}{row.email_sent ? '' : ' · the email copy did not send'}</p>
+        <p className="tm-meta">{campaignOf(row) ? <>Sent through the <strong>{campaignOf(row)}</strong> form at {row.page}</> : <>Sent from {row.page || 'the website'}</>}{row.email_sent ? '' : ' · the email copy did not send'}</p>
       </section>
 
       <section className="tm-notes" aria-label="Notes and activity">
