@@ -65,7 +65,7 @@ const FONT = "'Outfit',Arial,Helvetica,sans-serif";
 // what kind of email this is: a label and the square that marks it, as on the dashboard
 const TAGS = {
   manager: ['Needs your approval', C.orange], submitted: ['New request', C.orange], approved: ['Approved', C.blue], ready: ['Ready to pay', C.yellow],
-  paid: ['Paid', C.green], rejected: ['Not approved', null],
+  paid: ['Paid', C.green], rejected: ['Not approved', null], reopened: ['Review again', C.orange],
 };
 const day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
@@ -157,7 +157,7 @@ export default async function handler(req, res) {
   let body = req.body;
   if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = null; } }
   const { event, id } = body || {};
-  if (!['submitted', 'decided'].includes(event) || !/^[0-9a-f-]{36}$/i.test(id || '')) return res.status(400).json({ ok: false });
+  if (!['submitted', 'decided', 'reopened'].includes(event) || !/^[0-9a-f-]{36}$/i.test(id || '')) return res.status(400).json({ ok: false });
 
   const me = await signedInEmail(store.url, (req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
   if (!me) return res.status(401).json({ ok: false });
@@ -182,7 +182,14 @@ export default async function handler(req, res) {
     };
     const toFinance = (headline, extra) => forApproval([FINANCE_INBOX], `Payment request: ${money(r.amount, r.currency)} to ${r.payee_name} (${kind(r)})`, headline, 'submitted', extra);
 
-    if (event === 'submitted') {
+    if (event === 'reopened') {
+      // the requester answered a rejection and sent it back: tell whoever rejected it, with their answer
+      if (r.requested_by !== me || !r.reopened_at || !r.reopened_from || !['manager', 'pending'].includes(r.status)) return res.status(403).json({ ok: false });
+      const [answer] = await store.get(`request_notes?request_id=eq.${r.id}&kind=eq.note&author=eq.${encodeURIComponent(me)}&select=body&order=created_at.desc&limit=1`);
+      await forApproval([r.reopened_from], `Review again: ${name(me)}'s payment request ${ref(r)}, ${money(r.amount, r.currency)} to ${r.payee_name}`,
+        `You rejected this request. ${name(me)} has answered and asked you to review it again. Approve or reject it in the dashboard.`, 'reopened',
+        answer ? [[`${name(me)}'s answer`, answer.body]] : []);
+    } else if (event === 'submitted') {
       if (r.requested_by !== me || !['manager', 'pending'].includes(r.status)) return res.status(403).json({ ok: false });
       if (r.status === 'manager') {
         // their line manager approves it first

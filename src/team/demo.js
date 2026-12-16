@@ -83,6 +83,7 @@ function financeDemo(me, wait) {
     req({ created_at: ago(30), type: 'refund', payee_type: 'staff', payee_name: 'Chris Oladejo', amount: 45000, purpose: 'Props for the Acme Foods content day.', project: 'Acme Foods launch', bank_name: 'Providus Bank', account_name: 'Christopher Oladejo', account_number: '1300000000', requested_by: me, line_manager: null, manager_at: null }),
     req({ created_at: ago(96), type: 'payment', payee_type: 'influencer', payee_name: 'Zainab Musa', amount: 600, currency: 'USD', purpose: 'Instagram Reel + 3 stories.', bank_name: 'Grey (USD)', account_name: 'Zainab Musa', account_number: '8812345678', requested_by: 'tolu@vernacularltd.com', status: 'paid', reviewed_by: me, reviewed_at: ago(90), paid_by: me, paid_at: ago(80), payment_ref: 'TRF-88213' }),
     req({ created_at: ago(140), type: 'payment', payee_type: 'other', payee_name: 'Canva Pro', amount: 25000, purpose: 'Annual subscription', requested_by: 'tolu@vernacularltd.com', status: 'rejected', reviewed_by: me, reviewed_at: ago(130), review_note: 'We already have a team plan. Ask Chris for a seat.', bank_name: '', account_name: '', account_number: '' }),
+    req({ created_at: ago(50), type: 'payment', payee_type: 'vendor', payee_name: 'Sound Hire Co', amount: 120000, purpose: 'Mics and a sound engineer for the Acme podcast.', project: 'Acme Foods launch', bank_name: 'UBA', account_name: 'Sound Hire Co', account_number: '1023456789', requested_by: me, line_manager: 'mary@vernacularltd.com', manager_at: null, status: 'rejected', reviewed_by: 'mary@vernacularltd.com', reviewed_at: ago(45), review_note: 'Can we get a second quote first?' }),
   ];
   const notes = {};
   const files = {};
@@ -107,6 +108,15 @@ function financeDemo(me, wait) {
     async update(id, patch) {
       const r = rows.find((x) => x.id === id);
       const now = new Date().toISOString();
+      if (patch.status && patch.status !== r.status && r.status === 'rejected') {
+        const back = r.line_manager && !r.manager_at ? 'manager' : 'pending';
+        if (r.requested_by !== me) throw new Error('Only the person who asked can ask for another review');
+        if (patch.status !== back) throw new Error('It goes back to whoever rejected it');
+        if (!(notes[id] || []).some((n) => n.kind === 'note' && n.author === me && n.created_at > r.reviewed_at)) throw new Error('Add a note answering the reason it was rejected first');
+        log(id, `Asked ${r.reviewed_by} to review it again`);
+        Object.assign(r, { status: back, reopened_from: r.reviewed_by, reopened_at: now, reviewed_by: null, reviewed_at: null, review_note: null, updated_at: now });
+        return wait({ ...r });
+      }
       if (patch.status && patch.status !== r.status) {
         const a = DEMO_ACCESS[new URLSearchParams(window.location.search).get('as')] || DEMO_ACCESS.all;
         if (r.status === 'manager' && patch.status !== 'cancelled') {

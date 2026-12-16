@@ -407,7 +407,9 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
   const canDecide = access.approve && row.status === 'pending' && !mine; // approvers approve or reject
   const canPay = access.pay && row.status === 'approved'; // only finance pays, and only once it is approved
   // whoever took the last step can send its email again (the server checks this too)
-  const resendEvent = mine && (row.status === 'manager' || (row.status === 'pending' && !row.manager_at)) ? 'submitted'
+  const reopened = mine && row.reopened_at && ['manager', 'pending'].includes(row.status) && !(row.status === 'pending' && row.line_manager && !row.manager_at);
+  const resendEvent = reopened && (row.status === 'manager' || !row.reviewed_by) ? 'reopened'
+    : mine && (row.status === 'manager' || (row.status === 'pending' && !row.manager_at)) ? 'submitted'
     : (row.status === 'pending' && row.line_manager === me.email && row.manager_at)
       || (['approved', 'rejected'].includes(row.status) && row.reviewed_by === me.email)
       || (row.status === 'paid' && row.paid_by === me.email) ? 'decided' : null;
@@ -461,6 +463,19 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
     setBusy(false);
     await act({ status: 'paid', payment_ref: payRef.trim() || null }, true);
   };
+  // after a rejection: the requester answers with a note, then sends it back to whoever rejected it
+  const backTo = row.line_manager && !row.manager_at ? 'manager' : 'pending';
+  const answered = row.status === 'rejected' && (notes || []).some((n) => n.kind === 'note' && n.author === me.email && n.created_at > row.reviewed_at);
+  const askAgain = async () => {
+    setBusy(true); setErr('');
+    try {
+      const next = await api.requests.update(row.id, { status: backTo });
+      onChange(next);
+      await loadNotes();
+      await api.notify('reopened', row.id).catch(() => setErr('Sent back, but the email did not go out. Tap "Send the email again" below.'));
+    } catch (e) { setErr(e.message); }
+    setBusy(false);
+  };
   const addNote = async (e) => {
     e.preventDefault();
     const body = draft.trim();
@@ -513,6 +528,16 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
           <div className="tm-actions">
             <button type="button" className="tm-btn tm-btn-dark" disabled={busy} onClick={() => act({ status: 'approved', review_note: reason.trim() || null }, true)}>Approve</button>
             <button type="button" className="tm-btn" disabled={busy} onClick={() => (reason.trim() ? act({ status: 'rejected', review_note: reason.trim() }, true) : setErr('Add a note saying why, then reject.'))}>Reject</button>
+          </div>
+        </div>
+      )}
+      {mine && row.status === 'rejected' && (
+        <div className="fx-decide">
+          <p className="fx-step">{answered
+            ? `Ready to send it back. ${who(row.reviewed_by)} gets an email with your note and can approve or reject it again.`
+            : `${who(row.reviewed_by)} rejected it. Answer their reason in a note below, then ask them to review it again.`}</p>
+          <div className="tm-actions">
+            <button type="button" className="tm-btn tm-btn-dark" disabled={busy || !answered} onClick={askAgain}>{busy ? 'Sending…' : 'Ask for review again'}</button>
           </div>
         </div>
       )}
@@ -573,6 +598,7 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
           ))}
           {row.line_manager && <div><dt>Line manager</dt><dd>{who(row.line_manager)}{row.manager_at ? `, approved ${fmtDate(row.manager_at)}` : row.status === 'manager' ? ', not approved yet' : ''}{row.manager_note ? <><br />“{row.manager_note}”</> : ''}</dd></div>}
           {row.reviewed_by && <div><dt>{row.status === 'rejected' ? 'Rejected by' : 'Approved by'}</dt><dd>{who(row.reviewed_by)}, {fmtDate(row.reviewed_at)}{row.review_note ? <><br />“{row.review_note}”</> : ''}</dd></div>}
+          {row.reopened_at && <div><dt>Review asked again</dt><dd>{fmtDate(row.reopened_at)}, after {who(row.reopened_from)} rejected it</dd></div>}
           {row.paid_at && <div><dt>Paid</dt><dd>{fmtDate(row.paid_at)} by {who(row.paid_by)}{row.payment_ref ? `, ref ${row.payment_ref}` : ''}</dd></div>}
         </dl>
       </section>

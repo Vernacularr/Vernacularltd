@@ -33,6 +33,8 @@ grant execute on function public.is_line_manager(text), public.line_managers() t
 alter table public.money_requests add column if not exists line_manager text;
 alter table public.money_requests add column if not exists manager_at   timestamptz;
 alter table public.money_requests add column if not exists manager_note text;
+alter table public.money_requests add column if not exists reopened_from text;        -- review-again.sql
+alter table public.money_requests add column if not exists reopened_at   timestamptz;
 alter table public.money_requests drop constraint if exists money_requests_status_check;
 alter table public.money_requests add constraint money_requests_status_check
   check (status in ('manager', 'pending', 'approved', 'rejected', 'paid', 'cancelled'));
@@ -119,15 +121,29 @@ declare
   can_approve boolean := public.finance_can('approve');
   can_pay     boolean := public.finance_can('pay');
   by_manager  boolean := old.status = 'manager';
+  back_to     text := case when old.line_manager is not null and old.manager_at is null then 'manager' else 'pending' end;
 begin
   if auth.role() = 'authenticated' then
     if new.requested_by is distinct from old.requested_by or new.type is distinct from old.type or new.ref is distinct from old.ref then
       raise exception 'The requester and type of a request cannot be changed';
     end if;
     new.line_manager := old.line_manager;
+    if not (old.status = 'rejected' and new.status is distinct from old.status) then
+      new.reopened_from := old.reopened_from; new.reopened_at := old.reopened_at;
+    end if;
 
     if new.status is distinct from old.status then
-      if new.status = 'cancelled' then
+      if old.status = 'rejected' then
+        -- the requester answers the rejection with a note, then asks whoever rejected it to look again
+        if old.requested_by <> me then raise exception 'Only the person who asked can ask for another review'; end if;
+        if new.status <> back_to then raise exception 'It goes back to whoever rejected it'; end if;
+        if not exists (select 1 from public.request_notes n where n.request_id = old.id and n.kind = 'note'
+                       and n.author = me and n.created_at > old.reviewed_at) then
+          raise exception 'Add a note answering the reason it was rejected first';
+        end if;
+        new.reopened_from := old.reviewed_by; new.reopened_at := now();
+        new.reviewed_by := null; new.reviewed_at := null; new.review_note := null;
+      elsif new.status = 'cancelled' then
         if old.requested_by <> me or old.status not in ('manager', 'pending') then
           raise exception 'Only the person who asked can cancel, and only before it is approved';
         end if;
@@ -170,6 +186,7 @@ begin
       new.manager_at := old.manager_at; new.manager_note := old.manager_note;
     end if;
     if new.status is not distinct from old.status then
+      new.review_note := old.review_note;
       new.reviewed_by := old.reviewed_by; new.reviewed_at := old.reviewed_at;
       new.paid_by := old.paid_by; new.paid_at := old.paid_at;
     end if;
@@ -190,6 +207,7 @@ begin
     insert into public.request_notes (request_id, author, kind, body)
     values (new.id, me, 'event',
       case
+        when old.status = 'rejected' then 'Asked ' || coalesce(old.reviewed_by, 'them') || ' to review it again'
         when by_manager and new.status = 'pending'  then 'Line manager approved' || coalesce(': ' || new.manager_note, '') || '. Sent to finance.'
         when by_manager and new.status = 'rejected' then 'Line manager rejected: ' || trim(new.review_note)
         when new.status = 'approved'  then 'Approved' || coalesce(': ' || nullif(trim(new.review_note), ''), '')
@@ -249,7 +267,8 @@ begin
       || coalesce('. Sent to line manager ' || new.line_manager, ''),
       jsonb_build_object('amount', new.amount, 'currency', new.currency, 'bank', new.bank_name, 'account_name', new.account_name, 'account_number', new.account_number, 'accounts', new.accounts, 'line_manager', new.line_manager));
   elsif new.status is distinct from old.status then
-    perform public.audit('request', case when old.status = 'manager' and new.status = 'pending' then 'manager_approved' else new.status end, new.id, lbl, case
+    perform public.audit('request', case when old.status = 'rejected' then 'reopened' when old.status = 'manager' and new.status = 'pending' then 'manager_approved' else new.status end, new.id, lbl, case
+      when old.status = 'rejected' then 'Asked ' || coalesce(new.reopened_from, 'the reviewer') || ' to review ' || amt || ' again'
       when old.status = 'manager' and new.status = 'pending' then 'Line manager approved ' || amt || coalesce(', note: ' || new.manager_note, '') || '. Sent to finance'
       when old.status = 'manager' and new.status = 'rejected' then 'Line manager rejected ' || amt || ': ' || coalesce(new.review_note, '')
       when new.status = 'approved'  then 'Approved ' || amt || coalesce(', note: ' || nullif(trim(new.review_note), ''), '')
