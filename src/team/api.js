@@ -127,6 +127,12 @@ function realApi() {
         return must(await sb.from('request_files').insert({ request_id: id, kind, path, name: file.name, size: file.size, mime: file.type || null, uploaded_by: '' }).select().single());
       },
     },
+    // bank accounts someone saved for their own requests; the database only ever returns their own
+    savedAccounts: {
+      async list() { return must(await sb.from('saved_accounts').select('id,bank_name,account_name,account_number').order('account_name')); },
+      async save(a) { return must(await sb.from('saved_accounts').upsert({ bank_name: a.bank_name, account_name: a.account_name, account_number: a.account_number }, { onConflict: 'owner,bank_name,account_number' }).select().single()); },
+      async remove(id) { must(await sb.from('saved_accounts').delete().eq('id', id)); },
+    },
     access: {
       async list() { return must(await sb.from('finance_access').select('*').order('added_at')); },
       async add(email, rights = { can_request: true }) { return must(await sb.from('finance_access').insert({ email: email.trim().toLowerCase(), ...rights }).select().single()); },

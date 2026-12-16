@@ -60,8 +60,8 @@ begin
     if coalesce(trim(a ->> 'bank_name'), '') = '' or coalesce(trim(a ->> 'account_name'), '') = '' then
       raise exception 'Every account needs a bank and an account name';
     end if;
-    if coalesce(a ->> 'account_number', '') !~ '^[0-9]{6,34}$' then
-      raise exception 'Account numbers can only have digits (6 to 34 of them)';
+    if coalesce(a ->> 'account_number', '') !~ '^[0-9]{10}$' then
+      raise exception 'Account numbers must be exactly 10 digits';
     end if;
     if coalesce(a ->> 'amount', '') !~ '^[0-9]+(\.[0-9]{1,2})?$' or (a ->> 'amount')::numeric <= 0 then
       raise exception 'Every account needs an amount above zero';

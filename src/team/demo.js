@@ -43,6 +43,18 @@ export function demoApi() {
     async addNote(id, body) { const n = { id: crypto.randomUUID(), created_at: new Date().toISOString(), author: me.user.email, kind: 'note', body }; (notes[id] ||= []).push(n); return wait(n); },
     async removeNote(nid) { for (const k in notes) notes[k] = notes[k].filter((n) => n.id !== nid); return wait(); },
     members: () => wait([{ email: 'chris@vernacularltd.com', name: 'Chris' }, { email: 'tolu@vernacularltd.com', name: 'Tolu' }]),
+    savedAccounts: (() => {
+      const saved = [{ id: 'sa1', bank_name: 'GTBank', account_name: 'Tunde Adeyemi', account_number: '0123456789' }, { id: 'sa2', bank_name: 'Zenith Bank', account_name: 'Prop Hire Lagos Ltd', account_number: '1012345678' }];
+      return {
+        list: () => wait(saved.map((a) => ({ ...a })).sort((a, b) => a.account_name.localeCompare(b.account_name))),
+        async save(a) {
+          const had = saved.find((x) => x.bank_name === a.bank_name && x.account_number === a.account_number);
+          if (had) { Object.assign(had, a); return wait({ ...had }); }
+          const n = { id: crypto.randomUUID(), bank_name: a.bank_name, account_name: a.account_name, account_number: a.account_number }; saved.push(n); return wait({ ...n });
+        },
+        async remove(id) { saved.splice(saved.findIndex((x) => x.id === id), 1); return wait(); },
+      };
+    })(),
     lineManagers: () => wait([{ email: 'chris@vernacularltd.com', name: 'Chris' }, { email: 'ada@vernacularltd.com', name: 'Ada' }]),
     // try other access levels with /team?demo&as=approver (approves only), &as=finance (pays only),
     // &as=manager (a line manager who asks), &as=staff (asks only, picks a line manager),

@@ -406,5 +406,8 @@ button.ac-subject:hover{color:var(--orange)}
 .fx-account-x{position:absolute;top:0;right:0}
 .fx-account + .fx-account .fx-account-x{top:16px}
 .fx-add-account{align-self:flex-start}
+.fx-saved{align-items:flex-end}
+.fx-saved .tm-link{margin-bottom:12px;white-space:nowrap}
+.fx-save-acct{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink-2);cursor:pointer}
 .fx-total{display:flex;align-items:center;height:40px;padding:0 11px;border-radius:var(--r);background:var(--well);font-weight:600}
 .fx-bank b{margin-top:2px;font-weight:600}

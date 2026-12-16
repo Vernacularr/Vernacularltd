@@ -12,6 +12,13 @@ export const onlyAmount = (v) => {
   const [whole, ...rest] = String(v ?? '').replace(/[^\d.,]/g, '').split('.');
   return rest.length ? `${whole}.${rest.join('').replace(/,/g, '').slice(0, 2)}` : whole;
 };
+// amounts with thousands commas as you type: "1500000" shows as "1,500,000"
+export const withCommas = (v) => {
+  const [whole, dec] = onlyAmount(v).replace(/,/g, '').split(/(?=\.)/);
+  return (whole ? Number(whole).toLocaleString('en-NG') : '') + (dec ?? '');
+};
+// bank and account names: no digits
+export const noDigits = (v) => String(v ?? '').replace(/\d+/g, '');
 // account numbers: digits only
 export const onlyDigits = (v) => String(v ?? '').replace(/\D+/g, '');
 

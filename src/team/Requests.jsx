@@ -3,7 +3,7 @@
 // (a line manager's own requests skip that step), then an approver approves or rejects it, then
 // finance pays it. Everything is logged on the request.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CURRENCIES, money, fmtDate, fmtDay, ago, who, useUrlId, onlyAmount, onlyDigits } from './shared.js';
+import { CURRENCIES, money, fmtDate, fmtDay, ago, who, useUrlId, onlyAmount, onlyDigits, withCommas, noDigits } from './shared.js';
 
 const STATUS = { manager: 'With line manager', pending: 'With finance', approved: 'Approved', rejected: 'Rejected', paid: 'Paid', cancelled: 'Cancelled' };
 const PAYEE = { vendor: 'Vendor', influencer: 'Influencer', other: 'Other' };
@@ -12,7 +12,7 @@ const refLabel = (r) => `R-${String(r.ref).padStart(4, '0')}`;
 const MAX_FILE = 10 * 1024 * 1024;
 const MAX_FILES = 10; // evidence files, and payment receipts, on one request
 const MAX_ACCOUNTS = 10;
-const blankAccount = () => ({ bank_name: '', account_name: '', account_number: '', amount: '' });
+const blankAccount = () => ({ bank_name: '', account_name: '', account_number: '', amount: '', save: false });
 const toNumber = (v) => Number(String(v ?? '').replace(/[^\d.]/g, '')) || 0;
 // the accounts on a request; older requests only have the one in bank_name / account_name / account_number
 const accountsOf = (r) => (r.accounts?.length ? r.accounts
@@ -222,6 +222,14 @@ function NewRequest({ api, me, access, onClose, onCreated }) {
     return next;
   });
   const total = split ? accounts.reduce((t, a) => t + toNumber(a.amount), 0) : toNumber(f.amount);
+  const [saved, setSaved] = useState([]); // this person's own saved accounts
+  useEffect(() => { api.savedAccounts.list().then(setSaved).catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const sameAccount = (a, s) => s.account_number === onlyDigits(a.account_number) && s.bank_name.toLowerCase() === a.bank_name.trim().toLowerCase();
+  const useSaved = (i, id) => { const s = saved.find((x) => x.id === id); if (s) setAccounts((l) => l.map((a, j) => (j === i ? { ...a, bank_name: s.bank_name, account_name: s.account_name, account_number: s.account_number, save: false } : a))); };
+  const forget = async (s) => {
+    if (!window.confirm(`Remove ${s.account_name} (${s.bank_name}) from your saved accounts?`)) return;
+    try { await api.savedAccounts.remove(s.id); setSaved((l) => l.filter((x) => x.id !== s.id)); } catch (e) { setErr(e.message); }
+  };
   const [managers, setManagers] = useState(null);
   const skip = access.manager; // a line manager's own requests go straight to finance
   useEffect(() => {
@@ -246,11 +254,13 @@ function NewRequest({ api, me, access, onClose, onCreated }) {
 
   const submit = async (e) => {
     e.preventDefault();
+    const toSave = accounts.filter((a) => a.save && !saved.some((s) => sameAccount(a, s)));
     const list = accounts.map((a) => ({ bank_name: a.bank_name.trim(), account_name: a.account_name.trim(), account_number: onlyDigits(a.account_number),
       amount: (split ? toNumber(a.amount) : toNumber(f.amount)).toFixed(2) }));
+    if (list.some((a) => /\d/.test(a.bank_name + a.account_name))) return setErr('Bank and account names can only have letters, not numbers.');
     if (!(total > 0)) return setErr('Enter the amount.');
     if (split && list.some((a) => !(Number(a.amount) > 0))) return setErr('Enter an amount for every account.');
-    if (list.some((a) => a.account_number.length < 6)) return setErr('Check the account numbers. Each needs at least 6 digits.');
+    if (list.some((a) => a.account_number.length !== 10)) return setErr('Check the account numbers. Each must be exactly 10 digits.');
     if (!skip && !f.line_manager) return setErr('Choose your line manager. They approve it before it goes to finance.');
     if (refund && !files.length) return setErr('Attach the receipt for what you paid, so finance can check it.');
     setBusy(true); setErr('');
@@ -264,6 +274,8 @@ function NewRequest({ api, me, access, onClose, onCreated }) {
       });
     } catch (e2) { setErr(e2.message); setBusy(false); return; }
     keepDraft.current = false; // it's saved now, so the draft goes
+    // accounts ticked to save for next time; a failure here never stops the request
+    for (const a of toSave) await api.savedAccounts.save({ bank_name: a.bank_name.trim(), account_name: a.account_name.trim(), account_number: onlyDigits(a.account_number) }).catch(() => {});
     localStorage.removeItem(draftKey(me.email));
     const failed = [];
     for (const file of files) { try { await api.requests.upload(row.id, file, 'evidence'); } catch { failed.push(file.name); } }
@@ -321,7 +333,7 @@ function NewRequest({ api, me, access, onClose, onCreated }) {
             <div className="fx-field fx-grow"><span>Total</span><output className="fx-total fx-money">{money(total, f.currency)}</output></div>
           ) : (
             <label className="fx-field fx-grow"><span>Amount</span>
-              <input value={f.amount} onChange={set('amount', onlyAmount)} inputMode="decimal" required placeholder="0.00" className="fx-money" /></label>
+              <input value={f.amount} onChange={set('amount', withCommas)} inputMode="decimal" required placeholder="0.00" className="fx-money" /></label>
           )}
         </div>
 
@@ -338,12 +350,28 @@ function NewRequest({ api, me, access, onClose, onCreated }) {
           <fieldset key={i} className="fx-group fx-account">
             <legend className="tm-label">{split ? `Account ${i + 1}` : refund ? 'Your bank details' : 'Their bank details'}</legend>
             {split && <button type="button" className="tm-link fx-account-x" onClick={() => removeAccount(i)} aria-label={`Remove account ${i + 1}`}>Remove</button>}
-            <label className="fx-field"><span>Bank</span><input value={a.bank_name} onChange={setAcct(i, 'bank_name')} required maxLength={120} /></label>
+            {saved.length > 0 && (() => {
+              const picked = saved.find((s) => sameAccount(a, s));
+              return (
+                <div className="fx-row fx-saved">
+                  <label className="fx-field fx-grow"><span>Saved accounts <i>only you see these</i></span>
+                    <select value={picked?.id || ''} onChange={(e) => useSaved(i, e.target.value)}>
+                      <option value="">Choose one, or fill in below</option>
+                      {saved.map((s) => <option key={s.id} value={s.id}>{s.account_name}, {s.bank_name}, {s.account_number}</option>)}
+                    </select></label>
+                  {picked && <button type="button" className="tm-link" onClick={() => forget(picked)}>Remove from saved</button>}
+                </div>
+              );
+            })()}
+            <label className="fx-field"><span>Bank</span><input value={a.bank_name} onChange={setAcct(i, 'bank_name', noDigits)} required maxLength={120} /></label>
             <div className="fx-row">
-              <label className="fx-field fx-grow"><span>Account name</span><input value={a.account_name} onChange={setAcct(i, 'account_name')} required maxLength={200} /></label>
-              <label className="fx-field fx-grow"><span>Account number</span><input value={a.account_number} onChange={setAcct(i, 'account_number', onlyDigits)} required inputMode="numeric" pattern="[0-9]*" minLength={6} maxLength={34} className="fx-money" /></label>
+              <label className="fx-field fx-grow"><span>Account name</span><input value={a.account_name} onChange={setAcct(i, 'account_name', noDigits)} required maxLength={200} /></label>
+              <label className="fx-field fx-grow"><span>Account number <i>{a.account_number.length ? `${a.account_number.length} of 10 digits` : '10 digits'}</i></span><input value={a.account_number} onChange={setAcct(i, 'account_number', (v) => onlyDigits(v).slice(0, 10))} required inputMode="numeric" pattern="[0-9]{10}" minLength={10} maxLength={10} className="fx-money" /></label>
             </div>
-            {split && <label className="fx-field"><span>Amount to this account</span><input value={a.amount} onChange={setAcct(i, 'amount', onlyAmount)} required inputMode="decimal" placeholder="0.00" className="fx-money" /></label>}
+            {!saved.some((s) => sameAccount(a, s)) && (
+              <label className="fx-save-acct"><input type="checkbox" checked={!!a.save} onChange={(e) => setAccounts((l) => l.map((x, j) => (j === i ? { ...x, save: e.target.checked } : x)))} /> Save this account for my next requests</label>
+            )}
+            {split && <label className="fx-field"><span>Amount to this account</span><input value={a.amount} onChange={setAcct(i, 'amount', withCommas)} required inputMode="decimal" placeholder="0.00" className="fx-money" /></label>}
           </fieldset>
         ))}
         {accounts.length < MAX_ACCOUNTS && (
