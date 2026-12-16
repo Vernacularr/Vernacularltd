@@ -1,3 +1,4 @@
+import { THIRTEENTH_MONTH } from '../forms/seed.js';
 import seed from '../../supabase/insights-seed.json';
 import newsSeed from '../../supabase/news-seed.json';
 // Sample data for trying the dashboard on the dev server (/team?demo). Never used in production.
@@ -71,6 +72,7 @@ export function demoApi() {
     },
     insights: insightsDemo(wait),
     links: linksDemo(me.user.email, wait),
+    forms: formsDemo(me.user.email, wait),
     team: teamDemo(wait),
     requests: financeDemo(me.user.email, wait),
     access: accessDemo(wait),
@@ -300,6 +302,36 @@ function insightsDemo(wait) {
   };
 }
 
+// ── campaign forms sample data: the 13th Month form ──
+function formsDemo(me, wait) {
+  const at = new Date(Date.now() - 2 * 86400e3).toISOString();
+  const rows = [{ id: 'f-13th', slug: '13th-month', doc: structuredClone(THIRTEENTH_MONTH), live: structuredClone(THIRTEENTH_MONTH),
+    published_at: at, published_by: 'chris@vernacularltd.com', created_at: at, updated_at: at, updated_by: 'chris@vernacularltd.com' }];
+  const find = (id) => { const r = rows.find((x) => x.id === id); if (!r) throw new Error('Not found (PGRST116)'); return r; };
+  const now = () => new Date().toISOString();
+  return {
+    list: () => wait(structuredClone(rows)),
+    get: (id) => wait(structuredClone(find(id))),
+    async create({ slug, doc }) {
+      if (rows.some((r) => r.slug === slug)) throw new Error('duplicate key value (23505)');
+      const r = { id: `f-${Math.random().toString(36).slice(2, 8)}`, slug, doc: structuredClone(doc), live: null, published_at: null, published_by: null, created_at: now(), updated_at: now(), updated_by: me };
+      rows.unshift(r); return wait(structuredClone(r));
+    },
+    async save(id, patch) {
+      const r = find(id);
+      if (patch.slug && patch.slug !== r.slug) {
+        if (r.published_at) throw new Error("This form has been published, so its address can't change.");
+        if (rows.some((x) => x.slug === patch.slug)) throw new Error('duplicate key value (23505)');
+      }
+      Object.assign(r, structuredClone(patch), { updated_at: now(), updated_by: me });
+      if ('live' in patch) { r.published_at = now(); r.published_by = me; }
+      return wait(structuredClone(r));
+    },
+    publish(id, patch) { return this.save(id, patch); },
+    async remove(id) { rows.splice(rows.indexOf(find(id)), 1); return wait(null); },
+  };
+}
+
 // ── links page sample data: what was on Linktree ──
 function linksDemo(me, wait) {
   const doc = {
@@ -312,7 +344,7 @@ function linksDemo(me, wait) {
       { kind: 'linkedin', url: 'https://www.linkedin.com/company/vernacularltd/' },
     ],
     items: [
-      { id: 's1', type: 'link', title: 'Claim your 13th Month', note: '', url: 'https://www.vernacularltd.com/', hidden: false, featured: true },
+      { id: 's1', type: 'link', title: 'Claim your 13th Month', note: '', url: 'https://www.vernacularltd.com/13th-month', hidden: false, featured: true },
       { id: 's2', type: 'heading', title: 'Work with Vernacular' },
       { id: 's3', type: 'link', title: 'Looking for an execution partner?', note: "Let's talk", url: 'https://www.vernacularltd.com/for-agencies', hidden: false, featured: false },
       { id: 's4', type: 'link', title: 'Looking for a creative partner to help your brand connect with people?', note: 'Explore brand solutions', url: 'https://www.vernacularltd.com/for-brands', hidden: false, featured: false },

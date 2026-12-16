@@ -8,7 +8,7 @@ import Invoices from './Invoices.jsx';
 import Activity from './Activity.jsx';
 import TeamAccess from './TeamAccess.jsx';
 import Insights from './Insights.jsx';
-import Links from './Links.jsx';
+import LinksArea from './LinksArea.jsx';
 import './team.css';
 
 const VIEWS = ['enquiries', 'insights', 'links', 'requests', 'invoices', 'activity', 'people'];
@@ -385,7 +385,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
       {view === 'people' && admin && <TeamAccess api={api} me={me} menuButton={menuButton} onChanged={() => { loadAccess(); onTeamChanged(); }} />}
       {view === 'activity' && (finance || admin) && <Activity api={api} menuButton={menuButton} onOpen={(v, id) => go(v, null, id)} />}
       {view === 'invoices' && access?.invoice && <Invoices api={api} me={me} menuButton={menuButton} />}
-      {view === 'links' && links && <Links api={api} menuButton={menuButton} />}
+      {view === 'links' && links && <LinksArea api={api} menuButton={menuButton} />}
       {view === 'insights' && insights.write && <Insights api={api} me={me} rights={insights} menuButton={menuButton} />}
       {view === 'enquiries' && canEnquiries && <main className="tm-main">
         <header className="tm-head">

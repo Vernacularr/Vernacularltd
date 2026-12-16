@@ -31,7 +31,7 @@ function tidyUrl(v) {
 }
 const badUrl = (u) => !!String(u || '').trim() && !safeUrl(u);
 
-export default function Links({ api, menuButton }) {
+export default function Links({ api, menuButton, switcher }) {
   const [row, setRow] = useState(null);
   const [doc, setDoc] = useState(null);
   const [err, setErr] = useState('');
@@ -67,6 +67,7 @@ export default function Links({ api, menuButton }) {
     return (
       <main className="tm-main">
         <header className="tm-head">{menuButton}<h1>Links</h1></header>
+        {switcher}
         {err ? <p className="tm-error" role="alert">{err}</p> : <p className="tm-empty">Opening the links page…</p>}
       </main>
     );
@@ -153,6 +154,7 @@ export default function Links({ api, menuButton }) {
           </button>
         </div>
       </header>
+      {switcher}
 
       <div className="lk-desk-tabs" role="tablist" aria-label="Links page">
         <button type="button" role="tab" aria-selected={tab === 'edit'} className={tab === 'edit' ? 'on' : ''} onClick={() => setTab('edit')}>Edit page</button>

@@ -11,6 +11,7 @@ import Contact from './pages/Contact.jsx';
 import ForBrands from './pages/ForBrands.jsx';
 import ForAgencies from './pages/ForAgencies.jsx';
 import ForCreators from './pages/ForCreators.jsx';
+import FormPage, { FormPreview, formSlug } from './pages/FormPage.jsx';
 import CaseRevoo from './pages/CaseRevoo.jsx';
 import CaseIndrive from './pages/CaseIndrive.jsx';
 import CaseGoogle from './pages/CaseGoogle.jsx';
@@ -58,6 +59,11 @@ export default function App() {
   if (location.pathname === '/team') return <Suspense fallback={null}><Team /></Suspense>;
   // the page in the social bios: always on, even while the rest of the site shows the holding page
   if (location.pathname.replace(/\/$/, '') === '/links') return <Links />;
+  // the preview the form editor in /team shows in a frame
+  if (location.pathname === '/forms/preview') return <FormPreview />;
+  // campaign forms (like /13th-month) are always on too: they're shared in bios and messages
+  const slug = formSlug(location.pathname);
+  if (!showFullSite && slug) return <FormPage key={slug} slug={slug} fallback={<WIPPage />} />;
   if (!showFullSite && !location.pathname.startsWith('/insights/preview/')) return <WIPPage />;
   return (
     <>
@@ -84,7 +90,7 @@ export default function App() {
         <Route path="/for-agencies" element={<ForAgencies />} />
         <Route path="/for-creators" element={<ForCreators />} />
         <Route path="/privacy" element={<Privacy />} />
-        <Route path="*" element={<Home />} />
+        <Route path="*" element={slug ? <FormPage key={slug} slug={slug} fallback={<Home />} /> : <Home />} />
       </Routes>
     </>
   );

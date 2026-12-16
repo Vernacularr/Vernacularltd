@@ -155,6 +155,15 @@ function realApi() {
       // views, visitors, clicks and the breakdowns for the last `days` days (null: all time)
       async stats(days) { return must(await sb.rpc('link_stats', { p_days: days })); },
     },
+    // campaign forms (vernacularltd.com/<slug>): doc is being edited, live is on the site
+    forms: {
+      async list() { return must(await sb.from('form_pages').select('id,slug,doc,live,published_at,published_by,updated_at,updated_by').order('created_at', { ascending: false })); },
+      async get(id) { return must(await sb.from('form_pages').select('*').eq('id', id).single()); },
+      async create(row) { return must(await sb.from('form_pages').insert(row).select().single()); },
+      async save(id, patch) { return must(await sb.from('form_pages').update(patch).eq('id', id).select().single()); },
+      async publish(id, patch) { return must(await sb.from('form_pages').update(patch).eq('id', id).select().single()); },
+      async remove(id) { must(await sb.from('form_pages').delete().eq('id', id)); },
+    },
     insights: {
       async list() { return must(await sb.from('articles').select('id,slug,status,doc,live,published_at,preview_token,review_note,submitted_by,reviewed_by,created_by,updated_by,updated_at').order('updated_at', { ascending: false })); },
       async get(id) { return must(await sb.from('articles').select('*').eq('id', id).single()); },

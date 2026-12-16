@@ -1253,6 +1253,31 @@ body.menu-open .sheet{background-color:rgba(27,27,26,.62)!important;-webkit-back
 /* form privacy note */
 .ct-privacy{margin:0;font-size:13.5px;line-height:1.5;color:#6B6761}
 .ct-privacy a{color:inherit;text-underline-offset:3px}
+/* campaign forms (src/forms/FormView.jsx): tick boxes and options as pills */
+fieldset.fld{border:0;margin:0;padding:0;min-width:0}
+fieldset.fld legend{font-size:15px;font-weight:500;padding:0;margin-bottom:8px}
+.fm-chips{display:flex;flex-wrap:wrap;gap:8px}
+.fm-chip{position:relative;cursor:pointer}
+.fm-chip input{position:absolute;opacity:0;width:1px;height:1px;padding:0;border:0;pointer-events:none}
+.fm-chip span{display:inline-flex;align-items:center;gap:8px;padding:11px 16px;border-radius:999px;background:#E7E1D4;border:1.5px solid transparent;font-size:15px;transition:background .2s,border-color .2s,color .2s}
+.fm-chip span::before{content:"";width:14px;height:14px;border-radius:4px;border:1.5px solid #8E8A83;background:#FBF9F4;transition:background .2s,border-color .2s}
+.fm-chip input[type="radio"]+span::before{border-radius:50%}
+.fm-chip:hover span{background:#E0D9CB}
+.fm-chip input:checked+span{background:color-mix(in srgb,var(--c) 16%,#FBF9F4);border-color:var(--c)}
+.fm-chip input:checked+span::before{background:var(--c);border-color:var(--c);box-shadow:inset 0 0 0 2.5px #FBF9F4}
+.fm-chip input:focus-visible+span{box-shadow:0 0 0 4px color-mix(in srgb,var(--c) 28%,transparent)}
+.fld.bad .fm-chip span{border-color:#D23B0F;background:#FBEDE6}
+.fm-other{margin-top:10px}
+.fm-agree{display:flex;gap:12px;align-items:flex-start;cursor:pointer;font-size:15px;line-height:1.45}
+.fm-agree input{flex:none;width:20px;height:20px;margin:1px 0 0;padding:0;border:1.5px solid #8E8A83;border-radius:5px;background:#FBF9F4;cursor:pointer;-webkit-appearance:none;appearance:none;transition:background .2s,border-color .2s}
+.fm-agree input:hover{background:#FBF9F4;border-color:var(--c)}
+.fm-agree input:checked{background:var(--c);border-color:var(--c);box-shadow:inset 0 0 0 3px #FBF9F4}
+.fld.bad .fm-agree input{border-color:#D23B0F;background:#FBEDE6}
+.fld.bad .fm-agree{color:#B3320C}
+.fm-vis .fm-num{position:absolute;right:8%;bottom:4%;font:700 clamp(120px,16vw,240px)/.8 var(--body);letter-spacing:-.06em;color:var(--black);pointer-events:none}
+.aud .btn-cream{margin-top:clamp(22px,2.4vw,32px)}
+.fm-closed{align-self:start;padding:clamp(24px,3vw,36px);border-radius:12px;background:#E7E1D4;font-size:17px;line-height:1.55}
+.fm-closed p{margin:0}
 .ct-privacy a:hover,.ct-privacy a:focus-visible{color:var(--black)}
 
 /* privacy policy */

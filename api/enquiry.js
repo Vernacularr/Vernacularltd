@@ -10,16 +10,24 @@ const TO = 'contact@vernacularltd.com';
 const FROM = 'Vernacular Website <website@vernacularltd.com>';
 const SITE = 'https://www.vernacularltd.com';
 const KINDS = { brand: 'Brand enquiry', agency: 'Agency enquiry', creator: 'Creator application', note: 'General note' };
-const MAX_FIELDS = 20, MAX_LABEL = 80, MAX_VALUE = 4000;
+const MAX_FIELDS = 40, MAX_LABEL = 80, MAX_VALUE = 4000;
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const clean = (s, max) => String(s ?? '').replace(/\r\n?/g, '\n').trim().slice(0, max);
 const isEmail = (s) => /^[^\s@<>()]+@[^\s@<>()]+\.[^\s@<>()]+$/.test(s);
 
-// Reads the form's answers into the database's named columns, by their labels on the site.
+// The database's named columns an answer can be filed under (forms built in /team say which).
+const COLUMNS = ['name', 'email', 'phone', 'company', 'role', 'heard_from', 'handle', 'other_handles', 'platform', 'followers', 'location', 'content_type'];
+
+// Reads the form's answers into the database's named columns: by the column a form question names,
+// otherwise by their labels on the site.
 export function extract(rows) {
   const get = (re, test = () => true) => rows.find((r) => re.test(r.label) && test(r.value))?.value || null;
   const emailish = get(/e-?mail/i, isEmail);
+  const keyed = Object.fromEntries(rows.filter((r) => r.key).map((r) => [r.key, r.value]));
+  if (keyed.email && !isEmail(keyed.email)) delete keyed.email;
+  if (keyed.email) keyed.email = keyed.email.toLowerCase();
+  if (rows.some((r) => r.key)) return { ...Object.fromEntries(COLUMNS.map((c) => [c, null])), ...keyed };
   return {
     name: rows.find((r) => /name/i.test(r.label) && !/company|brand/i.test(r.label))?.value || null,
     email: emailish ? emailish.toLowerCase() : null,
@@ -41,7 +49,7 @@ export function readForm(body) {
   if (!kind) return { error: 'Unknown form.' };
   const fields = Array.isArray(body.fields) ? body.fields.slice(0, MAX_FIELDS) : [];
   const rows = fields
-    .map((f) => ({ label: clean(f?.label, MAX_LABEL), value: clean(f?.value, MAX_VALUE) }))
+    .map((f) => ({ label: clean(f?.label, MAX_LABEL), value: clean(f?.value, MAX_VALUE), ...(COLUMNS.includes(f?.key) ? { key: f.key } : {}) }))
     .filter((f) => f.label && f.value);
   if (!rows.length) return { error: 'The form was empty.' };
   return { kind, rows, page: clean(body.page, 200), info: extract(rows) };
