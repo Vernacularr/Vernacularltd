@@ -31,12 +31,23 @@ export default function Insights({ api, me, rights, menuButton }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState(rights.approve ? 'mine' : 'all');
+  const pickedInitial = useRef(false);
   const [kind, setKind] = useState('all'); // all | article | news
   const [picking, setPicking] = useState(false);
   const [openId, setOpenId] = useUrlId();
   const [busy, setBusy] = useState(false);
 
-  const load = async () => { try { setRows(await api.insights.list()); setError(''); } catch (e) { setError(e.message); } };
+  const load = async () => {
+    try {
+      const list = await api.insights.list();
+      setRows(list);
+      setError('');
+      if (!pickedInitial.current && rights.approve && list.length > 0 && !list.some(needsMe)) {
+        setFilter('all');
+      }
+      pickedInitial.current = true;
+    } catch (e) { setError(e.message); }
+  };
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const create = async (news) => {

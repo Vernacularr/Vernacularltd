@@ -45,14 +45,30 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState(firstFilter);
+  const pickedInitial = useRef(false);
   const [q, setQ] = useState('');
   const [openId, setOpenId] = useUrlId();
   // reopen the new-request form after a reload in the same tab
   const [creating, setCreatingState] = useState(() => sessionStorage.getItem('tm-creating') === '1');
   const setCreating = (on) => { if (on) sessionStorage.setItem('tm-creating', '1'); else sessionStorage.removeItem('tm-creating'); setCreatingState(on); };
 
+  const matchFilter = (r, k) => ({
+    review: r.status === 'pending', topay: r.status === 'approved', withmanager: r.status === 'manager', paid: r.status === 'paid', rejected: r.status === 'rejected',
+    mine: r.requested_by === me.email, open: r.requested_by === me.email && OPEN.includes(r.status), team: waitsOnMe(r, me.email), all: true,
+  }[k]);
+
   const load = async () => {
-    try { setRows(await api.requests.list()); setError(''); } catch (e) { setError(e.message); }
+    try {
+      const list = await api.requests.list();
+      setRows(list);
+      setError('');
+      // Avoid landing on an empty "To approve" tab when the user has active open requests
+      if (!pickedInitial.current && list.length > 0 && !list.some((r) => matchFilter(r, firstFilter))) {
+        const fallback = ['review', 'topay', 'open', 'all'].find((k) => filters.some(([fk]) => fk === k) && list.some((r) => matchFilter(r, k)));
+        if (fallback) setFilter(fallback);
+      }
+      pickedInitial.current = true;
+    } catch (e) { setError(e.message); }
   };
   useEffect(() => {
     load();
@@ -108,9 +124,15 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
         <div className="tm-filters">
           <input className="tm-search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search payee, purpose, project, reference…" aria-label="Search requests" />
           <div className="tm-chips" role="group" aria-label="Show">
-            {filters.map(([k, label]) => (
-              <button key={k} type="button" className={`tm-chip${filter === k ? ' on' : ''}`} aria-pressed={filter === k} onClick={() => setFilter(k)}>{label}</button>
-            ))}
+            {filters.map(([k, label]) => {
+              const n = rows ? rows.filter((r) => matchFilter(r, k)).length : 0;
+              return (
+                <button key={k} type="button" className={`tm-chip${filter === k ? ' on' : ''}`} aria-pressed={filter === k} onClick={() => setFilter(k)}>
+                  <span>{label}</span>
+                  {rows && <em>{n}</em>}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -155,8 +177,18 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
         )}
       </main>
 
-      {creating && <NewRequest api={api} me={me} access={access} onClose={() => setCreating(false)} onCreated={(r) => { setRows((rs) => [r, ...(rs || [])]); setCreating(false); setOpenId(r.id); }} />}
-      {open && !creating && <RequestPanel key={open.id} api={api} row={open} me={me} access={access} onChange={patchRow} onClose={() => setOpenId(null)} />}
+      {creating && (
+        <>
+          <div className="tm-panel-backdrop" onClick={() => setCreating(false)} aria-hidden="true" />
+          <NewRequest api={api} me={me} access={access} onClose={() => setCreating(false)} onCreated={(r) => { setRows((rs) => [r, ...(rs || [])]); setCreating(false); setOpenId(r.id); }} />
+        </>
+      )}
+      {open && !creating && (
+        <>
+          <div className="tm-panel-backdrop" onClick={() => setOpenId(null)} aria-hidden="true" />
+          <RequestPanel key={open.id} api={api} row={open} me={me} access={access} onChange={patchRow} onClose={() => setOpenId(null)} />
+        </>
+      )}
     </>
   );
 }

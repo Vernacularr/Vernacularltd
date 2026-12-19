@@ -39,8 +39,8 @@
 .lk-desk-item:not(.heading) .lk-desk-order{padding-top:22px}
 .lk-desk-remove:hover{color:#C64111;border-color:#C64111;background:var(--white)}
 
-.lk-desk-preview{position:sticky;top:16px;display:flex;flex-direction:column;gap:10px}
-.lk-desk-phone{height:min(720px,calc(100vh - 120px));overflow:auto;border:1.5px solid var(--black);border-radius:var(--r);background:#171715;overscroll-behavior:contain}
+.lk-desk-preview{position:sticky;top:76px;display:flex;flex-direction:column;gap:10px}
+.lk-desk-phone{height:min(720px,calc(100dvh - 140px));overflow:auto;border:1px solid var(--line);border-radius:var(--r-md);background:#171715;overscroll-behavior:contain;box-shadow:0 12px 32px -16px rgba(23,23,21,.22)}
 .lk-desk-phone .lk{min-height:100%}
 .lk-desk-preview .lk-desk-help{margin:0}
 

@@ -126,15 +126,41 @@ export default function Team() {
   return <Dashboard api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} insights={team.insights || {}} links={!!team.links} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
 }
 
+function GoogleMark() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true">
+      <path fill="#FFFFFF" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62Z" />
+      <path fill="#FFFFFF" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.71H.96v2.33A9 9 0 0 0 9 18Z" opacity=".92" />
+      <path fill="#FFFFFF" d="M3.97 10.71A5.41 5.41 0 0 1 3.69 9c0-.6.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.04l3.01-2.33Z" opacity=".82" />
+      <path fill="#FFFFFF" d="M9 3.58c1.32 0 2.51.45 3.44 1.35l2.58-2.58C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58Z" opacity=".95" />
+    </svg>
+  );
+}
+
 // Sign in with Google, or with an email and password. Only emails an admin has added can get in either way.
 function SignIn({ api, refused }) {
-  const [mode, setMode] = useState('signin'); // signin | signup | forgot
+  const readMode = () => {
+    const m = new URLSearchParams(window.location.search).get('mode');
+    return m === 'signup' || m === 'forgot' ? m : 'signin';
+  };
+  const [mode, setMode] = useState(readMode); // signin | signup | forgot
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [done, setDone] = useState(''); // a message once an email has been sent
-  const go = (m) => { setMode(m); setErr(''); setDone(''); };
+  const go = (m) => {
+    setMode(m); setErr(''); setDone(''); setShowPw(false);
+    const u = new URL(window.location.href);
+    if (m === 'signin') u.searchParams.delete('mode'); else u.searchParams.set('mode', m);
+    window.history.pushState(null, '', u);
+  };
+  useEffect(() => {
+    const onPop = () => { setMode(readMode()); setErr(''); setDone(''); setShowPw(false); };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -163,28 +189,36 @@ function SignIn({ api, refused }) {
     <Gate title={done ? 'Check your email' : titles[mode]} text={done || texts[mode]}>
       {mode === 'signin' && (
         <>
-          <button className="tm-btn tm-btn-dark" type="button" onClick={() => api.signIn()}>Continue with Google</button>
+          <button className="tm-btn tm-btn-dark" type="button" onClick={() => api.signIn()}>
+            <GoogleMark /><span>Continue with Google</span>
+          </button>
           <div className="tm-or"><span>or use your email</span></div>
         </>
       )}
       {!done && (
         <form className="tm-signin" onSubmit={submit}>
           <label className="fx-field"><span>Email</span>
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" autoFocus /></label>
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" placeholder="name@vernacularltd.com" /></label>
           {mode !== 'forgot' && (
             <label className="fx-field"><span>Password{mode === 'signup' ? ' (at least 8 characters)' : ''}</span>
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={mode === 'signup' ? 8 : undefined}
-                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} /></label>
+              <div className="tm-pw-wrap">
+                <input type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} required minLength={mode === 'signup' ? 8 : undefined}
+                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} />
+                <button type="button" className="tm-pw-toggle" onClick={() => setShowPw((v) => !v)} aria-label={showPw ? 'Hide password' : 'Show password'}>
+                  {showPw ? 'Hide' : 'Show'}
+                </button>
+              </div>
+            </label>
           )}
           {err && <p className="tm-error" role="alert">{err}</p>}
           <button className={`tm-btn${mode === 'signin' ? '' : ' tm-btn-dark'}`} type="submit" disabled={busy}>
-            {busy ? 'One moment…' : { signin: 'Sign in', signup: 'Create account', forgot: 'Email me a link' }[mode]}</button>
+            {busy ? 'One moment…' : { signin: 'Sign in with email', signup: 'Create account', forgot: 'Email me a link' }[mode]}</button>
         </form>
       )}
       <p className="tm-signin-links">
         {mode !== 'signin' && <button type="button" className="tm-link" onClick={() => go('signin')}>Back to sign in</button>}
         {mode === 'signin' && <button type="button" className="tm-link" onClick={() => go('signup')}>New here? Create a password</button>}
-        {mode === 'signin' && <button type="button" className="tm-link" onClick={() => go('forgot')}>Forgot your password?</button>}
+        {mode === 'signin' && <button type="button" className="tm-link" onClick={() => go('forgot')}>Forgot password?</button>}
       </p>
     </Gate>
   );
@@ -192,6 +226,7 @@ function SignIn({ api, refused }) {
 
 function NewPassword({ api, email, onDone }) {
   const [password, setPassword] = useState('');
+  const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const submit = async (e) => {
@@ -203,7 +238,13 @@ function NewPassword({ api, email, onDone }) {
     <Gate title="Set a new password" text={`For ${email}. From now on you can sign in with this email and password.`}>
       <form className="tm-signin" onSubmit={submit}>
         <label className="fx-field"><span>New password (at least 8 characters)</span>
-          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} autoComplete="new-password" autoFocus /></label>
+          <div className="tm-pw-wrap">
+            <input type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} autoComplete="new-password" />
+            <button type="button" className="tm-pw-toggle" onClick={() => setShowPw((v) => !v)} aria-label={showPw ? 'Hide password' : 'Show password'}>
+              {showPw ? 'Hide' : 'Show'}
+            </button>
+          </div>
+        </label>
         {err && <p className="tm-error" role="alert">{err}</p>}
         <button className="tm-btn tm-btn-dark" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save password'}</button>
       </form>
@@ -216,11 +257,17 @@ function Gate({ title, text, children }) {
   return (
     <div className="tm tm-gate">
       <div className="tm-gate-card">
-        <span className="tm-logo" role="img" aria-label="Vernacular" />
-        <h1>{title}</h1>
-        {text && <p>{text}</p>}
-        {children}
+        <div className="tm-gate-top">
+          <a href="/" className="tm-logo light" aria-label="Vernacular — back to vernacularltd.com" />
+          <span className="tm-gate-tag">Team portal</span>
+        </div>
+        <div className="tm-gate-body">
+          <h1>{title}</h1>
+          {text && <p>{text}</p>}
+          {children}
+        </div>
       </div>
+      <a href="/" className="tm-gate-back">← Back to vernacularltd.com</a>
     </div>
   );
 }
@@ -263,14 +310,28 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
   const firstAllowed = VIEWS.find((v) => allowed[v]);
   useEffect(() => { if (access && !allowed[view] && firstAllowed) go(firstAllowed); }, [access, canEnquiries, admin, insights.write, links]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const go = (v, k, id) => {
+  const go = (v, k, id, replace = false) => {
     const u = new URL(window.location.href);
     if (id && v !== 'enquiries') u.searchParams.set('id', id); else u.searchParams.delete('id');
     if (v === 'enquiries') u.searchParams.delete('view'); else u.searchParams.set('view', v);
-    window.history.replaceState(null, '', u);
+    window.history[replace ? 'replaceState' : 'pushState'](null, '', u);
     if (v === 'enquiries' && id) { setKind('all'); setStatus('any'); } // so the linked enquiry is in the list
     setOpenId(v === 'enquiries' ? id || null : null); setView(v); if (k) setKind(k); setNavOpen(false);
   };
+
+  useEffect(() => {
+    const onPop = () => {
+      const p = new URLSearchParams(window.location.search);
+      const v = p.get('view');
+      setView(VIEWS.includes(v) ? v : 'enquiries');
+      setOpenId((!v || v === 'enquiries') ? p.get('id') : null);
+      setNavOpen(false);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') setNavOpen(false); };
+    window.addEventListener('popstate', onPop);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('popstate', onPop); window.removeEventListener('keydown', onKey); };
+  }, []);
 
   const load = async () => {
     try { setRows(await api.list()); setError(''); } catch (e) { setError(e.message); }
@@ -323,63 +384,67 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
   const exportCsv = () => download(`vernacular-${kind === 'all' ? 'enquiries' : kind + 's'}-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(shown));
   const creators = kind === 'creator';
   const title = KINDS.find(([k]) => k === kind)[1];
-  const menuButton = <button type="button" className="tm-menu" aria-label="Show menu" aria-expanded={navOpen} onClick={() => setNavOpen((v) => !v)}><i /></button>;
+  const navItems = [
+    canEnquiries && { id: 'enquiries', label: 'Enquiries', badge: counts.all, title: `${counts.all} not opened yet` },
+    access?.request && { id: 'requests', label: finance || access?.manager ? 'Payment requests' : 'My requests', badge: reqCount, title: finance ? `${reqCount} waiting for you` : `${reqCount} waiting for approval` },
+    access?.invoice && { id: 'invoices', label: 'Invoices' },
+    insights.write && { id: 'insights', label: 'Articles & news' },
+    links && { id: 'links', label: 'Links' },
+    admin && { id: 'people', label: 'Team access' },
+    (finance || admin) && { id: 'activity', label: 'Activity' },
+  ].filter(Boolean);
 
   return (
     <div className={`tm tm-app${navOpen ? ' nav-open' : ''}`}>
-      <aside className="tm-side">
-        <div className="tm-side-top">
-          <span className="tm-logo light" role="img" aria-label="Vernacular" />
-          <span className="tm-side-tag">Team{api.demo ? ' · demo' : ''}</span>
+      <header className="tm-topbar">
+        <div className="tm-topbar-left">
+          <button type="button" className="tm-menu" aria-label="Show menu" aria-expanded={navOpen} onClick={() => setNavOpen((v) => !v)}><i /></button>
+          <button type="button" className="tm-brand-btn" onClick={() => firstAllowed && go(firstAllowed)} aria-label="Vernacular Team home">
+            <span className="tm-logo light" role="img" aria-label="Vernacular" />
+            {api.demo && <span className="tm-demo-badge">demo</span>}
+          </button>
         </div>
-        <nav aria-label="Workspace">
-          {canEnquiries && <span className="tm-nav-label">Enquiries</span>}
-          {canEnquiries && KINDS.map(([k, label]) => {
-            const on = view === 'enquiries' && kind === k;
+
+        <nav className="tm-topbar-nav" aria-label="Workspace">
+          {navItems.map((item) => {
+            const on = view === item.id;
             return (
-              <button key={k} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => go('enquiries', k)}>
-                <span>{label}</span>
-                {counts[k] > 0 && <b title={`${counts[k]} not opened yet`}>{counts[k]}</b>}
+              <button key={item.id} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => go(item.id)}>
+                <span>{item.label}</span>
+                {item.badge > 0 && <b title={item.title}>{item.badge}</b>}
               </button>
             );
           })}
-          {(insights.write || links) && <span className="tm-nav-label">Content</span>}
-          {insights.write && (
-            <button type="button" className={view === 'insights' ? 'on' : ''} aria-current={view === 'insights' ? 'page' : undefined} onClick={() => go('insights')}>
-              <span>Articles and news</span>
-            </button>
-          )}
-          {links && (
-            <button type="button" className={view === 'links' ? 'on' : ''} aria-current={view === 'links' ? 'page' : undefined} onClick={() => go('links')}>
-              <span>Links</span>
-            </button>
-          )}
-          {(access?.request || access?.invoice) && <span className="tm-nav-label">Finance</span>}
-          {access?.request && (
-            <button type="button" className={view === 'requests' ? 'on' : ''} aria-current={view === 'requests' ? 'page' : undefined} onClick={() => go('requests')}>
-              <span>{finance || access?.manager ? 'Payment requests' : 'My requests'}</span>
-              {reqCount > 0 && <b title={finance ? `${reqCount} waiting for you` : `${reqCount} waiting for approval`}>{reqCount}</b>}
-            </button>
-          )}
-          {access?.invoice && (
-            <button type="button" className={view === 'invoices' ? 'on' : ''} aria-current={view === 'invoices' ? 'page' : undefined} onClick={() => go('invoices')}>
-              <span>Invoices</span>
-            </button>
-          )}
-          {(finance || admin) && <span className="tm-nav-label">Admin</span>}
-          {admin && (
-            <button type="button" className={view === 'people' ? 'on' : ''} aria-current={view === 'people' ? 'page' : undefined} onClick={() => go('people')}>
-              <span>Team access</span>
-            </button>
-          )}
-          {(finance || admin) && (
-            <button type="button" className={view === 'activity' ? 'on' : ''} aria-current={view === 'activity' ? 'page' : undefined} onClick={() => go('activity')}>
-              <span>Activity log</span>
-            </button>
-          )}
         </nav>
-        <div className="tm-me">
-          <span>{me.user_metadata?.full_name || me.email}</span>
+
+        <div className="tm-topbar-right">
+          <div className="tm-me-inline">
+            <span>{me.user_metadata?.full_name || who(me.email)}</span>
+            <small>{me.email}</small>
+          </div>
+          <button type="button" className="tm-signout-btn" onClick={() => api.signOut()}>Sign out</button>
+        </div>
+      </header>
+
+      <div className="tm-nav-backdrop" onClick={() => setNavOpen(false)} aria-hidden={!navOpen} />
+      <aside className="tm-mobile-drawer" aria-label="Mobile navigation" aria-hidden={!navOpen}>
+        <div className="tm-mobile-head">
+          <span className="tm-logo light" role="img" aria-label="Vernacular" />
+          <button type="button" className="tm-mobile-close tm-x" aria-label="Close menu" onClick={() => setNavOpen(false)}>×</button>
+        </div>
+        <nav className="tm-mobile-nav">
+          {navItems.map((item) => {
+            const on = view === item.id;
+            return (
+              <button key={item.id} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => go(item.id)}>
+                <span>{item.label}</span>
+                {item.badge > 0 && <b>{item.badge}</b>}
+              </button>
+            );
+          })}
+        </nav>
+        <div className="tm-mobile-foot">
+          <span>{me.user_metadata?.full_name || who(me.email)}</span>
           <small>{me.email}</small>
           <button type="button" className="tm-link" onClick={() => api.signOut()}>Sign out</button>
         </div>
@@ -387,15 +452,14 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
 
       {!access && (view !== 'enquiries' || !canEnquiries) && <main className="tm-main"><p className="tm-empty">Loading…</p></main>}
       {access && !firstAllowed && <main className="tm-main"><p className="tm-empty">You're on the team, but you haven't been given anything to use yet. Ask an admin to tick what you need under Team access.</p></main>}
-      {view === 'requests' && access?.request && <Requests api={api} me={me} access={access} onCount={setReqCount} menuButton={menuButton} />}
-      {view === 'people' && admin && <TeamAccess api={api} me={me} menuButton={menuButton} onChanged={() => { loadAccess(); onTeamChanged(); }} />}
-      {view === 'activity' && (finance || admin) && <Activity api={api} menuButton={menuButton} onOpen={(v, id) => go(v, null, id)} />}
-      {view === 'invoices' && access?.invoice && <Invoices api={api} me={me} menuButton={menuButton} />}
-      {view === 'links' && links && <LinksArea api={api} menuButton={menuButton} />}
-      {view === 'insights' && insights.write && <Insights api={api} me={me} rights={insights} menuButton={menuButton} />}
+      {view === 'requests' && access?.request && <Requests api={api} me={me} access={access} onCount={setReqCount} menuButton={null} />}
+      {view === 'people' && admin && <TeamAccess api={api} me={me} menuButton={null} onChanged={() => { loadAccess(); onTeamChanged(); }} />}
+      {view === 'activity' && (finance || admin) && <Activity api={api} menuButton={null} onOpen={(v, id) => go(v, null, id)} />}
+      {view === 'invoices' && access?.invoice && <Invoices api={api} me={me} menuButton={null} />}
+      {view === 'links' && links && <LinksArea api={api} menuButton={null} />}
+      {view === 'insights' && insights.write && <Insights api={api} me={me} rights={insights} menuButton={null} />}
       {view === 'enquiries' && canEnquiries && <main className="tm-main">
         <header className="tm-head">
-          {menuButton}
           <h1>{title}</h1>
           <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
           <div className="tm-head-actions">
@@ -407,6 +471,14 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
         <div className="tm-filters">
           <input className="tm-search" type="search" value={q} onChange={(e) => setQ(e.target.value)}
             placeholder={creators ? 'Search name, handle, platform, city, content…' : 'Search name, company, email, message…'} aria-label="Search enquiries" />
+          <div className="tm-seg" role="group" aria-label="Enquiry type">
+            {KINDS.map(([k, label]) => (
+              <button key={k} type="button" className={kind === k ? 'on' : ''} aria-pressed={kind === k} onClick={() => setKind(k)}>
+                <span>{k === 'all' ? 'All' : label}</span>
+                {counts[k] > 0 && k !== 'all' && <b>{counts[k]}</b>}
+              </button>
+            ))}
+          </div>
           <div className="tm-chips" role="group" aria-label="Status">
             {STATUS_FILTERS.map(([k, label]) => (
               <button key={k} type="button" className={`tm-chip${status === k ? ' on' : ''}`} aria-pressed={status === k} onClick={() => setStatus(k)}>{label}</button>
@@ -472,7 +544,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
                       <td className="tm-about"><span>{summary(r)}</span></td>
                     </>)}
                     <td><span className={`tm-status s-${r.status}`}>{STATUS_NAME[r.status]}</span></td>
-                    <td className="tm-own">{who(r.assigned_to)}</td>
+                    <td className="tm-own">{who(r.assigned_to) || <span className="fx-none">—</span>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -532,7 +604,9 @@ function Detail({ api, row, members, me, onChange, onDelete, onClose }) {
   const wa = digits ? 'https://wa.me/' + (digits.startsWith('+') ? digits.slice(1) : digits.startsWith('0') ? '234' + digits.slice(1) : digits) : '';
 
   return (
-    <aside className="tm-panel" aria-label={`Enquiry from ${row.name || 'unknown'}`}>
+    <>
+      <div className="tm-panel-backdrop" onClick={onClose} aria-hidden="true" />
+      <aside className="tm-panel" aria-label={`Enquiry from ${row.name || 'unknown'}`}>
       <div className="tm-panel-head">
         <div>
           <span className={`tm-kind k-${row.kind}`}>{KIND_ONE[row.kind]}</span>
@@ -609,6 +683,7 @@ function Detail({ api, row, members, me, onChange, onDelete, onClose }) {
       </section>
 
       <button type="button" className="tm-delete" onClick={remove}>Delete enquiry</button>
-    </aside>
+      </aside>
+    </>
   );
 }
