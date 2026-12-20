@@ -31,7 +31,7 @@ Source of truth: the Figma file "Vernacular handoff (official)", Brand Guideline
 - Wordmark: black on white or Alabaster, white on black, white on orange. Never under 40px tall on screen, with lowercase `"e"` clearspace on all sides.
 
 ## /team specifics
-- **Navigation uses the Command `60px` sticky Eerie Black (`#171715`) top navigation bar (`40px` white wordmark, single-row links with a `2.5px` Orange `#F75115` active underline, mobile slide-over drawer with dimmed backdrop at `≤ 960px`) over a full-width (`max-width: 1360px`) light canvas—never a permanent left sidebar.**
+- **Navigation uses the Command `60px` sticky Eerie Black (`#171715`) top navigation bar (`40px` white wordmark, single-row links with a `2.5px` Orange `#F75115` active underline, mobile slide-over drawer with dimmed backdrop at `≤ 1100px`) over a full-width (`max-width: 1360px`) light canvas—never a permanent left sidebar.**
   Why: wide tables (`Team access`, `Payment requests`) and split editors (`Invoices`, `Articles`, `Links`) need full horizontal width without losing `240px` to a rail.
   <!-- 2026-12-19: "I prefer command" / "looks good push" -->
 - **Page headers & filter bars use the Studio Dark command chrome (`.tm-chrome` + `.tm-well`)**: a compact Eerie Black (`#171715`) band textured with `--pat-dark` carrying the page title, live count/summary, actions, and a recessed `#22221F` command well with borderless search, Alabaster (`#F2EEE3`) active filter tabs, and `@base-ui/react` origin-aware filter popovers (`FilterPopover`, `DateRangePopover` in `src/team/Filters.jsx`) above an uncluttered pure white working surface. Never expose raw bordered `<select>` or `mm/dd/yyyy` `<input type="date">` boxes in toolbars.

@@ -76,7 +76,7 @@ function download(name, text) {
 const Local = import.meta.env.DEV && lazy(async () => {
   const [{ default: W }, { localClient }] = await Promise.all([import('./workspace/Workspace.jsx'), import('./workspace/client.js')]);
   const client = localClient(new URLSearchParams(window.location.search).get('as'));
-  return { default: () => <W client={client} /> };
+  return { default: () => <W client={client} onDashboard={() => window.location.assign('/team?demo')} /> };
 });
 
 export default function Team() {
@@ -151,7 +151,7 @@ function SignedIn() {
     );
   }
   if (ws && client) return <Suspense fallback={<TeamLoader label="Opening the workspace…" />}><Workspace client={client} onDashboard={toDashboard} onSignOut={() => api.signOut()} /></Suspense>;
-  return <Dashboard onWorkspace={client ? toWorkspace : null} api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} insights={team.insights || {}} links={!!team.links} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
+  return <Dashboard onWorkspace={client ? toWorkspace : import.meta.env.DEV && api.demo ? () => window.location.assign('/team?view=workspace&as=chris@vernacularltd.com') : null} api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} insights={team.insights || {}} links={!!team.links} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
 }
 
 function GoogleMark() {

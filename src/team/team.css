@@ -2800,7 +2800,16 @@ body.tm-body {
 .fx-bank b { margin-top: 2px; font-weight: 600; }
 
 /* ── Mobile responsiveness (<= 860px topbar drawer, <= 760px stacked tables) ── */
-@media (max-width: 960px) {
+/* eight links: tighten first, then hand over to the menu before any link is cut off */
+@media (max-width: 1360px) {
+  .tm-topbar-nav { gap: 0; }
+  .tm-topbar-nav button { padding: 0 9px; }
+  .tm-me-inline small { display: none; }
+}
+@media (max-width: 1200px) {
+  .tm-me-inline { display: none; }
+}
+@media (max-width: 1100px) {
   .tm-topbar-nav, .tm-me-inline { display: none; }
   .tm-menu { display: grid; }
   .tm-nav-backdrop {
