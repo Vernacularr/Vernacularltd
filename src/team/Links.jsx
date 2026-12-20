@@ -65,7 +65,7 @@ export default function Links({ api, menuButton, switcher }) {
 
   if (!doc) {
     return (
-      <main className="tm-main">
+      <main className="tm-main tm-padded">
         <header className="tm-head">{menuButton}<h1>Links</h1></header>
         {switcher}
         {err ? <p className="tm-error" role="alert">{err}</p> : <p className="tm-empty">Opening the links page…</p>}
@@ -141,7 +141,7 @@ export default function Links({ api, menuButton, switcher }) {
   const stateWord = !live ? 'Not published yet' : changed ? 'Changes not live yet' : 'Live';
 
   return (
-    <main className="tm-main lk-desk">
+    <main className="tm-main tm-padded lk-desk">
       <header className="tm-head">
         {menuButton}
         <h1>Links</h1>

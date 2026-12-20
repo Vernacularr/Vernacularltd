@@ -96,6 +96,7 @@
   @page{size:A4;margin:0}
   body.tm-print-invoice{background:#fff!important}
   body.tm-print-invoice .tm-topbar,
+  body.tm-print-invoice .tm-chrome,
   body.tm-print-invoice .tm-mobile-drawer,
   body.tm-print-invoice .tm-nav-backdrop,
   body.tm-print-invoice .tm-head,

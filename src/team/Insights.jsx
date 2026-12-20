@@ -3,6 +3,8 @@
 // The rules live in the database (supabase/insights.sql); emails and publishing in api/insights.js.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ago, fmtDate, who, useUrlId } from './shared.js';
+import { FilterPopover } from './Filters.jsx';
+import { ChromeEmblem, EmptyState, SlidingTabs } from './BrandArt.jsx';
 import { readingMinutes } from '../insights/render.js';
 import { TYPES } from '../news/render.js';
 import { isNews, missing, nounOf, pathOf } from '../posts.js';
@@ -74,63 +76,95 @@ export default function Insights({ api, me, rights, menuButton }) {
   const waiting = (rows || []).filter(needsMe).length;
   return (
     <main className="tm-main">
-      <header className="tm-head">
-        {menuButton}
-        <h1>Articles and news</h1>
-        <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
-        <div className="tm-head-actions">
-          <a className="tm-btn" href="/insights" target="_blank" rel="noreferrer">View Insights</a>
-          <a className="tm-btn" href="/news" target="_blank" rel="noreferrer">View News</a>
-            <button type="button" className="tm-btn tm-btn-dark" onClick={() => setPicking((v) => !v)} disabled={busy} aria-expanded={picking}>{busy ? 'Starting…' : 'New'}</button>
-        </div>
-      </header>
-      {picking && <NewMenu onPick={create} onClose={() => setPicking(false)} />}
+      <section className="tm-chrome">
+        <div className="tm-chrome-inner">
+          <div className="tm-chrome-top">
+            <div className="tm-chrome-title">
+              <h1>Articles and news</h1>
+              <p className="tm-chrome-sub">
+                {rows ? <><b>{shown.length}</b> of {rows.length} published &amp; draft stories</> : 'Loading articles and news…'}
+              </p>
+            </div>
+            <div className="tm-chrome-actions">
+              <a className="tm-btn" href="/insights" target="_blank" rel="noreferrer">View Insights</a>
+              <a className="tm-btn" href="/news" target="_blank" rel="noreferrer">View News</a>
+              <button type="button" className="tm-btn tm-btn-dark" onClick={() => setPicking((v) => !v)} disabled={busy} aria-expanded={picking}>{busy ? 'Starting…' : 'New'}</button>
+              <ChromeEmblem illo="camera" accent="#925CF8" label="Articles and news" />
+            </div>
+          </div>
 
-      <div className="tm-filters">
-        <div className="tm-chips" role="group" aria-label="Show">
-          {FILTERS.map(([k, label]) => (
-            <button key={k} type="button" className={`tm-chip${filter === k ? ' on' : ''}`} aria-pressed={filter === k} onClick={() => setFilter(k)}>
-              {k === 'mine' ? (rights.approve ? 'Waiting for you' : 'Needs you') : label}{k === 'mine' && waiting > 0 ? ` (${waiting})` : ''}
-            </button>
-          ))}
+          <div className="tm-well">
+            <SlidingTabs
+              label="Show"
+              value={filter}
+              onChange={setFilter}
+              items={FILTERS.map(([k, label]) => ({
+                key: k,
+                label: k === 'mine' ? (rights.approve ? 'Waiting for you' : 'Needs you') : label,
+                count: k === 'mine' && waiting > 0 ? waiting : null,
+              }))}
+            />
+            <span className="tm-well-div" style={{ marginLeft: 'auto' }} />
+            <div className="tm-well-popovers">
+              <FilterPopover
+                heading="Format"
+                icon="filter"
+                value={kind}
+                defaultValue="all"
+                onChange={setKind}
+                options={SHOW.map(([k, l]) => ({ value: k, label: l }))}
+              />
+            </div>
+          </div>
         </div>
-        <div className="in-seg" role="group" aria-label="Articles or news">
-          {SHOW.map(([k, l]) => <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)}>{l}</button>)}
-        </div>
+      </section>
+
+      <div className="tm-body-wrap">
+        {picking && <NewMenu onPick={create} onClose={() => setPicking(false)} />}
+
+        {error && <p className="tm-error" role="alert">{error}</p>}
+        {!rows && !error && <p className="tm-empty">Loading articles and news…</p>}
+        {rows && !shown.length && (
+          <EmptyState
+            illo={rows.length ? 'magnifier' : 'camera'}
+            accent={rows.length ? '#FDC319' : '#925CF8'}
+            title={rows.length ? (filter === 'mine' ? 'All caught up' : 'Nothing here right now') : 'No articles or news yet'}
+            text={rows.length
+              ? (filter === 'mine' ? 'Nothing is waiting for your review right now.' : 'Switch tabs or format filters to browse other drafts and live stories.')
+              : 'Start a Vernacular Insight or newsroom story with editorial blocks and live cover previews.'}
+            action={rows.length ? (
+              <button type="button" className="tm-btn" onClick={() => { setFilter('all'); setKind('all'); }}>Show all stories</button>
+            ) : (
+              <button type="button" className="tm-btn tm-btn-dark" onClick={() => setPicking(true)}>New story</button>
+            )}
+          />
+        )}
+        {rows && shown.length > 0 && (
+          <div className="tm-table-wrap">
+            <table className="tm-table in-table">
+              <thead><tr><th scope="col">Title</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Last change</th></tr></thead>
+              <tbody>
+                {shown.map((a) => {
+                  const s = standing(a);
+                  return (
+                    <tr key={a.id} onClick={() => setOpenId(a.id)}>
+                      <td className="tm-name">
+                        <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(a.id); }}>{headlineOf(a)}</button>
+                        <small>{(!isNews(a.doc) && a.doc?.author?.name) || who(a.created_by)}{a.live ? ` · ${pathOf(a.doc)}/${a.slug}` : ''}</small>
+                      </td>
+                      <td>{isNews(a.doc)
+                        ? <span className="in-aud" data-type={a.doc.category}>News, {(TYPES[a.doc.category] || 'Launch').toLowerCase()}</span>
+                        : <span className="in-aud" data-aud={a.doc?.audience}>Article, {(AUDIENCE.find(([k]) => k === a.doc?.audience)?.[1] || 'Brands').toLowerCase()}</span>}</td>
+                      <td><span className={`tm-status ${s.cls}`}>{s.word}</span></td>
+                      <td className="tm-when" title={fmtDate(a.updated_at)}>{ago(a.updated_at)}{a.updated_by ? ` by ${who(a.updated_by)}` : ''}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
-
-      {error && <p className="tm-error" role="alert">{error}</p>}
-      {!rows && !error && <p className="tm-empty">Loading articles and news…</p>}
-      {rows && !shown.length && (
-        <div className="tm-empty">
-          <p>{rows.length ? (filter === 'mine' ? 'Nothing is waiting for you.' : 'Nothing here right now.') : 'No articles or news yet.'}</p>
-        </div>
-      )}
-      {rows && shown.length > 0 && (
-        <div className="tm-table-wrap">
-          <table className="tm-table in-table">
-            <thead><tr><th scope="col">Title</th><th scope="col">Type</th><th scope="col">Status</th><th scope="col">Last change</th></tr></thead>
-            <tbody>
-              {shown.map((a) => {
-                const s = standing(a);
-                return (
-                  <tr key={a.id} onClick={() => setOpenId(a.id)}>
-                    <td className="tm-name">
-                      <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(a.id); }}>{headlineOf(a)}</button>
-                      <small>{(!isNews(a.doc) && a.doc?.author?.name) || who(a.created_by)}{a.live ? ` · ${pathOf(a.doc)}/${a.slug}` : ''}</small>
-                    </td>
-                    <td>{isNews(a.doc)
-                      ? <span className="in-aud" data-type={a.doc.category}>News, {(TYPES[a.doc.category] || 'Launch').toLowerCase()}</span>
-                      : <span className="in-aud" data-aud={a.doc?.audience}>Article, {(AUDIENCE.find(([k]) => k === a.doc?.audience)?.[1] || 'Brands').toLowerCase()}</span>}</td>
-                    <td><span className={`tm-status ${s.cls}`}>{s.word}</span></td>
-                    <td className="tm-when" title={fmtDate(a.updated_at)}>{ago(a.updated_at)}{a.updated_by ? ` by ${who(a.updated_by)}` : ''}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
     </main>
   );
 }
@@ -233,7 +267,7 @@ function Editor({ api, me, rights, id, menuButton, onBack, onDeleted }) {
 
   if (!art || !doc) {
     return (
-      <main className="tm-main">
+      <main className="tm-main tm-padded">
         <header className="tm-head">{menuButton}<button type="button" className="tm-btn" onClick={onBack}>Back to the list</button></header>
         {err ? <p className="tm-error" role="alert">{err}</p> : <p className="tm-empty">Opening it…</p>}
       </main>
@@ -301,7 +335,7 @@ function Editor({ api, me, rights, id, menuButton, onBack, onDeleted }) {
   const mine = art.created_by === me.email || art.submitted_by === me.email;
 
   return (
-    <main className="tm-main in-main">
+    <main className="tm-main tm-padded in-main">
       <header className="tm-head in-head">
         {menuButton}
         <button type="button" className="tm-btn" onClick={back}>Back to the list</button>

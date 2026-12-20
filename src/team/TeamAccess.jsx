@@ -2,7 +2,10 @@
 // Enquiries, Content, Links, Line manager and Admin live on the team list; money rights live in finance_access.
 // Uses compact role summary rows + a grouped slide-over permissions drawer (zero overflow on desktop & mobile).
 import { useEffect, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { fmtDate, who } from './shared.js';
+import { SearchIcon } from './Filters.jsx';
+import { ChromeEmblem, HoldButton } from './BrandArt.jsx';
 
 const FIN = ['can_request', 'can_approve', 'can_pay', 'can_invoice'];
 const TEAM = ['can_enquiries', 'can_write_insights', 'can_approve_insights', 'can_edit_links', 'is_line_manager', 'is_admin'];
@@ -142,13 +145,13 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
   };
 
   const remove = async (a) => {
-    if (!window.confirm(`Remove ${a.email} from the team? They won't be able to sign in to the dashboard any more.`)) return;
     setErr(''); setBusy(a.email);
     try {
       if (fin[a.email]) await api.access.remove(a.email);
       await api.team.remove(a.email);
       if (openEmail === a.email) setOpenEmail(null);
       await load();
+      toast.success(`Removed ${who(a.email)}`);
     } catch (e) { setErr(e.message); await load(); }
     setBusy('');
   };
@@ -163,96 +166,125 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
   return (
     <>
       <main className="tm-main">
-        <header className="tm-head">
-          {menuButton}
-          <h1>Team access</h1>
-          <span className="tm-count">{team ? `${team.length} ${team.length === 1 ? 'person' : 'people'}` : ''}</span>
-        </header>
+        <section className="tm-chrome">
+          <div className="tm-chrome-inner">
+            <div className="tm-chrome-top">
+              <div className="tm-chrome-title">
+                <h1>Team access</h1>
+                <p className="tm-chrome-sub">
+                  {team ? <><b>{team.length}</b> {team.length === 1 ? 'person' : 'people'} · click any person to manage workspace and finance access</> : 'Loading team…'}
+                </p>
+              </div>
+              <div className="tm-chrome-actions">
+                <ChromeEmblem illo="megaphone" accent="#F75115" label="Team access" />
+              </div>
+            </div>
 
-        <p className="tm-intro">Only people listed here can sign in. Click any person to manage their workspace and finance permissions.</p>
-
-        <div className="tm-filters">
-          <form className="tm-add-person" onSubmit={add} style={{ flex: '1 1 320px' }}>
-            <input className="tm-input-plain" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Add Google email (e.g. name@vernacularltd.com)" aria-label="Email to add" />
-            <button className="tm-btn tm-btn-dark" type="submit" disabled={!email.trim() || busy === 'add'}>{busy === 'add' ? 'Adding…' : 'Give access'}</button>
-          </form>
-          {team && team.length > 6 && (
-            <input className="tm-search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter people…" aria-label="Filter team members" style={{ maxWidth: 260 }} />
-          )}
-        </div>
-
-        {err && <p className="tm-error" role="alert">{err}</p>}
-        {!team && !err && <p className="tm-empty">Loading…</p>}
-
-        {team && (
-          <div className="tm-table-wrap">
-            <table className="tm-table">
-              <thead>
-                <tr>
-                  <th scope="col">Person</th>
-                  <th scope="col">Access & roles</th>
-                  <th scope="col">Added</th>
-                  <th scope="col" className="tm-end">Manage</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((a) => {
-                  const chips = summarizeRoles(a, fin[a.email]);
-                  return (
-                    <tr key={a.email} className={openEmail === a.email ? 'on' : ''} onClick={() => setOpenEmail(a.email)}>
-                      <td className="tm-name">
-                        <button type="button" onClick={(e) => { e.stopPropagation(); setOpenEmail(a.email); }}>
-                          {who(a.email)}{a.email === me.email ? ' (you)' : ''}
-                        </button>
-                        <small title={a.email}>{a.email}</small>
-                      </td>
-                      <td>
-                        <div className="tm-role-chips">
-                          {chips.length ? chips.map((c) => (
-                            <span key={c.label} className={`tm-role-chip${c.accent ? ' accent' : ''}`}>
-                              {c.color && <i style={{ background: c.color }} />}
-                              {c.label}
-                            </span>
-                          )) : <span className="fx-none">No areas enabled yet</span>}
-                        </div>
-                      </td>
-                      <td className="tm-when">
-                        {fmtDate(a.added_at)}
-                        {a.added_by && a.added_by !== 'setup' && <small>by {who(a.added_by)}</small>}
-                      </td>
-                      <td className="tm-end">
-                        <button type="button" className="tm-btn" style={{ height: 30, padding: '0 10px', fontSize: 12.5 }} onClick={(e) => { e.stopPropagation(); setOpenEmail(a.email); }}>
-                          Edit access
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <div className="tm-well">
+              <form onSubmit={add} style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 320px', minWidth: 0, flexWrap: 'wrap' }}>
+                <div className="tm-well-search" style={{ flex: '1 1 220px' }}>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Add Google email (e.g. name@vernacularltd.com)"
+                    aria-label="Email to add"
+                  />
+                </div>
+                <button className="tm-btn tm-btn-dark" style={{ height: 32, padding: '0 12px', fontSize: 13 }} type="submit" disabled={!email.trim() || busy === 'add'}>
+                  {busy === 'add' ? 'Adding…' : 'Give access'}
+                </button>
+              </form>
+              {team && team.length > 6 && (
+                <>
+                  <span className="tm-well-div" />
+                  <div className="tm-well-search" style={{ flex: '0 1 240px' }}>
+                    <SearchIcon />
+                    <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter people…" aria-label="Filter team members" />
+                  </div>
+                </>
+              )}
+            </div>
           </div>
-        )}
+        </section>
 
-        <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 6 }}>
-          {team && approvers === 0 && <p className="fx-hint">Nobody can approve payment requests yet. Enable "Approve payments" for someone.</p>}
-          {team && approvers === 1 && <p className="fx-hint">With one approver, their own requests can't be approved. Enable "Approve payments" for a second person.</p>}
-          {team && managers === 0 && <p className="fx-hint">Nobody is a line manager yet, so nobody else can request payment. Enable "Line manager" for first-step approvers.</p>}
-          {team && payers === 0 && <p className="fx-hint">Nobody can pay approved requests yet. Enable "Pay & upload receipts" for finance.</p>}
+        <div className="tm-body-wrap">
+          {err && <p className="tm-error" role="alert">{err}</p>}
+          {!team && !err && <p className="tm-empty">Loading…</p>}
+
+          {team && (
+            <div className="tm-table-wrap">
+              <table className="tm-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Person</th>
+                    <th scope="col">Access & roles</th>
+                    <th scope="col">Added</th>
+                    <th scope="col" className="tm-end">Manage</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((a) => {
+                    const chips = summarizeRoles(a, fin[a.email]);
+                    return (
+                      <tr key={a.email} className={openEmail === a.email ? 'on' : ''} onClick={() => setOpenEmail(a.email)}>
+                        <td className="tm-name">
+                          <button type="button" onClick={(e) => { e.stopPropagation(); setOpenEmail(a.email); }}>
+                            {who(a.email)}{a.email === me.email ? ' (you)' : ''}
+                          </button>
+                          <small title={a.email}>{a.email}</small>
+                        </td>
+                        <td>
+                          <div className="tm-role-chips">
+                            {chips.length ? chips.map((c) => (
+                              <span key={c.label} className={`tm-role-chip${c.accent ? ' accent' : ''}`}>
+                                {c.color && <i style={{ background: c.color }} />}
+                                {c.label}
+                              </span>
+                            )) : <span className="fx-none">No areas enabled yet</span>}
+                          </div>
+                        </td>
+                        <td className="tm-when">
+                          {fmtDate(a.added_at)}
+                          {a.added_by && a.added_by !== 'setup' && <small>by {who(a.added_by)}</small>}
+                        </td>
+                        <td className="tm-end">
+                          <button type="button" className="tm-btn" style={{ height: 30, padding: '0 10px', fontSize: 12.5 }} onClick={(e) => { e.stopPropagation(); setOpenEmail(a.email); }}>
+                            Edit access
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {team && approvers === 0 && <p className="fx-hint">Nobody can approve payment requests yet. Enable "Approve payments" for someone.</p>}
+            {team && approvers === 1 && <p className="fx-hint">With one approver, their own requests can't be approved. Enable "Approve payments" for a second person.</p>}
+            {team && managers === 0 && <p className="fx-hint">Nobody is a line manager yet, so nobody else can request payment. Enable "Line manager" for first-step approvers.</p>}
+            {team && payers === 0 && <p className="fx-hint">Nobody can pay approved requests yet. Enable "Pay & upload receipts" for finance.</p>}
+          </div>
         </div>
       </main>
 
       {active && (
         <>
           <div className="tm-panel-backdrop" onClick={() => setOpenEmail(null)} aria-hidden="true" />
-          <aside className="tm-panel" aria-label={`Permissions for ${active.email}`}>
-            <div className="tm-panel-head">
-              <div>
-                <span className="tm-label">Team permissions</span>
-                <h2>{who(active.email)}{active.email === me.email ? ' (you)' : ''}</h2>
-                <p>{active.email}</p>
+          <aside className="tm-panel fx-panel" aria-label={`Permissions for ${active.email}`}>
+            <header className="fx-panel-hero fx-panel-hero-compact">
+              <div className="fx-panel-top">
+                <span className="fx-panel-eyebrow">
+                  <i aria-hidden="true" />
+                  Team permissions
+                </span>
+                <button ref={closeRef} type="button" className="fx-panel-x" onClick={() => setOpenEmail(null)} aria-label="Close">×</button>
               </div>
-              <button ref={closeRef} type="button" className="tm-x" onClick={() => setOpenEmail(null)} aria-label="Close">×</button>
-            </div>
+              <h2>{who(active.email)}{active.email === me.email ? ' (you)' : ''}</h2>
+              <p className="fx-panel-meta">{active.email}</p>
+            </header>
 
             {err && <p className="tm-error" role="alert">{err}</p>}
 
@@ -281,9 +313,12 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
               </div>
             ))}
 
-            <button type="button" className="tm-delete" disabled={busy === active.email} onClick={() => remove(active)}>
-              Remove {who(active.email)} from the team
-            </button>
+            <HoldButton
+              label={`Remove ${who(active.email)} from the team`}
+              holdingLabel="Keep holding to remove…"
+              disabled={busy === active.email}
+              onConfirm={() => remove(active)}
+            />
           </aside>
         </>
       )}

@@ -34,9 +34,9 @@ Source of truth: the Figma file "Vernacular handoff (official)", Brand Guideline
 - **Navigation uses the Command `60px` sticky Eerie Black (`#171715`) top navigation bar (`40px` white wordmark, single-row links with a `2.5px` Orange `#F75115` active underline, mobile slide-over drawer with dimmed backdrop at `≤ 960px`) over a full-width (`max-width: 1360px`) light canvas—never a permanent left sidebar.**
   Why: wide tables (`Team access`, `Payment requests`) and split editors (`Invoices`, `Articles`, `Links`) need full horizontal width without losing `240px` to a rail.
   <!-- 2026-12-19: "I prefer command" / "looks good push" -->
-- **Page headers are compact light editorial headers on white (`Outfit` Bold sentence-case title, inline count, right-aligned actions, `1.5px` Eerie Black bottom rule)—never a `148px` dark hero band.**
-  Why: keeps data above the fold on laptops, fixes low-contrast badges/disabled buttons on dark headers, and eliminates header wrapping.
-  <!-- 2026-12-19: "I prefer command" / "looks good push" -->
+- **Page headers & filter bars use the Studio Dark command chrome (`.tm-chrome` + `.tm-well`)**: a compact Eerie Black (`#171715`) band textured with `--pat-dark` carrying the page title, live count/summary, actions, and a recessed `#22221F` command well with borderless search, Alabaster (`#F2EEE3`) active filter tabs, and `@base-ui/react` origin-aware filter popovers (`FilterPopover`, `DateRangePopover` in `src/team/Filters.jsx`) above an uncluttered pure white working surface. Never expose raw bordered `<select>` or `mm/dd/yyyy` `<input type="date">` boxes in toolbars.
+  Why: separates controls from data, eliminates the boxed "AI CRUD" feel, and gives `/team` an unmistakable Vernacular studio identity.
+  <!-- 2026-12-20: "see this boxes and all is what makes the design even look more ai... i like studio dark can this across team ui" -->
 - **Detail and editor panels (`.tm-panel`) always render as right-hand overlay sheets with a dimmed clickable backdrop (`Esc` to close)—never as a 3rd grid column that squeezes the main table.**
   Why: squeezing `<main>` wraps header actions, breaks filter tab bars, and triggers horizontal table overflow.
 - **Sign-in uses a two-zone white card (`8px` radius, `1px` `#E4E0D5` border) on an Alabaster (`#F2EEE3`) stage with `--pat-alabaster`, an Eerie Black top strip (`--pat-dark`, `40px` white wordmark linked to `/`), a password Show/Hide toggle, and an Orange (`#F75115`) primary CTA (`#C64111` hover).**

@@ -55,19 +55,88 @@ export function readForm(body) {
   return { kind, rows, page: clean(body.page, 200), info: extract(rows) };
 }
 
+const C = {
+  black: '#171715', white: '#FFFFFF', alabaster: '#F2EEE3', well: '#FAF8F3',
+  orange: '#F75115', cyan: '#10D1EB', purple: '#925CF8', yellow: '#FDC319',
+  ink: '#45433F', mute: '#6E6B64', line: '#E6E2D8',
+  step1: '#242320', step2: '#2C2B28', step3: '#353430',
+};
+const KIND_COLOR = { brand: C.orange, agency: C.cyan, creator: C.purple, note: C.yellow };
+const FONT = "'Outfit',Arial,Helvetica,sans-serif";
+const fill = (c) => `background-color:${c};background-image:linear-gradient(${c},${c})`;
+
+function stepMark() {
+  const cols = [15, 18, 36, 21];
+  const grid = [
+    [null, null, null, C.orange],
+    [null, null, C.step3, null],
+    [null, C.step2, null, null],
+    [C.step1, null, null, null],
+  ];
+  return `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${grid.map((row) =>
+    `<tr>${row.map((c, i) => `<td width="${cols[i]}" height="18" style="width:${cols[i]}px;height:18px;padding:0;font-size:0;line-height:0;${c ? fill(c) : ''}">&nbsp;</td>`).join('')}</tr>`).join('')}</table>`;
+}
+
 export function buildEmail({ kind, rows, page, info }, id) {
   const subject = `${KINDS[kind]} from ${info.name || 'Someone'}`.slice(0, 150);
   const link = id ? `${SITE}/team?id=${id}` : '';
   const text = `${KINDS[kind]} from the website\n${page ? `Page: ${page}\n` : ''}${link ? `Open in the team dashboard: ${link}\n` : ''}\n` +
     rows.map((r) => `${r.label}:\n${r.value}\n`).join('\n');
-  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1b1b1a">
-<p style="margin:0 0 4px;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#f7561b">${esc(KINDS[kind])}</p>
-${page ? `<p style="margin:0 0 18px;font-size:12px;color:#8e8a83">Sent from ${esc(page)}</p>` : ''}
-<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:640px">
-${rows.map((r) => `<tr><td style="padding:10px 16px 10px 0;vertical-align:top;color:#8e8a83;white-space:nowrap;border-top:1px solid #eee">${esc(r.label)}</td><td style="padding:10px 0;border-top:1px solid #eee;white-space:pre-wrap">${esc(r.value)}</td></tr>`).join('\n')}
+
+  const kColor = KIND_COLOR[kind] || C.orange;
+  const square = `<span style="display:inline-block;width:8px;height:8px;${fill(kColor)};vertical-align:middle;margin-right:8px"></span>`;
+  const subParts = [info.company, info.email, page ? `Sent from ${page}` : null].filter(Boolean);
+
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+u + .body .gm-screen{background:#000;mix-blend-mode:screen}
+u + .body .gm-diff{background:#000;mix-blend-mode:difference}
+</style></head>
+<body class="body" style="margin:0;padding:0;background:${C.alabaster}">
+<div style="display:none;max-height:0;overflow:hidden">${esc(KINDS[kind])} from ${esc(info.name || 'the website')}${info.company ? ` (${esc(info.company)})` : ''}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:${C.alabaster}">
+<tr><td align="center" style="padding:28px 10px">
+<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};border:1px solid ${C.line};border-radius:8px;overflow:hidden;font-family:${FONT};color:${C.black}">
+
+<tr><td bgcolor="${C.black}" style="${fill(C.black)};padding:0">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+    <td style="padding:24px 20px 24px 28px;vertical-align:bottom">
+      <img src="${SITE}/img/wordmark.png" width="166" height="40" alt="Vernacular" style="display:block;width:166px;height:40px;border:0">
+      <div class="gm-screen" style="margin-top:8px"><div class="gm-diff" style="font-size:13px;line-height:18px;color:#A8A49B;font-family:${FONT}">Website enquiry</div></div>
+    </td>
+    <td align="right" style="padding:0;vertical-align:bottom">${stepMark()}</td>
+  </tr></table>
+</td></tr>
+
+<tr><td style="padding:28px 28px 0">
+  <div style="font-size:13px;line-height:18px;font-weight:600;color:${C.black}">${square}${esc(KINDS[kind])}</div>
+  <div style="margin-top:12px;font-size:28px;line-height:34px;font-weight:700;letter-spacing:-0.8px;color:${C.black}">${esc(info.name || 'New submission')}</div>
+  ${subParts.length ? `<div style="margin-top:6px;font-size:14px;line-height:20px;color:${C.mute}">${subParts.map(esc).join(' &middot; ')}</div>` : ''}
+</td></tr>
+
+<tr><td style="padding:22px 28px 0">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border-top:1.5px solid ${C.black}">
+  ${rows.map((r) => `<tr>
+    <td style="padding:11px 16px 11px 0;border-bottom:1px solid ${C.line};vertical-align:top;width:34%;font-size:13.5px;line-height:20px;color:${C.mute}">${esc(r.label)}</td>
+    <td style="padding:11px 0;border-bottom:1px solid ${C.line};vertical-align:top;font-size:13.5px;line-height:20px;color:${C.black};white-space:pre-wrap;word-break:break-word">${esc(r.value)}</td></tr>`).join('\n')}
+  </table>
+</td></tr>
+
+${link ? `<tr><td style="padding:26px 28px 32px">
+  <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+    <td bgcolor="${C.orange}" style="${fill(C.orange)};border-radius:5px"><a href="${esc(link)}" style="${fill(C.orange)};border-radius:5px;display:inline-block;padding:13px 22px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none"><span class="gm-screen"><span class="gm-diff" style="color:${C.white}">Open in /team</span></span></a></td>
+  </tr></table>
+</td></tr>` : '<tr><td style="height:28px;font-size:0;line-height:0">&nbsp;</td></tr>'}
+
+<tr><td style="background:${C.well};padding:16px 28px;border-top:1px solid ${C.line}">
+  <div style="font-size:12px;line-height:18px;color:${C.mute}">Sent by vernacularltd.com${info.email ? ` &middot; Reply directly to reach ${esc(info.name || info.email)}.` : '.'}</div>
+</td></tr>
+
 </table>
-${link ? `<p style="margin:22px 0 0"><a href="${esc(link)}" style="display:inline-block;background:#1b1b1a;color:#f2eee4;text-decoration:none;padding:10px 16px;border-radius:6px;font-size:14px">Open in the team dashboard</a></p>` : ''}
-</div>`;
+</td></tr></table>
+</body></html>`;
   return { from: FROM, to: [TO], subject, text, html, ...(info.email ? { reply_to: info.email } : {}) };
 }
 

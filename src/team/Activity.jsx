@@ -2,6 +2,8 @@
 // approvers only. Entries can't be edited or deleted by anyone.
 import { useEffect, useMemo, useState } from 'react';
 import { who, initialOf } from './shared.js';
+import { DateRangePopover, FilterPopover, SearchIcon } from './Filters.jsx';
+import { ChromeEmblem, EmptyState, SlidingTabs } from './BrandArt.jsx';
 
 const AREAS = [['all', 'Everything'], ['request', 'Payment requests'], ['invoice', 'Invoices'], ['access', 'Access'], ['enquiry', 'Enquiries']];
 const TAG = {
@@ -80,65 +82,123 @@ export default function Activity({ api, menuButton, onOpen }) {
   };
   const target = { request: 'requests', invoice: 'invoices', enquiry: 'enquiries' };
 
+  const actorCounts = useMemo(() => {
+    const c = { anyone: (rows || []).length };
+    for (const r of rows || []) c[r.actor] = (c[r.actor] || 0) + 1;
+    return c;
+  }, [rows]);
+
   return (
     <main className="tm-main">
-      <header className="tm-head">
-        {menuButton}
-        <h1>Activity log</h1>
-        <span className="tm-count">{rows ? `${shown.length} ${shown.length === 1 ? 'entry' : 'entries'}` : ''}</span>
-        <div className="tm-head-actions">
-          <button type="button" className="tm-btn" onClick={() => load(false)}>Refresh</button>
-          <button type="button" className="tm-btn tm-btn-dark" onClick={exportCsv} disabled={!shown.length}>Export CSV</button>
+      <section className="tm-chrome">
+        <div className="tm-chrome-inner">
+          <div className="tm-chrome-top">
+            <div className="tm-chrome-title">
+              <h1>Activity log</h1>
+              <p className="tm-chrome-sub">
+                {rows ? <><b>{shown.length}</b> {shown.length === 1 ? 'entry' : 'entries'} · immutable audit record</> : 'Loading activity…'}
+              </p>
+            </div>
+            <div className="tm-chrome-actions">
+              <button type="button" className="tm-btn" onClick={() => load(false)}>Refresh</button>
+              <button type="button" className="tm-btn tm-btn-dark" onClick={exportCsv} disabled={!shown.length}>Export CSV</button>
+              <ChromeEmblem illo="clipboard" accent="#10D1EB" label="Activity log" />
+            </div>
+          </div>
+
+          <div className="tm-well">
+            <div className="tm-well-search">
+              <SearchIcon />
+              <input
+                type="search"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Search names, references, amounts…"
+                aria-label="Search the log"
+              />
+            </div>
+            <span className="tm-well-div" />
+            <SlidingTabs
+              label="Area"
+              value={area}
+              onChange={setArea}
+              items={AREAS.map(([k, label]) => ({ key: k, label }))}
+            />
+            <span className="tm-well-div" />
+            <div className="tm-well-popovers">
+              <FilterPopover
+                heading="Filter by person"
+                icon="user"
+                value={actor}
+                defaultValue="anyone"
+                showAvatar
+                onChange={setActor}
+                options={[
+                  { value: 'anyone', label: 'Anyone', count: actorCounts.anyone },
+                  ...actors.map((a) => ({
+                    value: a,
+                    label: actorName(a),
+                    sub: a === 'website' ? 'Public forms' : a,
+                    count: actorCounts[a] || 0,
+                    web: a === 'website',
+                  })),
+                ]}
+              />
+              <DateRangePopover
+                from={from}
+                to={to}
+                onChange={(f, t) => { setFrom(f); setTo(t); }}
+              />
+            </div>
+          </div>
         </div>
-      </header>
-      <p className="ac-intro">Every request, approval, payment, invoice, access change and enquiry change, with who did it. Entries can't be edited or deleted.</p>
+      </section>
 
-      <div className="tm-filters">
-        <input className="tm-search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search names, references, amounts…" aria-label="Search the log" />
-        <div className="tm-chips" role="group" aria-label="Area">
-          {AREAS.map(([k, label]) => (
-            <button key={k} type="button" className={`tm-chip${area === k ? ' on' : ''}`} aria-pressed={area === k} onClick={() => setArea(k)}>{label}</button>
-          ))}
-        </div>
-        <label className="tm-owner"><span>Who</span>
-          <select value={actor} onChange={(e) => setActor(e.target.value)}>
-            <option value="anyone">Anyone</option>
-            {actors.map((a) => <option key={a} value={a}>{actorName(a)}</option>)}
-          </select>
-        </label>
-        <label className="tm-owner"><span>From</span><input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="ac-date" /></label>
-        <label className="tm-owner"><span>To</span><input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="ac-date" /></label>
-      </div>
+      <div className="tm-body-wrap">
+        {error && <p className="tm-error" role="alert">Couldn't load the log: {error}</p>}
+        {!rows && !error && <p className="tm-empty">Loading…</p>}
+        {rows && !shown.length && (
+          <EmptyState
+            illo={rows.length ? 'magnifier' : 'clipboard'}
+            accent={rows.length ? '#FDC319' : '#10D1EB'}
+            title={rows.length ? 'Nothing matches these filters' : 'No activity recorded yet'}
+            text={rows.length
+              ? 'Reset the date range, person, or area filter to see the full audit trail.'
+              : 'Actions across enquiries, payment requests, invoices, and team access appear here automatically.'}
+            action={rows.length ? (
+              <button type="button" className="tm-btn" onClick={() => { setArea('all'); setActor('anyone'); setQ(''); setFrom(''); setTo(''); }}>
+                Reset filters
+              </button>
+            ) : null}
+          />
+        )}
 
-      {error && <p className="tm-error" role="alert">Couldn't load the log: {error}</p>}
-      {!rows && !error && <p className="tm-empty">Loading…</p>}
-      {rows && !shown.length && <p className="tm-empty">{rows.length ? 'Nothing matches these filters.' : 'Nothing has happened yet. Actions appear here as soon as people use the dashboard.'}</p>}
-
-      {groups.map((g) => (
-        <section key={g.label} className="ac-day" aria-label={g.label}>
-          <h2>{g.label}</h2>
-          <ol className="ac-list">
-            {g.items.map((r) => {
-              const [tag, cls] = TAG[r.action] || [r.action, ''];
-              const canOpen = target[r.area] && r.subject_id && !GONE.includes(r.action);
-              return (
-                <li key={r.id}>
-                  <time dateTime={r.at} title={new Date(r.at).toLocaleString('en-GB')}>{time(r.at)}</time>
-                  <span className={`ac-who${r.actor === 'website' ? ' web' : ''}`} aria-hidden="true">{initialOf(actorName(r.actor))}</span>
-                  <div className="ac-body">
-                    <p><b title={r.actor}>{actorName(r.actor)}</b> <span className={`tm-status ${cls}`}>{tag}</span></p>
-                    <p className="ac-sum">{r.summary}</p>
+        {groups.map((g) => (
+          <section key={g.label} className="ac-day" aria-label={g.label}>
+            <h2>{g.label}</h2>
+            <ol className="ac-list">
+              {g.items.map((r) => {
+                const [tag, cls] = TAG[r.action] || [r.action, ''];
+                const canOpen = target[r.area] && r.subject_id && !GONE.includes(r.action);
+                return (
+                  <li key={r.id}>
+                    <time dateTime={r.at} title={new Date(r.at).toLocaleString('en-GB')}>{time(r.at)}</time>
+                    <span className={`ac-who${r.actor === 'website' ? ' web' : ''}`} aria-hidden="true">{initialOf(actorName(r.actor))}</span>
+                    <div className="ac-body">
+                      <p><b title={r.actor}>{actorName(r.actor)}</b> <span className={`tm-status ${cls}`}>{tag}</span></p>
+                      <p className="ac-sum">{r.summary}</p>
+                    </div>
                     {r.subject && (canOpen
-                      ? <button type="button" className="tm-link ac-subject" onClick={() => onOpen(target[r.area], r.subject_id)}>{r.subject}</button>
-                      : <span className="ac-subject">{r.subject}</span>)}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        </section>
-      ))}
-      {more && <button type="button" className="tm-btn ac-more" onClick={() => load(true)}>Load older entries</button>}
+                      ? <button type="button" className="tm-link ac-subject" title={r.subject} onClick={() => onOpen(target[r.area], r.subject_id)}>{r.subject}</button>
+                      : <span className="ac-subject" title={r.subject}>{r.subject}</span>)}
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
+        ))}
+        {more && <button type="button" className="tm-btn ac-more" onClick={() => load(true)}>Load older entries</button>}
+      </div>
     </main>
   );
 }

@@ -1,8 +1,11 @@
 // Vernacular team dashboard (/team): every enquiry sent through the website, with status,
 // owner, tags, notes, creator details for campaign shortlists, and CSV export.
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Toaster, toast } from 'sonner';
 import { getApi } from './api.js';
 import { fmtDate, ago, who, badgeCount } from './shared.js';
+import { FilterPopover, SearchIcon } from './Filters.jsx';
+import { ChromeEmblem, EmptyState, HoldButton, SignInShowcase, SlidingTabs, useSlideIndicator } from './BrandArt.jsx';
 import Requests, { waitingOn } from './Requests.jsx';
 import Invoices from './Invoices.jsx';
 import Activity from './Activity.jsx';
@@ -188,7 +191,7 @@ function SignIn({ api, refused }) {
   };
 
   return (
-    <Gate title={done ? 'Check your email' : titles[mode]} text={done || texts[mode]}>
+    <Gate mode={mode} title={done ? 'Check your email' : titles[mode]} text={done || texts[mode]}>
       {mode === 'signin' && (
         <>
           <button className="tm-btn tm-btn-dark" type="button" onClick={() => api.signIn()}>
@@ -273,21 +276,24 @@ function TeamLoader({ label = 'Loading…' }) {
   );
 }
 
-function Gate({ title, text, children }) {
+function Gate({ title, text, mode = 'signin', children }) {
   return (
     <div className="tm tm-gate">
-      <div className="tm-gate-card">
-        <div className="tm-gate-top">
-          <a href="/" className="tm-logo light" aria-label="Vernacular — back to vernacularltd.com" />
-          <span className="tm-gate-tag">Team portal</span>
+      <SignInShowcase mode={mode} />
+      <div className="tm-gate-side">
+        <div className="tm-gate-card">
+          <div className="tm-gate-top">
+            <a href="/" className="tm-logo light" aria-label="Vernacular — back to vernacularltd.com" />
+            <span className="tm-gate-tag">Team studio</span>
+          </div>
+          <div className="tm-gate-body" key={title}>
+            <h1>{title}</h1>
+            {text && <p>{text}</p>}
+            {children}
+          </div>
         </div>
-        <div className="tm-gate-body">
-          <h1>{title}</h1>
-          {text && <p>{text}</p>}
-          {children}
-        </div>
+        <a href="/" className="tm-gate-back">← Back to vernacularltd.com</a>
       </div>
-      <a href="/" className="tm-gate-back">← Back to vernacularltd.com</a>
     </div>
   );
 }
@@ -316,6 +322,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
   const [navOpen, setNavOpen] = useState(false);
   const [access, setAccess] = useState(null); // null while checking
   const [reqCount, setReqCount] = useState(0);
+  const navRef = useRef(null);
   const finance = !!(access?.approve || access?.pay); // approvers and payers see every request
 
   // Finance is only shown to people given access. Approvers and payers see every request; others see their own.
@@ -413,6 +420,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
     admin && { id: 'people', label: 'Team access' },
     (finance || admin) && { id: 'activity', label: 'Activity' },
   ].filter(Boolean);
+  const navGlide = useSlideIndicator(navRef, `${view}:${navItems.length}:${reqCount}:${counts.all}`);
 
   return (
     <div className={`tm tm-app${navOpen ? ' nav-open' : ''}`}>
@@ -425,7 +433,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
           </button>
         </div>
 
-        <nav className="tm-topbar-nav" aria-label="Workspace">
+        <nav ref={navRef} className="tm-topbar-nav has-glide" aria-label="Workspace">
           {navItems.map((item) => {
             const on = view === item.id;
             return (
@@ -435,6 +443,15 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
               </button>
             );
           })}
+          <span
+            className={`tm-nav-glide${navGlide.animate ? ' is-anim' : ''}`}
+            aria-hidden="true"
+            style={{
+              opacity: navGlide.visible ? 1 : 0,
+              width: `${navGlide.width}px`,
+              transform: `translate3d(${navGlide.left}px, 0, 0)`,
+            }}
+          />
         </nav>
 
         <div className="tm-topbar-right">
@@ -479,101 +496,150 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
       {view === 'links' && links && <LinksArea api={api} menuButton={null} />}
       {view === 'insights' && insights.write && <Insights api={api} me={me} rights={insights} menuButton={null} />}
       {view === 'enquiries' && canEnquiries && <main className="tm-main">
-        <header className="tm-head">
-          <h1>{title}</h1>
-          <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
-          <div className="tm-head-actions">
-            <button type="button" className="tm-btn" onClick={load}>Refresh</button>
-            <button type="button" className="tm-btn tm-btn-dark" onClick={exportCsv} disabled={!shown.length}>Export CSV</button>
-          </div>
-        </header>
+        <section className="tm-chrome">
+          <div className="tm-chrome-inner">
+            <div className="tm-chrome-top">
+              <div className="tm-chrome-title">
+                <h1>{title}</h1>
+                <p className="tm-chrome-sub">
+                  {rows ? <><b>{shown.length}</b> of {rows.length} enquiries</> : 'Loading enquiries…'}
+                </p>
+              </div>
+              <div className="tm-chrome-actions">
+                <button type="button" className="tm-btn" onClick={load}>Refresh</button>
+                <button type="button" className="tm-btn tm-btn-dark" onClick={exportCsv} disabled={!shown.length}>Export CSV</button>
+                <ChromeEmblem
+                  illo={kind === 'creator' ? 'ringlight' : kind === 'brand' ? 'megaphone' : kind === 'agency' ? 'billboard' : 'chat'}
+                  accent={kind === 'creator' ? '#925CF8' : kind === 'agency' ? '#10D1EB' : kind === 'note' ? '#FDC319' : '#F75115'}
+                  label={title}
+                />
+              </div>
+            </div>
 
-        <div className="tm-filters">
-          <input className="tm-search" type="search" value={q} onChange={(e) => setQ(e.target.value)}
-            placeholder={creators ? 'Search name, handle, platform, city, content…' : 'Search name, company, email, message…'} aria-label="Search enquiries" />
-          <div className="tm-seg" role="group" aria-label="Enquiry type">
-            {KINDS.map(([k, label]) => (
-              <button key={k} type="button" className={kind === k ? 'on' : ''} aria-pressed={kind === k} onClick={() => setKind(k)}>
-                <span>{k === 'all' ? 'All' : label}</span>
-                {counts[k] > 0 && k !== 'all' && <b>{counts[k]}</b>}
-              </button>
-            ))}
+            <div className="tm-well">
+              <div className="tm-well-search">
+                <SearchIcon />
+                <input
+                  type="search"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder={creators ? 'Search name, handle, platform, city, content…' : 'Search name, company, email, message…'}
+                  aria-label="Search enquiries"
+                />
+              </div>
+              <span className="tm-well-div" />
+              <SlidingTabs
+                label="Status"
+                value={status}
+                onChange={setStatus}
+                items={STATUS_FILTERS.map(([k, label]) => ({ key: k, label }))}
+              />
+              <span className="tm-well-div" />
+              <div className="tm-well-popovers">
+                <FilterPopover
+                  heading="Enquiry type"
+                  icon="filter"
+                  value={kind}
+                  defaultValue="all"
+                  onChange={setKind}
+                  options={KINDS.map(([k, label]) => ({ value: k, label: k === 'all' ? 'All types' : label, count: counts[k] || undefined }))}
+                />
+                <FilterPopover
+                  heading="Owner"
+                  icon="user"
+                  value={owner}
+                  defaultValue="anyone"
+                  onChange={setOwner}
+                  options={[
+                    { value: 'anyone', label: 'Any owner' },
+                    { value: 'me', label: 'Assigned to me' },
+                    { value: 'none', label: 'Unassigned' },
+                  ]}
+                />
+                {(campaigns.length > 0 || source !== 'any') && (
+                  <FilterPopover
+                    heading="Source form"
+                    icon="filter"
+                    value={source}
+                    defaultValue="any"
+                    onChange={setSource}
+                    options={[
+                      { value: 'any', label: 'Any form' },
+                      { value: 'site', label: 'Website forms' },
+                      ...[...new Set([...campaigns, ...(source === 'any' || source === 'site' ? [] : [source])])].map((c) => ({ value: c, label: c })),
+                    ]}
+                  />
+                )}
+              </div>
+            </div>
           </div>
-          <div className="tm-chips" role="group" aria-label="Status">
-            {STATUS_FILTERS.map(([k, label]) => (
-              <button key={k} type="button" className={`tm-chip${status === k ? ' on' : ''}`} aria-pressed={status === k} onClick={() => setStatus(k)}>{label}</button>
-            ))}
-          </div>
-          <label className="tm-owner">
-            <span>Owner</span>
-            <select value={owner} onChange={(e) => setOwner(e.target.value)}>
-              <option value="anyone">Anyone</option>
-              <option value="me">Me</option>
-              <option value="none">Unassigned</option>
-            </select>
-          </label>
-          {(campaigns.length > 0 || source !== 'any') && (
-            <label className="tm-owner">
-              <span>From</span>
-              <select value={source} onChange={(e) => setSource(e.target.value)}>
-                <option value="any">Any form</option>
-                <option value="site">Website forms</option>
-                {[...new Set([...campaigns, ...(source === 'any' || source === 'site' ? [] : [source])])].map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-            </label>
+        </section>
+
+        <div className="tm-body-wrap">
+          {error && <p className="tm-error" role="alert">Couldn't load enquiries: {error}</p>}
+          {!rows && !error && <p className="tm-empty">Loading enquiries…</p>}
+          {rows && !shown.length && (
+            <EmptyState
+              illo={rows.length ? 'magnifier' : 'chat'}
+              accent={rows.length ? '#FDC319' : '#F75115'}
+              title={rows.length ? 'Nothing matches these filters' : 'No enquiries yet'}
+              text={rows.length
+                ? 'Try clearing your search or switching back to any status to see the rest of the desk.'
+                : 'New brand briefs, agency notes, and creator applications appear here the moment someone submits a form on vernacularltd.com.'}
+              action={rows.length ? (
+                <button type="button" className="tm-btn" onClick={() => { setQ(''); setKind('all'); setStatus('any'); setOwner('anyone'); setSource('any'); }}>
+                  Reset filters
+                </button>
+              ) : null}
+            />
+          )}
+          {rows && shown.length > 0 && (
+            <div className="tm-table-wrap">
+              <table className="tm-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Received</th>
+                    <th scope="col">Name</th>
+                    {!creators && kind === 'all' && <th scope="col">Type</th>}
+                    {creators ? (<>
+                      <th scope="col">Handle</th><th scope="col">Platform</th><th scope="col">Followers</th><th scope="col">Based in</th>
+                    </>) : (<>
+                      <th scope="col">Company</th><th scope="col" className="tm-col-wide">About</th>
+                    </>)}
+                    <th scope="col">Status</th>
+                    <th scope="col">Owner</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((r) => (
+                    <tr key={r.id} className={`${r.id === openId ? 'on' : ''}${unread(r) ? ' is-new' : ''}`}
+                      onClick={() => setOpenId(r.id)}>
+                      <td className="tm-when" title={fmtDate(r.created_at)}>{ago(r.created_at)}</td>
+                      <td className="tm-name">
+                        <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); }}>{r.name || 'No name'}</button>
+                        <small title={r.email || r.phone || ''}>{r.email || r.phone || ''}</small>
+                        {campaignOf(r) && <span className="tm-src" title={campaignOf(r)}>{campaignOf(r)}</span>}
+                      </td>
+                      {!creators && kind === 'all' && <td><span className={`tm-kind k-${r.kind}`}>{KIND_ONE[r.kind]}</span></td>}
+                      {creators ? (<>
+                        <td>{r.handle || <span className="fx-none">—</span>}</td><td>{r.platform || <span className="fx-none">—</span>}</td><td>{r.followers || <span className="fx-none">—</span>}</td><td>{r.location || <span className="fx-none">—</span>}</td>
+                      </>) : (<>
+                        <td className="tm-company">{r.company || (r.kind === 'creator' ? r.handle : '') || <span className="fx-none">—</span>}</td>
+                        <td className="tm-about"><span>{summary(r) || <span className="fx-none">—</span>}</span></td>
+                      </>)}
+                      <td><span className={`tm-status s-${r.status}`}>{STATUS_NAME[r.status]}</span></td>
+                      <td className="tm-own">{who(r.assigned_to) || <span className="fx-none">—</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
-
-        {error && <p className="tm-error" role="alert">Couldn't load enquiries: {error}</p>}
-        {!rows && !error && <p className="tm-empty">Loading enquiries…</p>}
-        {rows && !shown.length && (
-          <p className="tm-empty">{rows.length ? 'Nothing matches these filters.' : 'No enquiries yet. They appear here as soon as someone sends a form on the website.'}</p>
-        )}
-        {rows && shown.length > 0 && (
-          <div className="tm-table-wrap">
-            <table className="tm-table">
-              <thead>
-                <tr>
-                  <th scope="col">Received</th>
-                  <th scope="col">Name</th>
-                  {!creators && kind === 'all' && <th scope="col">Type</th>}
-                  {creators ? (<>
-                    <th scope="col">Handle</th><th scope="col">Platform</th><th scope="col">Followers</th><th scope="col">Based in</th>
-                  </>) : (<>
-                    <th scope="col">Company</th><th scope="col" className="tm-col-wide">About</th>
-                  </>)}
-                  <th scope="col">Status</th>
-                  <th scope="col">Owner</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((r) => (
-                  <tr key={r.id} className={`${r.id === openId ? 'on' : ''}${unread(r) ? ' is-new' : ''}`}
-                    onClick={() => setOpenId(r.id)}>
-                    <td className="tm-when" title={fmtDate(r.created_at)}>{ago(r.created_at)}</td>
-                    <td className="tm-name">
-                      <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); }}>{r.name || 'No name'}</button>
-                      <small title={r.email || r.phone || ''}>{r.email || r.phone || ''}</small>
-                      {campaignOf(r) && <span className="tm-src" title={campaignOf(r)}>{campaignOf(r)}</span>}
-                    </td>
-                    {!creators && kind === 'all' && <td><span className={`tm-kind k-${r.kind}`}>{KIND_ONE[r.kind]}</span></td>}
-                    {creators ? (<>
-                      <td>{r.handle || <span className="fx-none">—</span>}</td><td>{r.platform || <span className="fx-none">—</span>}</td><td>{r.followers || <span className="fx-none">—</span>}</td><td>{r.location || <span className="fx-none">—</span>}</td>
-                    </>) : (<>
-                      <td className="tm-company">{r.company || (r.kind === 'creator' ? r.handle : '') || <span className="fx-none">—</span>}</td>
-                      <td className="tm-about"><span>{summary(r) || <span className="fx-none">—</span>}</span></td>
-                    </>)}
-                    <td><span className={`tm-status s-${r.status}`}>{STATUS_NAME[r.status]}</span></td>
-                    <td className="tm-own">{who(r.assigned_to) || <span className="fx-none">—</span>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </main>}
 
       {view === 'enquiries' && canEnquiries && open && <Detail key={open.id} api={api} row={open} members={members} me={me} onChange={patchRow} onDelete={dropRow} onClose={() => setOpenId(null)} />}
+      <Toaster position="bottom-right" />
     </div>
   );
 }
@@ -595,9 +661,13 @@ function Detail({ api, row, members, me, onChange, onDelete, onClose }) {
     return () => window.removeEventListener('keydown', onKey);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const save = async (patch) => {
+  const save = async (patch, message) => {
     setBusy(true); setErr('');
-    try { onChange(await api.update(row.id, patch)); await loadNotes(); } catch (e) { setErr(e.message); }
+    try {
+      onChange(await api.update(row.id, patch));
+      await loadNotes();
+      if (message) toast.success(message);
+    } catch (e) { setErr(e.message); }
     setBusy(false);
   };
   const addNote = async (e) => {
@@ -605,18 +675,21 @@ function Detail({ api, row, members, me, onChange, onDelete, onClose }) {
     const body = draft.trim();
     if (!body) return;
     setBusy(true); setErr('');
-    try { await api.addNote(row.id, body, me.email); setDraft(''); await loadNotes(); } catch (e2) { setErr(e2.message); }
+    try { await api.addNote(row.id, body, me.email); setDraft(''); await loadNotes(); toast.success('Note added'); } catch (e2) { setErr(e2.message); }
     setBusy(false);
   };
   const addTag = (e) => {
     e.preventDefault();
     const t = tag.trim().toLowerCase();
     setTag('');
-    if (t && !row.tags.includes(t)) save({ tags: [...row.tags, t] });
+    if (t && !row.tags.includes(t)) save({ tags: [...row.tags, t] }, `Tagged “${t}”`);
   };
   const remove = async () => {
-    if (!window.confirm(`Delete ${row.name || 'this enquiry'} and its notes for good? Use this for spam or when someone asks us to delete their details. It can't be undone.`)) return;
-    try { await api.remove(row.id); onDelete(row.id); } catch (e) { setErr(e.message); }
+    try { await api.remove(row.id); onDelete(row.id); toast.success('Enquiry deleted'); } catch (e) { setErr(e.message); }
+  };
+  const copyEmail = async () => {
+    if (!row.email) return;
+    try { await navigator.clipboard.writeText(row.email); toast.success('Copied email address'); } catch { /* clipboard blocked */ }
   };
 
   const owners = members.some((m) => m.email === row.assigned_to) || !row.assigned_to ? members : [...members, { email: row.assigned_to, name: who(row.assigned_to) }];
@@ -626,15 +699,28 @@ function Detail({ api, row, members, me, onChange, onDelete, onClose }) {
   return (
     <>
       <div className="tm-panel-backdrop" onClick={onClose} aria-hidden="true" />
-      <aside className="tm-panel" aria-label={`Enquiry from ${row.name || 'unknown'}`}>
-      <div className="tm-panel-head">
-        <div>
-          <span className={`tm-kind k-${row.kind}`}>{KIND_ONE[row.kind]}</span>
-          <h2>{row.name || 'No name'}</h2>
-          <p>{row.company || row.handle || ''}{(row.company || row.handle) ? ' · ' : ''}{fmtDate(row.created_at)}</p>
+      <aside className="tm-panel fx-panel" aria-label={`Enquiry from ${row.name || 'unknown'}`}>
+      <header className="fx-panel-hero">
+        <div className="fx-panel-top">
+          <span className={`fx-panel-eyebrow k-${row.kind}`}>
+            <i aria-hidden="true" />
+            {KIND_ONE[row.kind]} enquiry
+          </span>
+          <button ref={closeRef} type="button" className="fx-panel-x" onClick={onClose} aria-label="Close">×</button>
         </div>
-        <button ref={closeRef} type="button" className="tm-x" onClick={onClose} aria-label="Close">×</button>
-      </div>
+        <h2>{row.name || 'No name'}</h2>
+        <p className="fx-panel-meta">
+          {row.company || row.handle || ''}{(row.company || row.handle) ? ' · ' : ''}{fmtDate(row.created_at)}
+        </p>
+        <div className="fx-panel-amount" style={{ marginTop: 14 }}>
+          <span className={`fx-badge s-${row.status}`}>{STATUS_NAME[row.status]}</span>
+          {row.email && (
+            <button type="button" className="tm-dark-chip" onClick={copyEmail}>
+              {row.email} · Copy
+            </button>
+          )}
+        </div>
+      </header>
 
       <div className="tm-actions">
         {row.email && <a className="tm-btn tm-btn-dark" href={`mailto:${row.email}?subject=${encodeURIComponent('Re: ' + subjectFor(row))}`}>Reply by email</a>}
@@ -645,13 +731,13 @@ function Detail({ api, row, members, me, onChange, onDelete, onClose }) {
       <div className="tm-grid2">
         <label>
           <span>Status</span>
-          <select value={row.status} disabled={busy} onChange={(e) => save({ status: e.target.value })}>
+          <select value={row.status} disabled={busy} onChange={(e) => save({ status: e.target.value }, `Marked ${STATUS_NAME[e.target.value].toLowerCase()}`)}>
             {STATUSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </label>
         <label>
           <span>Owner</span>
-          <select value={row.assigned_to || ''} disabled={busy} onChange={(e) => save({ assigned_to: e.target.value || null })}>
+          <select value={row.assigned_to || ''} disabled={busy} onChange={(e) => save({ assigned_to: e.target.value || null }, e.target.value ? `Assigned to ${who(e.target.value)}` : 'Unassigned')}>
             <option value="">Unassigned</option>
             {owners.map((m) => <option key={m.email} value={m.email}>{m.name}{m.email === me.email ? ' (me)' : ''}</option>)}
           </select>
@@ -702,7 +788,7 @@ function Detail({ api, row, members, me, onChange, onDelete, onClose }) {
         </form>
       </section>
 
-      <button type="button" className="tm-delete" onClick={remove}>Delete enquiry</button>
+      <HoldButton label="Delete enquiry" holdingLabel="Keep holding to delete…" disabled={busy} onConfirm={remove} />
       </aside>
     </>
   );
