@@ -28,6 +28,8 @@ h1,h2,h3,p{margin:0}
 /* sidebar */
 .side{display:flex;flex-direction:column;min-height:0;color:var(--on-dark);--bg:var(--black)}
 .logo{height:40px;aspect-ratio:1600/385;margin:20px 0 18px 20px;align-self:flex-start;background:url(../wordmark.svg) left/contain no-repeat;filter:brightness(0) invert(1)}
+.home{display:flex;align-items:center;gap:8px;height:32px;margin:-8px 12px 8px;padding:0 10px;border-radius:4px;color:var(--on-dark)}.home svg{width:15px;height:15px}
+.home:hover{background:#2B2A27;color:#fff}
 .find{display:flex;align-items:center;gap:10px;height:36px;margin:0 12px 10px;padding:0 10px;border-radius:4px;background:#2B2A27}
 .find svg{width:17px;height:17px}.find span{flex:1}.find kbd{font:inherit;font-size:13px;color:var(--on-dark-mute)}
 .find:hover{background:#383632}
@@ -197,7 +199,7 @@ dialog::backdrop{background:rgba(23,23,21,.5)}
 @media (max-width:760px){
   .app,.app.has-panel{grid-template-columns:100%}
   .app[data-view=list] .main,.app[data-view=chat] .side{display:none}
-  .side{font-size:17px}.row{height:46px;gap:12px}.find{height:44px;margin-bottom:6px}.find kbd{display:none}
+  .side{font-size:17px}.home{height:44px}.row{height:46px;gap:12px}.find{height:44px;margin-bottom:6px}.find kbd{display:none}
   .sec{font-size:15px;height:36px}.sec button{width:44px;height:44px}
   .row.on{background:none;color:var(--on-dark);font-weight:400;--bg:var(--black)}.row.group.on::before{display:none}
   .row .av{--s:28px!important}

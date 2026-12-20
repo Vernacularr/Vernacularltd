@@ -153,9 +153,12 @@ function Side({ view, g, onJump, onDashboard, onSignOut }) {
     const on = view === 'chat' && g?.id === x.id, dm = x.kind === 'dm', fresh = !x.opened && s.joining(x), mine = s.call.group === x.id, title = s.title(x);
     return <button type="button" key={x.id} className={cx('row', dm ? 'person' : 'group', (x.unread > 0 || fresh) && !on && 'unread', on && 'on')} aria-current={on ? 'page' : undefined} onClick={() => nav.go({ g: x.id })}>{dm && <Av p={s.other(x)} size={22} />}<span className="trunc">{title}</span>{(s.hollers[x.id]?.length > 0 || mine) && <Icon n="headphones" className="hol" label="Holler on now" />}{fresh && <span className="fresh">New</span>}{x.auto === 'managers' && <Icon n="lock-simple" className="lock" />}{x.tags > 0 && !on && <b className="num" aria-label={`${x.tags} for you`}>{x.tags}</b>}</button>;
   };
+  // leaving the page would end a Holler, so during one the dashboard opens in a new tab
+  const home = onDashboard && (() => (s.call.group ? window.open(import.meta.env.DEV ? '/team?demo' : '/team') : onDashboard()));
   return (
     <aside className="side" aria-label="Workspace">
       <div className="logo" role="img" aria-label="Vernacular" />
+      {home && <button type="button" className="home" onClick={home}><Icon n="caret-left" />Team dashboard</button>}
       <button type="button" className="find" onClick={onJump}><Icon n="magnifying-glass" /><span>Search</span><kbd>Ctrl K</kbd></button>
       <nav className="lists" aria-label="Groups and people">
         <button type="button" className={cx('row act-row', waiting > 0 && 'unread', view === 'act' && 'on')} aria-current={view === 'act' ? 'page' : undefined} onClick={() => nav.go({ v: 'act' })}><span className="trunc">Activity</span>{waiting > 0 && <b className="num" aria-label={`${waiting} waiting for you`}>{waiting}</b>}</button>
@@ -167,7 +170,7 @@ function Side({ view, g, onJump, onDashboard, onSignOut }) {
         {!s.dms().length && <button type="button" className="row start-dm" onClick={onJump}><span className="trunc">Message someone</span></button>}
       </nav>
       <div ref={ref}>
-        {menu && <StatusMenu close={() => setMenu(false)} onDashboard={onDashboard} onSignOut={onSignOut} />}
+        {menu && <StatusMenu close={() => setMenu(false)} onDashboard={home} onSignOut={onSignOut} />}
         <button type="button" className="me" aria-expanded={menu} aria-haspopup="menu" onClick={() => setMenu(!menu)}><Av p={me} /><div><strong className="trunc">{me.name}</strong><small>{statusText(me)}</small></div><Icon n="caret-down" /></button>
       </div>
     </aside>
