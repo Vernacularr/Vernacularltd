@@ -1,0 +1,914 @@
+-- Team workspace (/team?view=workspace): groups, messages, status, online history, Activity,
+-- "can't reach", Holler calls, alerts and emails.
+-- Run in the Supabase SQL editor after schema.sql, team-access.sql and line-managers.sql. Safe to re-run.
+--
+-- The browser can't touch any of these tables. Everything goes through the ws_ functions below, and
+-- each one checks who is asking. People are identified by email, as everywhere else in /team.
+--   * Line managers (Team access) create, edit, close and reopen groups, and mark messages urgent.
+--   * Admins (Team access) are the app admin: they see the whole team's online history and choose who else can.
+
+-- ── Tables ──────────────────────────────────────────────────────────────────────────────────
+create table if not exists public.ws_people (
+  email      text primary key check (email = lower(email)),
+  n          bigint generated always as identity,   -- picks their colour
+  name       text not null check (length(name) between 1 and 60),
+  job        text not null default '' check (length(job) <= 60),
+  phone      text not null default '' check (length(phone) <= 24),
+  about      text not null default '' check (length(about) <= 80),
+  photo      text check (photo is null or (photo like 'data:image/jpeg;base64,%' and length(photo) < 60000)),
+  status     text not null default 'off' check (status in ('in', 'busy', 'brk', 'off')),
+  site       boolean not null default false,
+  since      timestamptz,          -- when this status started
+  day_start  timestamptz,          -- when they first marked themselves in today
+  back       text,                 -- "11:30" or "Not today", after a can't-reach answer
+  back_at    timestamptz,
+  leave_from date,
+  leave_to   date,
+  active_at  timestamptz           -- last time the app was open in front of them
+);
+
+create table if not exists public.ws_groups (
+  id         uuid primary key default gen_random_uuid(),
+  kind       text not null check (kind in ('project', 'team', 'dm')),
+  auto       text unique check (auto in ('all', 'managers')),  -- General and Line managers keep their own members
+  dm_key     text unique,
+  name       text not null default '' check (length(name) <= 60),
+  client     text not null default '' check (length(client) <= 40),
+  services   text[] not null default '{}',
+  about      text not null default '' check (length(about) <= 500),
+  created_by text,
+  created_at timestamptz not null default now(),
+  closed_by  text,
+  closed_at  timestamptz
+);
+
+create table if not exists public.ws_members (
+  group_id  uuid not null references public.ws_groups (id) on delete cascade,
+  email     text not null references public.ws_people (email),
+  role      text check (role is null or length(role) between 1 and 40),   -- null: has not chosen one yet
+  added_by  text,
+  added_at  timestamptz not null default now(),
+  last_read timestamptz not null default now(),
+  opened    boolean not null default false,
+  primary key (group_id, email)
+);
+create index if not exists ws_members_email_idx on public.ws_members (email);
+
+create table if not exists public.ws_messages (
+  id         uuid primary key default gen_random_uuid(),
+  group_id   uuid not null references public.ws_groups (id) on delete cascade,
+  parent_id  uuid references public.ws_messages (id) on delete cascade,
+  author     text not null,
+  kind       text not null default 'message' check (kind in ('message', 'event')),
+  body       text not null default '' check (length(body) <= 8000),  -- tags are kept as @[email]
+  files      jsonb not null default '[]'::jsonb,
+  urgent     boolean not null default false,
+  mentions   text[] not null default '{}',
+  everyone   boolean not null default false,
+  plain      text not null default '',                               -- for searching: no accents, lower case
+  deleted    boolean not null default false,
+  created_at timestamptz not null default clock_timestamp()
+);
+create index if not exists ws_messages_group_idx on public.ws_messages (group_id, created_at desc);
+create index if not exists ws_messages_parent_idx on public.ws_messages (parent_id, created_at);
+
+create table if not exists public.ws_reactions (
+  message_id uuid not null references public.ws_messages (id) on delete cascade,
+  email text not null, emoji text not null check (length(emoji) between 1 and 16),
+  at timestamptz not null default clock_timestamp(),
+  primary key (message_id, email, emoji)
+);
+create table if not exists public.ws_seen (   -- who has opened an urgent message
+  message_id uuid not null references public.ws_messages (id) on delete cascade,
+  email text not null, at timestamptz not null default now(), primary key (message_id, email)
+);
+create table if not exists public.ws_done (   -- marked done in Activity
+  message_id uuid not null references public.ws_messages (id) on delete cascade,
+  email text not null, at timestamptz not null default now(), primary key (message_id, email)
+);
+create table if not exists public.ws_alerts ( -- who a message had to reach, for the email after 30 minutes
+  message_id uuid not null references public.ws_messages (id) on delete cascade,
+  email text not null, created_at timestamptz not null default now(), emailed_at timestamptz,
+  primary key (message_id, email)
+);
+create index if not exists ws_alerts_waiting_idx on public.ws_alerts (created_at) where emailed_at is null;
+
+create table if not exists public.ws_reach (
+  id uuid primary key default gen_random_uuid(),
+  message_id uuid not null references public.ws_messages (id) on delete cascade,
+  sender text not null, email text not null,
+  state text not null default 'asked' check (state in ('asked', 'here', 'said', 'dropped')),
+  why text check (length(why) <= 60), back text,
+  asked_at timestamptz not null default now(), answered_at timestamptz,
+  unique (message_id, email)
+);
+create table if not exists public.ws_log (    -- every status change, Monday to Friday
+  id bigint generated always as identity primary key,
+  email text not null, at timestamptz not null default now(),
+  status text not null, site boolean not null default false, auto boolean not null default false
+);
+create index if not exists ws_log_idx on public.ws_log (email, at);
+create table if not exists public.ws_leave (
+  id bigint generated always as identity primary key,
+  email text not null, day_from date not null, day_to date not null, check (day_to >= day_from)
+);
+create table if not exists public.ws_history_access (email text primary key, added_by text, added_at timestamptz not null default now());
+
+create table if not exists public.ws_holler (
+  group_id uuid not null references public.ws_groups (id) on delete cascade,
+  email text not null, joined_at timestamptz not null default clock_timestamp(), beat_at timestamptz not null default now(),
+  primary key (group_id, email)
+);
+create table if not exists public.ws_push (
+  endpoint text primary key check (endpoint like 'https://%' and length(endpoint) < 1000),
+  email text not null, keys jsonb not null, added_at timestamptz not null default now()
+);
+create table if not exists public.ws_secrets (key text primary key, value text not null); -- only the server reads this
+insert into public.ws_secrets values ('job_key', replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')) on conflict do nothing;
+insert into public.ws_secrets values ('api_url', 'https://www.vernacularltd.com/api/workspace') on conflict do nothing;
+
+-- closed to everyone except the functions below and the website's server
+do $$ declare t text; begin
+  foreach t in array array['ws_people','ws_groups','ws_members','ws_messages','ws_reactions','ws_seen','ws_done','ws_alerts',
+                           'ws_reach','ws_log','ws_leave','ws_history_access','ws_holler','ws_push','ws_secrets'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('revoke all on public.%I from anon, authenticated', t);
+    execute format('grant select, insert, update, delete on public.%I to service_role', t);
+  end loop;
+end $$;
+
+-- ── Small helpers ───────────────────────────────────────────────────────────────────────────
+create or replace function public.ws_me() returns text
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.is_team() then raise exception 'You are not on the team'; end if;
+  return public.current_email();
+end $$;
+create or replace function public.ws_in(p_group uuid, p_email text default null) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.is_team() and exists (select 1 from ws_members m where m.group_id = p_group and m.email = coalesce(p_email, public.current_email()))
+$$;
+-- the same, for a file path or channel name that starts with a group's id
+create or replace function public.ws_in_text(p text) returns boolean language sql stable security definer set search_path = public as $$
+  select case when p ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then ws_in(p::uuid) else false end
+$$;
+-- "Ọjà ńlá" and "oja nla" are the same words to the search
+create or replace function public.ws_plain(t text) returns text language sql immutable as $$
+  select lower(replace(regexp_replace(normalize(coalesce(t, ''), NFD), '[\u0300-\u036f]', '', 'g'), '’', ''''))
+$$;
+create or replace function public.ws_today() returns date language sql stable as $$ select (now() at time zone 'Africa/Lagos')::date $$;
+create or replace function public.ws_workday(d date) returns boolean language sql immutable as $$ select extract(isodow from d) < 6 $$;
+create or replace function public.ws_first(p_email text) returns text language sql stable security definer set search_path = public as $$
+  select split_part(coalesce((select name from ws_people where email = p_email), split_part(p_email, '@', 1)), ' ', 1)
+$$;
+-- a message as a sentence: tags become names
+create or replace function public.ws_words(p_body text) returns text
+language plpgsql stable security definer set search_path = public as $$
+declare r record; t text := p_body;
+begin
+  for r in select distinct m[1] as e from regexp_matches(p_body, '@\[([^\]\s]+)\]', 'g') m loop
+    t := replace(t, '@[' || r.e || ']', '@' || coalesce((select name from ws_people where email = r.e), r.e));
+  end loop;
+  return t;
+end $$;
+
+-- Tells people's open screens that something changed. Each person listens to one private channel of their own.
+create or replace function public.ws_tell(p_to text[], p_event text, p_data jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare e text;
+begin
+  foreach e in array coalesce(p_to, '{}') loop
+    begin perform realtime.send(p_data, p_event, 'ws:' || e, true);
+    exception when others then raise warning 'ws_tell: %', sqlerrm; end;
+  end loop;
+end $$;
+create or replace function public.ws_members_of(p_group uuid) returns text[] language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(m.email), '{}') from ws_members m join team_access t on t.email = m.email where m.group_id = p_group
+$$;
+create or replace function public.ws_everyone() returns text[] language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(email), '{}') from team_access
+$$;
+create or replace function public.ws_managers() returns text[] language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(email), '{}') from team_access where is_line_manager
+$$;
+-- asks the website's server to send phone alerts or emails; never holds up the message itself
+create or replace function public.ws_job(p_body jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform net.http_post(url := (select value from ws_secrets where key = 'api_url'), body := p_body,
+    headers := jsonb_build_object('Content-Type', 'application/json', 'x-workspace-key', (select value from ws_secrets where key = 'job_key')));
+exception when others then raise warning 'ws_job: %', sqlerrm;
+end $$;
+
+-- ── What the browser gets back ──────────────────────────────────────────────────────────────
+create or replace function public.ws_person_json(p public.ws_people) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('e', p.email, 'n', p.n, 'name', p.name, 'job', p.job, 'phone', p.phone, 'about', p.about, 'ph', left(md5(p.photo), 10),
+    'status', p.status, 'site', p.site, 'since', p.since, 'day', p.day_start, 'back', p.back,
+    'leave', case when p.leave_from <= ws_today() and p.leave_to >= ws_today() then p.leave_to end,
+    'active', t.email is not null, 'manager', coalesce(t.is_line_manager, false))
+  from (select 1) x left join team_access t on t.email = p.email
+$$;
+create or replace function public.ws_message_json(m public.ws_messages) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', m.id, 'g', m.group_id, 'p', m.parent_id, 'u', m.author, 'at', m.created_at, 'x', case when m.deleted then '' else m.body end)
+    || case when m.kind = 'event' then '{"event":true}'::jsonb else '{}' end
+    || case when m.deleted then '{"gone":true}'::jsonb else '{}' end
+    || case when jsonb_array_length(m.files) > 0 and not m.deleted then jsonb_build_object('files', m.files) else '{}' end
+    || case when m.urgent then jsonb_build_object('urgent', true, 'seen', coalesce((select jsonb_agg(s.email) from ws_seen s where s.message_id = m.id), '[]')) else '{}' end
+    || coalesce((select jsonb_build_object('r', jsonb_agg(jsonb_build_array(q.emoji, q.who) order by q.first))
+        from (select emoji, jsonb_agg(email order by at) who, min(at) first from ws_reactions where message_id = m.id group by emoji) q having count(*) > 0), '{}')
+$$;
+create or replace function public.ws_with_thread(m public.ws_messages) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select ws_message_json(m) || coalesce((select jsonb_build_object('thr', jsonb_agg(ws_message_json(c) order by c.created_at))
+    from ws_messages c where c.parent_id = m.id and not c.deleted having count(*) > 0), '{}')
+$$;
+create or replace function public.ws_group_json(g public.ws_groups, p_me text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', g.id, 'kind', g.kind, 'auto', g.auto, 'name', g.name, 'client', g.client, 'services', to_jsonb(g.services),
+    'about', g.about, 'by', g.created_by, 'at', g.created_at,
+    'closed', case when g.closed_at is not null then jsonb_build_object('by', g.closed_by, 'at', g.closed_at) end,
+    'who', (select jsonb_agg(jsonb_build_object('e', m.email, 'role', m.role) order by m.added_at, m.email) from ws_members m
+            where m.group_id = g.id and (g.kind = 'dm' or exists (select 1 from team_access t where t.email = m.email))),
+    'opened', me.opened, 'read', me.last_read,
+    'last', (select max(x.created_at) from ws_messages x where x.group_id = g.id and x.kind = 'message'),
+    'unread', (select count(*) from ws_messages x where x.group_id = g.id and x.kind = 'message' and not x.deleted and x.author <> p_me and x.created_at > me.last_read),
+    'tags', (select count(*) from ws_messages x where x.group_id = g.id and not x.deleted and x.author <> p_me and x.created_at > me.last_read
+             and x.kind = 'message' and (g.kind = 'dm' or p_me = any (x.mentions) or x.everyone or x.urgent)))
+  from ws_members me where me.group_id = g.id and me.email = p_me
+$$;
+create or replace function public.ws_reach_json(r public.ws_reach) returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', r.id, 'm', r.message_id, 'g', x.group_id, 'p', x.parent_id, 'x', x.body, 'sent', x.created_at, 'from', r.sender, 'to', r.email,
+    'state', r.state, 'why', r.why, 'back', r.back, 'at', r.asked_at) from ws_messages x where x.id = r.message_id
+$$;
+create or replace function public.ws_holler_json() returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_object_agg(q.group_id, q.who), '{}') from (
+    select h.group_id, jsonb_agg(jsonb_build_object('e', h.email, 'at', h.joined_at) order by h.joined_at) who from ws_holler h
+    where h.beat_at > now() - interval '70 seconds' and ws_in(h.group_id) group by h.group_id) q
+$$;
+
+-- ── Keeping the people list and the two automatic groups in step with Team access ───────────
+create or replace function public.ws_sync_person(p_email text) returns void
+language plpgsql security definer set search_path = public, auth as $$
+declare a team_access; g ws_groups;
+begin
+  select * into a from team_access where email = p_email;
+  if a.email is null then delete from ws_push where email = p_email; delete from ws_members m using ws_groups x where x.id = m.group_id and x.kind <> 'dm' and m.email = p_email; return; end if;
+  insert into ws_people (email, name) values (p_email, left(coalesce(
+    (select nullif(trim(u.raw_user_meta_data ->> 'full_name'), '') from auth.users u where lower(u.email) = p_email limit 1), initcap(split_part(p_email, '@', 1))), 60))
+  on conflict do nothing;
+  for g in select * from ws_groups where auto is not null loop
+    if g.auto = 'all' or a.is_line_manager then
+      insert into ws_members (group_id, email, opened) values (g.id, p_email, true) on conflict do nothing;
+    else
+      delete from ws_members where group_id = g.id and email = p_email;
+    end if;
+  end loop;
+end $$;
+insert into public.ws_groups (kind, auto, name, about) values ('team', 'all', 'General', 'News for everyone at Vernacular.') on conflict (auto) do nothing;
+insert into public.ws_groups (kind, auto, name, about) values ('team', 'managers', 'Line managers', 'Leave, budgets and new projects.') on conflict (auto) do nothing;
+create or replace function public.ws_team_changed() returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  perform ws_sync_person(coalesce(new.email, old.email));
+  perform ws_tell(ws_everyone(), 'boot', '{}');
+  return null;
+end $$;
+drop trigger if exists ws_team_changed on public.team_access;
+create trigger ws_team_changed after insert or delete or update of is_line_manager on public.team_access
+  for each row execute function public.ws_team_changed();
+select public.ws_sync_person(email) from public.team_access;
+
+-- ── Opening the app ─────────────────────────────────────────────────────────────────────────
+create or replace function public.ws_boot() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); admin boolean := is_team_admin(); mgr boolean := is_line_manager();
+begin
+  if not exists (select 1 from ws_people where email = me) then perform ws_sync_person(me); end if;
+  update ws_people set active_at = now() where email = me;
+  return jsonb_build_object('me', me, 'manager', mgr, 'admin', admin,
+    'history', admin or exists (select 1 from ws_history_access where email = me),
+    'now', now(),
+    'people', (select jsonb_agg(ws_person_json(p) order by p.name) from ws_people p),
+    'groups', (select coalesce(jsonb_agg(ws_group_json(g, me) order by g.created_at desc), '[]') from ws_groups g join ws_members m on m.group_id = g.id and m.email = me),
+    'hollers', ws_holler_json(),
+    'reach', (select coalesce(jsonb_agg(ws_reach_json(r)), '[]') from ws_reach r
+              where r.asked_at > now() - interval '20 hours' and (r.asked_at at time zone 'Africa/Lagos')::date = ws_today()
+                and r.state <> 'dropped' and (r.sender = me or r.email = me or (mgr and r.state = 'said'))),
+    'push', (select value from ws_secrets where key = 'vapid_public'));
+end $$;
+
+-- photos are fetched once each, and again only when someone changes theirs ('ph' above)
+create or replace function public.ws_photos(p_who text[]) returns jsonb language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_object_agg(email, photo), '{}') from ws_people where photo is not null and email = any (p_who) and ws_me() is not null
+$$;
+-- keeps "open in front of them" fresh, so a day that nobody finished can end by itself
+create or replace function public.ws_beat() returns void language sql security definer set search_path = public as $$
+  update ws_people set active_at = now() where email = ws_me()
+$$;
+
+-- ── Messages ────────────────────────────────────────────────────────────────────────────────
+-- The latest p_limit messages before a time; or, to open one message, everything from just before it.
+create or replace function public.ws_messages_in(p_group uuid, p_before timestamptz default null, p_at uuid default null, p_limit int default 60) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare t timestamptz; lim int := least(p_limit, 100);
+begin
+  if ws_me() is null or not ws_in(p_group) then raise exception 'You are not in this group'; end if;
+  if p_at is not null then
+    select coalesce(r.created_at, m.created_at) into t from ws_messages m left join ws_messages r on r.id = m.parent_id where m.id = p_at and m.group_id = p_group;
+    select min(q.created_at) into t from (select created_at from ws_messages where group_id = p_group and parent_id is null and created_at <= t order by created_at desc limit 15) q;
+    lim := 3000;
+  end if;
+  return (select jsonb_build_object('list', coalesce(jsonb_agg(ws_with_thread(x) order by x.created_at), '[]'), 'more', count(*) = lim or exists (
+            select 1 from ws_messages o where t is not null and o.group_id = p_group and o.parent_id is null and o.created_at < t))
+    from (select m.* from ws_messages m where m.group_id = p_group and m.parent_id is null
+            and (p_before is null or m.created_at < p_before) and (t is null or m.created_at >= t)
+            and (not m.deleted or exists (select 1 from ws_messages c where c.parent_id = m.id and not c.deleted))
+          order by m.created_at desc limit lim) x);
+end $$;
+
+create or replace function public.ws_event(p_group uuid, p_author text, p_body text) returns void
+language plpgsql security definer set search_path = public as $$
+declare m ws_messages;
+begin
+  insert into ws_messages (group_id, author, kind, body) values (p_group, p_author, 'event', p_body) returning * into m;
+  perform ws_tell(ws_members_of(p_group), 'message', ws_message_json(m));
+end $$;
+
+create or replace function public.ws_send(p_id uuid, p_group uuid, p_body text, p_parent uuid default null, p_files jsonb default '[]', p_urgent boolean default false) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); g ws_groups; m ws_messages; mem text[]; al text[]; f jsonb; j jsonb;
+begin
+  if not ws_in(p_group) then raise exception 'You are not in this group'; end if;
+  select * into m from ws_messages where id = p_id and author = me;    -- sent twice by a bad connection
+  if found then return ws_message_json(m); end if;
+  select * into g from ws_groups where id = p_group;
+  if g.closed_at is not null then raise exception 'This project is closed. Ask a line manager to reopen it.'; end if;
+  if exists (select 1 from ws_members where group_id = p_group and email = me and role is null) and g.auto is null and g.kind <> 'dm' then
+    raise exception 'Choose your role in this group first'; end if;
+  if p_urgent and (g.kind = 'dm' or not is_line_manager()) then raise exception 'Only line managers can mark a message urgent'; end if;
+  if p_parent is not null and not exists (select 1 from ws_messages where id = p_parent and group_id = p_group and parent_id is null and kind = 'message') then
+    raise exception 'That thread is not in this group'; end if;
+  p_body := trim(both E' \n\t' from coalesce(p_body, ''));
+  p_files := coalesce(p_files, '[]');
+  if p_body = '' and p_files = '[]' then raise exception 'Write something first'; end if;
+  if jsonb_typeof(p_files) <> 'array' or jsonb_array_length(p_files) > 20 then raise exception 'Up to 20 files in one message'; end if;
+  for f in select * from jsonb_array_elements(p_files) loop
+    -- a file is either in this group's own folder, or a web link
+    if not (coalesce(f ->> 'path', '') like p_group::text || '/%' or (f ->> 'path' is null and f ->> 'url' ~ '^https://')) then raise exception 'That file could not be added'; end if;
+  end loop;
+
+  mem := ws_members_of(p_group);
+  insert into ws_messages (id, group_id, parent_id, author, body, files, urgent, mentions, everyone, plain)
+  values (p_id, p_group, p_parent, me, p_body, p_files, p_urgent,
+    (select coalesce(array_agg(distinct x[1]), '{}') from regexp_matches(p_body, '@\[([^\]\s]+)\]', 'g') x where x[1] = any (mem) and x[1] <> me),
+    g.kind <> 'dm' and p_body ~ '(^|\s)@all\y',
+    ws_plain(ws_words(p_body) || ' ' || coalesce((select string_agg(x ->> 'name', ' ') from jsonb_array_elements(p_files) x), '')))
+  returning * into m;
+  update ws_members set last_read = m.created_at where group_id = p_group and email = me;
+
+  -- who this has to reach
+  al := case when g.kind = 'dm' or p_urgent or m.everyone or (g.kind = 'project' and p_parent is null) then mem
+    when p_parent is not null then m.mentions || (select coalesce(array_agg(distinct author), '{}') from ws_messages where id = p_parent or (parent_id = p_parent and not deleted))
+    else m.mentions end;
+  insert into ws_alerts (message_id, email) select m.id, e from (select distinct unnest(al) e) q where e <> me and e = any (mem);
+  -- answering someone stops the app asking if they can be reached
+  perform ws_drop_reach(me, p_group, p_parent);
+
+  j := ws_message_json(m);
+  perform ws_tell(mem, 'message', j);
+  if exists (select 1 from ws_alerts where message_id = m.id) then perform ws_job(jsonb_build_object('job', 'message', 'id', m.id)); end if;
+  return j;
+end $$;
+
+create or replace function public.ws_unsend(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); m ws_messages;
+begin
+  update ws_messages set deleted = true, body = '', files = '[]', plain = '' where id = p_id and author = me and kind = 'message' returning * into m;
+  if not found then raise exception 'You can only delete your own messages'; end if;
+  delete from ws_alerts where message_id = p_id; delete from ws_reach where message_id = p_id; delete from ws_reactions where message_id = p_id;
+  perform ws_tell(ws_members_of(m.group_id), 'message', ws_message_json(m));
+end $$;
+
+create or replace function public.ws_react(p_id uuid, p_emoji text) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); m ws_messages;
+begin
+  select * into m from ws_messages where id = p_id and kind = 'message' and not deleted;
+  if not found or not ws_in(m.group_id) then raise exception 'That message is not here any more'; end if;
+  if exists (select 1 from ws_groups where id = m.group_id and closed_at is not null) then raise exception 'This project is closed'; end if;
+  delete from ws_reactions where message_id = p_id and email = me and emoji = p_emoji;
+  if not found then
+    if (select count(distinct emoji) from ws_reactions where message_id = p_id) >= 20 then raise exception 'That is enough reactions'; end if;
+    insert into ws_reactions (message_id, email, emoji) values (p_id, me, p_emoji);
+    update ws_reach set state = 'dropped', answered_at = now() where message_id = p_id and email = me and state = 'asked';
+  end if;
+  perform ws_tell(ws_members_of(m.group_id), 'message', ws_message_json(m));
+end $$;
+
+-- opened a group: everything in it is read, and urgent messages show as seen
+create or replace function public.ws_read(p_group uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); m ws_messages;
+begin
+  if not ws_in(p_group) then return; end if;
+  update ws_members set last_read = clock_timestamp(), opened = true where group_id = p_group and email = me;
+  for m in select x.* from ws_messages x where x.group_id = p_group and x.urgent and x.author <> me and not x.deleted
+           and not exists (select 1 from ws_seen s where s.message_id = x.id and s.email = me) loop
+    insert into ws_seen (message_id, email) values (m.id, me) on conflict do nothing;
+    perform ws_tell(ws_members_of(p_group), 'message', ws_message_json(m));
+  end loop;
+  perform ws_tell(array[me], 'read', jsonb_build_object('g', p_group));
+end $$;
+create or replace function public.ws_got(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); m ws_messages;
+begin
+  select * into m from ws_messages where id = p_id and urgent;
+  if not found or not ws_in(m.group_id) then return; end if;
+  insert into ws_seen (message_id, email) values (p_id, me) on conflict do nothing;
+  perform ws_tell(ws_members_of(m.group_id), 'message', ws_message_json(m));
+end $$;
+
+-- ── Groups ──────────────────────────────────────────────────────────────────────────────────
+create or replace function public.ws_names(p_who text[]) returns text language sql stable security definer set search_path = public as $$
+  select case when count(*) < 2 then max(x) else string_agg(x, ', ' order by i) filter (where i < c) || ' and ' || max(x) filter (where i = c) end
+  from (select '@[' || e || ']' x, i, cardinality(p_who) c from unnest(p_who) with ordinality q (e, i)) z
+$$;
+create or replace function public.ws_group_save(p_id uuid, p jsonb) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); g ws_groups; who text[]; was text[]; plus text[]; minus text[]; nm text := trim(p ->> 'name'); k text; sv text[];
+begin
+  if not is_line_manager() then raise exception 'Only line managers can create or change groups'; end if;
+  select coalesce(array_agg(distinct e), '{}') into who from jsonb_array_elements_text(coalesce(p -> 'who', '[]')) e where e <> me and exists (select 1 from team_access t where t.email = e);
+  select coalesce(array_agg(x), '{}') into sv from jsonb_array_elements_text(coalesce(p -> 'services', '[]')) x where length(x) < 60;
+  if coalesce(nm, '') = '' then raise exception 'Give the group a name'; end if;
+  if exists (select 1 from ws_groups where kind <> 'dm' and lower(name) = lower(nm) and id is distinct from p_id) then raise exception 'There is already a group with this name'; end if;
+  if p_id is null then
+    k := case when p ->> 'kind' = 'team' then 'team' else 'project' end;
+    if k = 'project' and sv = '{}' then raise exception 'Choose at least one service'; end if;
+    if who = '{}' then raise exception 'Add at least one person'; end if;
+    if coalesce(trim(p ->> 'role'), '') = '' then raise exception 'Choose your role'; end if;
+    insert into ws_groups (kind, name, client, services, about, created_by)
+    values (k, nm, case when k = 'project' then trim(coalesce(p ->> 'client', '')) else '' end, case when k = 'project' then sv else '{}' end, trim(coalesce(p ->> 'about', '')), me) returning * into g;
+    insert into ws_members (group_id, email, role, added_by, opened) values (g.id, me, trim(p ->> 'role'), me, true);
+    insert into ws_members (group_id, email, added_by) select g.id, e, me from unnest(who) e;
+    perform ws_event(g.id, me, '@[' || me || '] created this group and added ' || ws_names(who) || '.');
+    plus := who;
+  else
+    select * into g from ws_groups where id = p_id and kind <> 'dm';
+    if not found or not ws_in(p_id) then raise exception 'You are not in this group'; end if;
+    if g.kind = 'project' and sv = '{}' then raise exception 'Choose at least one service'; end if;
+    update ws_groups set name = case when auto is null then nm else name end, about = trim(coalesce(p ->> 'about', '')),
+      client = case when kind = 'project' then trim(coalesce(p ->> 'client', '')) else '' end, services = case when kind = 'project' then sv else '{}' end where id = p_id;
+    if g.auto is null then
+      was := ws_members_of(p_id);
+      select coalesce(array_agg(e), '{}') into plus from unnest(who) e where e <> all (was);
+      select coalesce(array_agg(e), '{}') into minus from unnest(was) e where e <> all (who) and e <> me;
+      insert into ws_members (group_id, email, added_by) select p_id, e, me from unnest(plus) e;
+      if plus <> '{}' then perform ws_event(p_id, me, '@[' || me || '] added ' || ws_names(plus) || '.'); end if;
+      if minus <> '{}' then
+        perform ws_event(p_id, me, '@[' || me || '] removed ' || ws_names(minus) || '.');
+        delete from ws_members where group_id = p_id and email = any (minus);
+        delete from ws_holler where group_id = p_id and email = any (minus);
+        delete from ws_alerts a using ws_messages x where x.id = a.message_id and x.group_id = p_id and a.email = any (minus);
+        perform ws_tell(minus, 'boot', '{}');
+      end if;
+    end if;
+  end if;
+  perform ws_tell(ws_members_of(g.id), 'boot', '{}');
+  if coalesce(plus, '{}') <> '{}' then perform ws_job(jsonb_build_object('job', 'added', 'group', g.id, 'to', to_jsonb(plus), 'by', me)); end if;
+  return g.id;
+end $$;
+
+create or replace function public.ws_role(p_group uuid, p_role text) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); had text; r text := trim(coalesce(p_role, ''));
+begin
+  if not ws_in(p_group) then raise exception 'You are not in this group'; end if;
+  if r = '' then raise exception 'Choose your role, or write your own'; end if;
+  select role into had from ws_members where group_id = p_group and email = me;
+  if had is not distinct from r then return; end if;
+  update ws_members set role = r, opened = true where group_id = p_group and email = me;
+  if had is null and exists (select 1 from ws_groups where id = p_group and auto is null) then perform ws_event(p_group, me, '@[' || me || '] joined as ' || r || '.'); end if;
+  perform ws_tell(ws_members_of(p_group), 'boot', '{}');
+end $$;
+
+create or replace function public.ws_close(p_group uuid, p_closed boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if not is_line_manager() then raise exception 'Only line managers can close or reopen a project'; end if;
+  if not ws_in(p_group) then raise exception 'You are not in this group'; end if;
+  update ws_groups set closed_at = case when p_closed then now() end, closed_by = case when p_closed then me end
+    where id = p_group and kind = 'project' and (closed_at is null) = p_closed;
+  if not found then return; end if;
+  if p_closed then delete from ws_holler where group_id = p_group; end if;
+  perform ws_event(p_group, me, '@[' || me || case when p_closed then '] closed this project.' else '] reopened this project.' end);
+  perform ws_tell(ws_members_of(p_group), 'boot', '{}');
+end $$;
+
+create or replace function public.ws_dm(p_email text) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); k text; i uuid;
+begin
+  if p_email = me or not exists (select 1 from team_access where email = p_email) then raise exception 'They are not on the team'; end if;
+  k := least(me, p_email) || '|' || greatest(me, p_email);
+  select id into i from ws_groups where dm_key = k;
+  if i is null then
+    insert into ws_groups (kind, dm_key, created_by) values ('dm', k, me) on conflict (dm_key) do update set dm_key = excluded.dm_key returning id into i;
+    insert into ws_members (group_id, email, opened) values (i, me, true), (i, p_email, true) on conflict do nothing;
+    perform ws_tell(array[me, p_email], 'boot', '{}');
+  end if;
+  return i;
+end $$;
+
+-- ── Profile and status ──────────────────────────────────────────────────────────────────────
+create or replace function public.ws_tell_person(p_email text) returns void language sql security definer set search_path = public as $$
+  select ws_tell(ws_everyone(), 'person', (select ws_person_json(p) from ws_people p where p.email = p_email))
+$$;
+create or replace function public.ws_profile(p jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); r record;
+begin
+  if coalesce(trim(p ->> 'name'), '') = '' then raise exception 'Enter your name'; end if;
+  if coalesce(trim(p ->> 'job'), '') = '' then raise exception 'Enter your job title'; end if;
+  update ws_people set name = trim(p ->> 'name'), job = trim(p ->> 'job'), phone = trim(coalesce(p ->> 'phone', '')), about = trim(coalesce(p ->> 'about', '')), photo = nullif(p ->> 'photo', '')
+    where email = me;
+  for r in select key::uuid g, value v from jsonb_each_text(coalesce(p -> 'roles', '{}')) loop
+    if trim(r.v) <> '' then perform ws_role(r.g, r.v); end if;
+  end loop;
+  perform ws_tell_person(me);
+end $$;
+
+create or replace function public.ws_set_status(p_email text, p_status text, p_site boolean, p_auto boolean, p_at timestamptz) returns void
+language plpgsql security definer set search_path = public as $$
+declare had ws_people; d date := (p_at at time zone 'Africa/Lagos')::date;
+begin
+  select * into had from ws_people where email = p_email for update;
+  if p_status <> 'off' then
+    -- back early from leave
+    update ws_leave set day_to = d - 1 where email = p_email and day_from < d and day_to >= d;
+    delete from ws_leave where email = p_email and day_from >= d and day_from <= d;
+  end if;
+  update ws_people set status = p_status, site = p_status <> 'off' and p_site, since = p_at, back = null, back_at = null,
+    day_start = case when p_status <> 'off' and (day_start is null or (day_start at time zone 'Africa/Lagos')::date <> d) then p_at else day_start end,
+    leave_from = case when p_status <> 'off' then null else leave_from end, leave_to = case when p_status <> 'off' then null else leave_to end
+    where email = p_email;
+  if ws_workday(d) and (had.status is distinct from p_status or had.site is distinct from (p_status <> 'off' and p_site)) then
+    insert into ws_log (email, at, status, site, auto) values (p_email, p_at, p_status, p_site, p_auto);
+  end if;
+  perform ws_tell_person(p_email);
+end $$;
+create or replace function public.ws_status(p_status text, p_site boolean default false) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform ws_set_status(ws_me(), p_status, p_site, false, now());
+end $$;
+create or replace function public.ws_go_on_leave(p_to date) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); d date := ws_today();
+begin
+  if p_to < d or p_to > d + 120 then raise exception 'Choose the last day of your leave'; end if;
+  if (select status from ws_people where email = me) <> 'off' then perform ws_set_status(me, 'off', false, false, now()); end if;
+  -- someone who already worked today starts their leave tomorrow
+  if exists (select 1 from ws_people where email = me and (day_start at time zone 'Africa/Lagos')::date = d) then d := d + 1; end if;
+  if d > p_to then return; end if;
+  delete from ws_leave where email = me and day_to >= d;
+  insert into ws_leave (email, day_from, day_to) values (me, d, p_to);
+  update ws_people set leave_from = d, leave_to = p_to where email = me;
+  perform ws_tell_person(me);
+end $$;
+
+-- ── Online history: your own, or the whole team's for the admin and people they allow ───────
+create or replace function public.ws_history(p_from date, p_to date, p_email text default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if p_email is distinct from me and not is_team_admin() and not exists (select 1 from ws_history_access where email = me) then
+    raise exception 'You can only see your own online history'; end if;
+  if p_to - p_from > 62 then raise exception 'Too many days at once'; end if;
+  return jsonb_build_object(
+    'log', (select coalesce(jsonb_agg(jsonb_build_object('e', email, 'at', at, 's', status, 'site', site, 'auto', auto) order by at, id), '[]') from ws_log
+            where (at at time zone 'Africa/Lagos')::date between p_from and p_to and (p_email is null or email = p_email)),
+    'leave', (select coalesce(jsonb_agg(jsonb_build_object('e', email, 'from', day_from, 'to', day_to)), '[]') from ws_leave
+              where day_from <= p_to and day_to >= p_from and (p_email is null or email = p_email)),
+    'access', (select coalesce(jsonb_agg(h.email), '[]') from ws_history_access h),
+    'admins', (select coalesce(jsonb_agg(t.email), '[]') from team_access t where t.is_admin),
+    'started', (select min(at) from ws_log));
+end $$;
+create or replace function public.ws_history_allow(p_email text, p_on boolean) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if ws_me() is null or not is_team_admin() then raise exception 'Only the app admin can change this'; end if;
+  if p_on and exists (select 1 from team_access where email = p_email) then insert into ws_history_access (email, added_by) values (p_email, current_email()) on conflict do nothing;
+  else delete from ws_history_access where email = p_email; end if;
+  perform ws_tell(array[p_email], 'boot', '{}');
+end $$;
+
+-- ── Activity: what is waiting for me ────────────────────────────────────────────────────────
+-- Stays until I reply, react or mark it done. Urgent ones move down once opened.
+create or replace function public.ws_activity() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  return (with mine as (
+    select g.id, g.kind from ws_groups g join ws_members m on m.group_id = g.id and m.email = me where g.closed_at is null
+  ), msgs as (
+    select x.*, mine.kind gk, coalesce(x.parent_id, x.id) root from ws_messages x join mine on mine.id = x.group_id
+    where x.kind = 'message' and not x.deleted and x.created_at > now() - interval '30 days'
+  ), threads as ( -- threads I am in, and when I last wrote in them
+    select root, max(created_at) filter (where author = me) my_last, min(created_at) filter (where author = me) my_first from msgs where gk <> 'dm' group by root having bool_or(author = me)
+  ), items as (
+    select m.id, m.root, m.group_id, case when m.urgent then 'urgent' else 'tag' end kind, array[m.author] from_, m.created_at at
+      from msgs m where m.gk <> 'dm' and m.author <> me and (m.urgent or ((me = any (m.mentions) or m.everyone) and not (m.parent_id is not null and m.root in (select root from threads))))
+    union all
+    select (array_agg(m.id order by m.created_at desc))[1], m.root, m.group_id, 'reply', array_agg(distinct m.author), max(m.created_at)
+      from msgs m join threads t on t.root = m.root where m.parent_id is not null and m.author <> me and not m.urgent and m.created_at > t.my_last group by m.root, m.group_id
+    union all -- threads and direct messages I have already answered: the last thing the other person said
+    (select distinct on (m.root) m.id, m.root, m.group_id, 'reply', array[m.author], m.created_at from msgs m join threads t on t.root = m.root
+      where m.parent_id is not null and m.author <> me and not m.urgent and m.created_at > t.my_first
+        and not exists (select 1 from msgs o where o.root = m.root and o.parent_id is not null and o.author <> me and not o.urgent and o.created_at > t.my_last)
+      order by m.root, m.created_at desc)
+    union all
+    (select distinct on (m.group_id) m.id, m.root, m.group_id, 'dm', array[m.author], m.created_at from msgs m
+      where m.gk = 'dm' and m.author <> me
+        and not exists (select 1 from msgs o where o.group_id = m.group_id and o.author <> me and o.created_at > coalesce((select max(i.created_at) from msgs i where i.group_id = m.group_id and i.author = me), '-infinity'))
+      order by m.group_id, m.created_at desc)
+    union all
+    select (array_agg(m.id order by m.created_at desc))[1], (array_agg(m.root order by m.created_at desc))[1], m.group_id, 'dm', array[max(m.author)], max(m.created_at)
+      from msgs m where m.gk = 'dm' and m.author <> me
+        and m.created_at > coalesce((select max(o.created_at) from msgs o where o.group_id = m.group_id and o.author = me), '-infinity') group by m.group_id
+  ), judged as (
+    select i.*, case
+      when i.kind = 'urgent' and exists (select 1 from ws_seen s where s.message_id = i.id and s.email = me) then 'Seen'
+      when i.kind = 'dm' and exists (select 1 from msgs o where o.group_id = i.group_id and o.author = me and o.created_at > i.at) then 'You replied'
+      when i.kind in ('tag', 'urgent', 'reply') and exists (select 1 from msgs o where o.root = i.root and o.parent_id is not null and o.author = me and o.created_at > i.at) then 'You replied'
+      when i.kind = 'tag' and exists (select 1 from msgs o where o.group_id = i.group_id and o.parent_id is null and o.author = me and o.created_at > i.at and i.from_[1] = any (o.mentions)) then 'You replied'
+      when exists (select 1 from ws_reactions r where r.message_id = i.id and r.email = me) then 'You reacted'
+      when exists (select 1 from ws_done d where d.message_id = i.id and d.email = me) then 'Marked done' end done
+    from items i
+  ), kept as (select * from judged order by (done is null) desc, at desc limit 120)
+  select coalesce(jsonb_agg(jsonb_build_object('id', k.id, 'root', k.root, 'g', k.group_id, 'kind', k.kind, 'from', to_jsonb(k.from_), 'at', k.at, 'done', k.done,
+      'say', (select ws_message_json(m) from ws_messages m where m.id = k.id),
+      'on', (select case when m.author = me then m.body end from ws_messages m where m.id = k.root and k.kind = 'reply'),
+      -- a tag often comes right after the message it is about
+      'before', (select p.body from ws_messages m, lateral (select * from ws_messages o where o.group_id = m.group_id and o.parent_id is not distinct from m.parent_id
+          and o.kind = 'message' and not o.deleted and o.created_at < m.created_at order by o.created_at desc limit 1) p
+        where m.id = k.id and k.kind = 'tag' and p.author = m.author and p.created_at > m.created_at - interval '10 minutes' and not me = any (p.mentions)),
+      'two', case when k.kind = 'reply' and cardinality(k.from_) > 1 then (select jsonb_agg(jsonb_build_object('u', z.author, 'x', z.body) order by z.created_at) from
+        (select * from ws_messages m where m.parent_id = k.root and m.author <> me and not m.deleted order by m.created_at desc limit 2) z) end
+    ) order by (k.done is null) desc, (k.done is null and k.kind = 'urgent') desc, k.at desc), '[]') from kept k);
+end $$;
+create or replace function public.ws_mark_done(p_id uuid, p_on boolean) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if not exists (select 1 from ws_messages m where m.id = p_id and ws_in(m.group_id)) then return; end if;
+  if p_on then
+    insert into ws_done (message_id, email) values (p_id, me) on conflict do nothing;
+    update ws_reach set state = 'dropped', answered_at = now() where message_id = p_id and email = me and state = 'asked';
+  else delete from ws_done where message_id = p_id and email = me; end if;
+  perform ws_tell(array[me], 'activity', '{}');
+end $$;
+
+-- ── Search and files ────────────────────────────────────────────────────────────────────────
+create or replace function public.ws_search(p_q text, p_from text default null, p_group uuid default null, p_limit int default 100) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me(); w text[];
+begin
+  select coalesce(array_agg(x), '{}') into w from regexp_split_to_table(ws_plain(p_q), '\s+') x where x <> '';
+  if length(array_to_string(w, '')) < 2 then return '{"n":0,"list":[]}'; end if;
+  return (with hit as (
+    select x.* from ws_messages x join ws_members m on m.group_id = x.group_id and m.email = me
+    where x.kind = 'message' and not x.deleted and (p_from is null or x.author = p_from) and (p_group is null or x.group_id = p_group)
+      and not exists (select 1 from unnest(w) t where position(t in x.plain) = 0))
+    select jsonb_build_object('n', (select count(*) from hit), 'list', coalesce((select jsonb_agg(ws_message_json(h) order by h.created_at desc)
+      from (select * from hit order by created_at desc limit least(p_limit, 200)) h), '[]')));
+end $$;
+create or replace function public.ws_files(p_group uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if ws_me() is null or not ws_in(p_group) then raise exception 'You are not in this group'; end if;
+  return (select coalesce(jsonb_agg(ws_message_json(m) order by m.created_at desc), '[]') from
+    (select * from ws_messages where group_id = p_group and not deleted and kind = 'message' and (files <> '[]' or body ~ 'https?://') order by created_at desc limit 1000) m);
+end $$;
+
+-- ── Can't reach ─────────────────────────────────────────────────────────────────────────────
+create or replace function public.ws_tell_reach(r public.ws_reach) returns void language sql security definer set search_path = public as $$
+  -- the reason only goes to the person who sent the message and line managers
+  select ws_tell((select array_agg(distinct e) from unnest(array[r.sender, r.email] || case when r.state = 'said' then ws_managers() else '{}' end) e), 'reach', ws_reach_json(r))
+$$;
+create or replace function public.ws_drop_reach(p_email text, p_group uuid, p_parent uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare r ws_reach;
+begin
+  for r in update ws_reach q set state = 'dropped', answered_at = now() from ws_messages m
+    where q.email = p_email and q.state = 'asked' and m.id = q.message_id and m.group_id = p_group returning q.* loop
+    perform ws_tell_reach(r);
+  end loop;
+end $$;
+create or replace function public.ws_answer(p_id uuid, p_why text default null, p_back text default null) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); r ws_reach; t timestamptz;
+begin
+  if p_why is not null then
+    p_why := left(trim(p_why), 60);
+    if p_why = '' then raise exception 'Choose a reason, or write your own'; end if;
+    if p_back <> 'Not today' then
+      if p_back !~ '^\d{1,2}:\d{2}$' then raise exception 'Choose when you will be back'; end if;
+      t := (ws_today() + p_back::time) at time zone 'Africa/Lagos';
+      -- times are shown on a 12-hour clock
+      if t < now() then t := t + interval '12 hours'; end if;
+    end if;
+  end if;
+  update ws_reach set state = case when p_why is null then 'here' else 'said' end, why = p_why, back = p_back, answered_at = now()
+    where id = p_id and email = me and state = 'asked' returning * into r;
+  if not found then return; end if;
+  if p_back = 'Not today' then perform ws_set_status(me, 'off', false, false, now()); end if;
+  if p_back is not null then
+    update ws_people set back = p_back, back_at = coalesce(t, (ws_today() + 1)::timestamp at time zone 'Africa/Lagos') where email = me;
+    perform ws_tell_person(me);
+  end if;
+  perform ws_tell_reach(r);
+end $$;
+
+-- ── Holler ──────────────────────────────────────────────────────────────────────────────────
+create or replace function public.ws_holler_tell(p_group uuid) returns void language sql security definer set search_path = public as $$
+  select ws_tell(ws_members_of(p_group), 'holler', jsonb_build_object('g', p_group, 'who', (select coalesce(jsonb_agg(jsonb_build_object('e', email, 'at', joined_at) order by joined_at), '[]')
+    from ws_holler where group_id = p_group and beat_at > now() - interval '70 seconds')))
+$$;
+create or replace function public.ws_holler_join(p_group uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); first boolean; n int; o uuid;
+begin
+  if not ws_in(p_group) then raise exception 'You are not in this group'; end if;
+  if exists (select 1 from ws_groups where id = p_group and closed_at is not null) then raise exception 'This project is closed'; end if;
+  delete from ws_holler where group_id = p_group and beat_at < now() - interval '70 seconds';
+  for o in delete from ws_holler where email = me and group_id <> p_group returning group_id loop perform ws_holler_tell(o); end loop;
+  select count(*) into n from ws_holler where group_id = p_group and email <> me;
+  if n >= 8 then raise exception 'This Holler is full. Up to 8 people can join.'; end if;
+  insert into ws_holler (group_id, email) values (p_group, me) on conflict (group_id, email) do update set beat_at = now(), joined_at = clock_timestamp();
+  perform ws_holler_tell(p_group);
+  -- a Holler in a direct chat rings the other person
+  if n = 0 and exists (select 1 from ws_groups where id = p_group and kind = 'dm') then
+    perform ws_holler_call(p_group, (select email from ws_members where group_id = p_group and email <> me));
+  end if;
+end $$;
+create or replace function public.ws_holler_beat(p_group uuid) returns void language sql security definer set search_path = public as $$
+  update ws_holler set beat_at = now() where group_id = p_group and email = ws_me()
+$$;
+create or replace function public.ws_holler_leave(p_group uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from ws_holler where group_id = p_group and email = ws_me();
+  if found then perform ws_holler_tell(p_group); end if;
+end $$;
+create or replace function public.ws_holler_call(p_group uuid, p_email text) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if not exists (select 1 from ws_holler where group_id = p_group and email = me) then raise exception 'Join the Holler first'; end if;
+  if not ws_in(p_group, p_email) then raise exception 'They are not in this group'; end if;
+  perform ws_tell(array[p_email], 'ring', jsonb_build_object('g', p_group, 'by', me));
+  perform ws_job(jsonb_build_object('job', 'ring', 'group', p_group, 'to', jsonb_build_array(p_email), 'by', me));
+end $$;
+
+-- ── Alerts on a phone or computer ───────────────────────────────────────────────────────────
+create or replace function public.ws_push_save(p jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  insert into ws_push (endpoint, email, keys) values (p ->> 'endpoint', me, p -> 'keys') on conflict (endpoint) do update set email = me, keys = excluded.keys, added_at = now();
+end $$;
+create or replace function public.ws_push_drop(p_endpoint text) returns void language sql security definer set search_path = public as $$
+  delete from ws_push where endpoint = p_endpoint and email = ws_me()
+$$;
+
+-- ── For the website's server only ───────────────────────────────────────────────────────────
+-- devices to alert about a message; people who are out are left for the email, unless it is urgent or for everyone
+create or replace function public.ws_job_message(p_id uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', m.id, 'root', m.parent_id, 'g', g.id, 'kind', g.kind, 'group', g.name, 'from', (select name from ws_people where email = m.author),
+    'urgent', m.urgent, 'text', left(ws_words(m.body), 180), 'files', jsonb_array_length(m.files),
+    'to', (select coalesce(jsonb_agg(jsonb_build_object('endpoint', d.endpoint, 'keys', d.keys)), '[]') from ws_alerts a join ws_people p on p.email = a.email join ws_push d on d.email = a.email
+           where a.message_id = m.id and (p.status <> 'off' or m.urgent or m.everyone)))
+  from ws_messages m join ws_groups g on g.id = m.group_id where m.id = p_id and not m.deleted
+$$;
+create or replace function public.ws_job_devices(p_group uuid, p_to text[], p_by text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('g', g.id, 'kind', g.kind, 'group', g.name, 'from', (select name from ws_people where email = p_by),
+    'to', (select coalesce(jsonb_agg(jsonb_build_object('endpoint', d.endpoint, 'keys', d.keys)), '[]') from ws_push d where d.email = any (p_to)))
+  from ws_groups g where g.id = p_group
+$$;
+-- who is out and has had something waiting for more than 30 minutes
+create or replace view public.ws_mail_waiting as
+  select a.email, a.message_id from public.ws_alerts a
+  join public.ws_people p on p.email = a.email and p.status = 'off'
+  join public.team_access t on t.email = a.email
+  join public.ws_messages m on m.id = a.message_id and not m.deleted
+  join public.ws_members b on b.group_id = m.group_id and b.email = a.email
+  where a.emailed_at is null and a.created_at < now() - interval '30 minutes' and a.created_at > now() - interval '3 days' and b.last_read < m.created_at;
+revoke all on public.ws_mail_waiting from anon, authenticated;
+-- hands over what to email, and marks it as sent so nobody is emailed twice
+create or replace function public.ws_job_mail() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare out jsonb;
+begin
+  with took as (
+    update ws_alerts a set emailed_at = now() from ws_mail_waiting w where w.email = a.email and w.message_id = a.message_id and a.emailed_at is null returning a.email, a.message_id)
+  select coalesce(jsonb_agg(q), '[]') into out from (
+    select jsonb_build_object('to', t.email, 'name', ws_first(t.email), 'list', jsonb_agg(jsonb_build_object('id', m.id, 'g', g.id, 'kind', g.kind, 'group', g.name,
+      'from', (select name from ws_people where email = m.author), 'urgent', m.urgent, 'text', left(ws_words(m.body), 400), 'files', jsonb_array_length(m.files),
+      'tag', t.email = any (m.mentions) or m.everyone, 'at', m.created_at) order by m.urgent desc, m.created_at)) q
+    from took t join ws_messages m on m.id = t.message_id join ws_groups g on g.id = m.group_id group by t.email) z;
+  return out;
+end $$;
+create or replace function public.ws_job_mail_failed(p_email text, p_ids uuid[]) returns void language sql security definer set search_path = public as $$
+  update ws_alerts set emailed_at = null where email = p_email and message_id = any (p_ids)
+$$;
+
+-- ── Every minute ────────────────────────────────────────────────────────────────────────────
+create or replace function public.ws_tick() returns void
+language plpgsql security definer set search_path = public as $$
+declare t timestamp := now() at time zone 'Africa/Lagos'; p ws_people; r ws_reach; d date; h uuid; x record;
+begin
+  -- a forgotten "Finished for today" ends at 5:00, once the person has been away from the app for half an hour
+  for p in select * from ws_people where status <> 'off' and (
+      (since at time zone 'Africa/Lagos')::date < t::date or (t::time >= time '17:00' and coalesce(active_at, since) < now() - interval '30 minutes')) loop
+    d := (p.since at time zone 'Africa/Lagos')::date;
+    perform ws_set_status(p.email, 'off', false, true, greatest(p.since + interval '1 minute', (d + time '17:00') at time zone 'Africa/Lagos'));
+  end loop;
+  -- back from "Back by 11:30"
+  for p in select * from ws_people where back is not null and back_at < now() loop
+    update ws_people set back = null, back_at = null where email = p.email; perform ws_tell_person(p.email);
+  end loop;
+  -- people who left a Holler without pressing Leave
+  for h in select distinct group_id from ws_holler where beat_at < now() - interval '70 seconds' loop
+    delete from ws_holler where group_id = h and beat_at < now() - interval '70 seconds'; perform ws_holler_tell(h);
+  end loop;
+  -- marked in, but a direct message or a tag has not been opened or answered for 15 minutes: ask them, one at a time
+  if ws_workday(t::date) and t::time between time '09:00' and time '17:00' then
+    for x in select distinct on (a.email) a.email, m.id, m.author from ws_alerts a
+        join ws_messages m on m.id = a.message_id and not m.deleted join ws_groups g on g.id = m.group_id and g.closed_at is null
+        join ws_people q on q.email = a.email and q.status = 'in' and q.back is null and q.since < now() - interval '15 minutes'
+        join ws_members b on b.group_id = m.group_id and b.email = a.email
+      where (g.kind = 'dm' or a.email = any (m.mentions)) and m.created_at between now() - interval '2 hours' and now() - interval '15 minutes'
+        and b.last_read < m.created_at
+        and not exists (select 1 from ws_done z where z.message_id = m.id and z.email = a.email)
+        and not exists (select 1 from ws_reactions z where z.message_id = m.id and z.email = a.email)
+        and not exists (select 1 from ws_reach z where z.email = a.email and (z.state = 'asked' and z.asked_at > now() - interval '1 hour' or z.message_id = m.id or (z.sender = m.author and z.asked_at > now() - interval '1 hour')))
+      order by a.email, m.created_at loop
+      insert into ws_reach (message_id, sender, email) values (x.id, x.author, x.email) returning * into r;
+      perform ws_tell_reach(r);
+      perform ws_job(jsonb_build_object('job', 'reach', 'group', (select group_id from ws_messages where id = x.id), 'to', jsonb_build_array(x.email), 'by', x.author));
+    end loop;
+  end if;
+  -- reasons are cleared at the end of the day
+  update ws_reach set why = null where why is not null and (asked_at at time zone 'Africa/Lagos')::date < t::date;
+  if exists (select 1 from ws_mail_waiting) then perform ws_job('{"job":"mail"}'); end if;
+  if not exists (select 1 from ws_secrets where key = 'vapid_public') then perform ws_job('{"job":"setup"}'); end if;
+end $$;
+
+-- ── Who may run what ────────────────────────────────────────────────────────────────────────
+do $$ declare f record; begin
+  for f in select p.oid::regprocedure s, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'ws\_%' loop
+    execute format('revoke all on function %s from public, anon, authenticated', f.s);
+    execute format('grant execute on function %s to service_role', f.s);
+    if f.proname in ('ws_boot', 'ws_photos', 'ws_beat', 'ws_messages_in', 'ws_send', 'ws_unsend', 'ws_react', 'ws_read', 'ws_got', 'ws_group_save', 'ws_role', 'ws_close', 'ws_dm',
+                     'ws_profile', 'ws_status', 'ws_go_on_leave', 'ws_history', 'ws_history_allow', 'ws_activity', 'ws_mark_done', 'ws_search', 'ws_files', 'ws_answer',
+                     'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_push_save', 'ws_push_drop', 'ws_in', 'ws_in_text') then
+      execute format('grant execute on function %s to authenticated', f.s);
+    end if;
+  end loop;
+end $$;
+
+-- ── Files: a private bucket, filed under the group's id ─────────────────────────────────────
+insert into storage.buckets (id, name, public, file_size_limit) values ('workspace', 'workspace', false, 104857600)
+on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit;
+drop policy if exists "workspace files: read" on storage.objects;
+drop policy if exists "workspace files: upload" on storage.objects;
+create policy "workspace files: read" on storage.objects for select to authenticated
+  using (bucket_id = 'workspace' and public.ws_in_text(split_part(name, '/', 1)));
+create policy "workspace files: upload" on storage.objects for insert to authenticated
+  with check (bucket_id = 'workspace' and public.ws_in_text(split_part(name, '/', 1)));
+drop policy if exists "workspace files: delete own" on storage.objects;
+create policy "workspace files: delete own" on storage.objects for delete to authenticated
+  using (bucket_id = 'workspace' and owner_id = (select auth.uid())::text and public.ws_in_text(split_part(name, '/', 1)));
+
+-- ── Live updates: your own channel, and the Holler channels of groups you are in ────────────
+drop policy if exists "workspace: listen" on realtime.messages;
+drop policy if exists "workspace: holler" on realtime.messages;
+create policy "workspace: listen" on realtime.messages for select to authenticated using (
+  (select realtime.topic()) = 'ws:' || (select public.current_email())
+  or ((select realtime.topic()) like 'holler:%' and public.ws_in_text(substr((select realtime.topic()), 8))));
+create policy "workspace: holler" on realtime.messages for insert to authenticated with check (
+  (select realtime.topic()) like 'holler:%' and public.ws_in_text(substr((select realtime.topic()), 8)));
+
+-- ── The clock ───────────────────────────────────────────────────────────────────────────────
+create extension if not exists pg_net;
+create extension if not exists pg_cron;
+select cron.schedule('workspace', '* * * * *', 'select public.ws_tick()');
+
+select count(*) as people, (select count(*) from public.ws_groups where auto is not null) as ready_groups from public.ws_people;

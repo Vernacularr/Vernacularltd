@@ -1,0 +1,56 @@
+// Activity: everything that needs this person, from every group, until they deal with it.
+import { useContext, useState } from 'react';
+import { Av, Icon, Rich, Steps, Time, cx, dayName, list, useStore } from './kit.jsx';
+import { Nav } from './nav.js';
+import { KIND_ICON } from './files.js';
+
+const KN = { urgent: ['urgent', 'urgent'], tag: ['tag', 'tags'], reply: ['reply', 'replies'], dm: ['direct message', 'direct messages'] };
+
+function Entry({ x, replying, setReplying }) {
+  const s = useStore(), nav = useContext(Nav), g = s.groups[x.g], say = x.say, [text, setText] = useState('');
+  if (!g) return null;
+  const last = say.u, people = x.from, many = people.length > 1;
+  const did = { urgent: 'in', tag: /(^|\s)@all\b/.test(say.x) ? 'tagged everyone in' : 'tagged you in', reply: 'replied to you in', dm: 'sent you a message' }[x.kind];
+  const open = () => nav.message({ g: x.g, id: x.id, p: say.p });
+  const send = (e) => {
+    e.preventDefault(); if (!text.trim()) return;
+    s.send(g, text, { parent: g.kind === 'dm' ? null : x.root }).then((ok) => s.say(ok ? (g.kind === 'dm' ? `Sent to ${s.first(last)}` : `Reply sent in ${g.name}`) : 'Your reply was not sent. Check your connection and try again.'));
+    if (x.kind === 'urgent') s.finish(x, true);
+    setReplying(null);
+  };
+  const ctx = (t) => <span className="ctx">{t}</span>, shut = s.joining(g);
+  return (
+    <article className={cx('ac', x.done && 'past', x.kind === 'urgent' && !x.done && 'urgent')}>
+      <Av p={s.person(last)} status={false} />
+      <div className="tx">
+        <p className="wh">{x.kind === 'urgent' && <span className="urg">Urgent</span>}{people.map((u, i) => <span key={u}>{i > 0 && (i === people.length - 1 ? ' and ' : ', ')}<button type="button" className="nm" onClick={() => nav.person(u)}><strong>{many ? s.first(u) : s.person(u).name}</strong></button></span>)} {did}{x.kind !== 'dm' && <> <b>{g.name}</b></>}<Time at={x.at} /></p>
+        <button type="button" className="op" onClick={open} aria-label={`Open in ${s.title(g)}`}>
+          {!x.done && x.on && ctx(<>You: <Rich x={x.on} links={false} /></>)}{!x.done && x.before && ctx(<Rich x={x.before} links={false} />)}
+          {x.two && !x.done ? x.two.map((r, i) => <span className="tz" key={i}>{s.first(r.u)}: <Rich x={r.x} links={false} /></span>) : say.x ? <span className="tz"><Rich x={say.x} links={false} /></span> : null}
+          {say.files && !x.done && say.files.slice(0, 3).map((f, i) => <span className="fn" key={i}><Icon n={KIND_ICON[f.kind] || 'file-text'} /><span className="trunc">{f.name}</span></span>)}
+          {say.files && x.done && !say.x && <span className="tz">{say.files.map((f) => f.name).join(', ')}</span>}
+        </button>
+        {replying === x.id && <form className="qr" onSubmit={send}><input className="inp" autoFocus maxLength={600} autoComplete="off" placeholder={`Reply to ${s.first(last)}`} aria-label={`Reply to ${s.person(last).name}`} value={text} onChange={(e) => setText(e.target.value)} /><button className="btn dark">Send</button><button type="button" className="btn" onClick={() => setReplying(null)}>Cancel</button></form>}
+      </div>
+      {x.done ? <div className="dn"><span>{x.done}</span>{x.done === 'Marked done' && <button type="button" onClick={() => { s.finish(x, false); s.say('Back at the top'); }}>Put back</button>}</div>
+        : replying !== x.id && <div className="ab"><button type="button" className="btn" onClick={() => (shut ? open() : setReplying(x.id))}>Reply</button><button type="button" className="btn" onClick={() => { s.finish(x, true); s.say(x.kind === 'urgent' ? `${s.first(last)} can see that you got it` : 'Marked done'); }}>{x.kind === 'urgent' ? 'Got it' : 'Done'}</button></div>}
+    </article>
+  );
+}
+
+export default function Todo() {
+  const s = useStore(), [kind, setKind] = useState('all'), [replying, setReplying] = useState(null);
+  if (!s.activity) return <div className="log"><div className="hi"><p className="none">Loading…</p></div></div>;
+  const w = s.waiting, of = (a) => (kind === 'all' ? a : a.filter((x) => x.kind === kind)), now = of(w), past = of(s.activity.filter((x) => x.done));
+  const cnt = Object.keys(KN).map((k) => [k, w.filter((x) => x.kind === k).length]).filter((x) => x[1]).map(([k, c]) => `${c} ${KN[k][c > 1 ? 1 : 0]}`);
+  const days = [...new Set(past.map((x) => dayName(x.at)))];
+  const props = { replying, setReplying };
+  return (
+    <div className="log"><div className="hi todo">
+      {!w.length && <section className="start"><h2>Nothing is waiting for you</h2><p>New tags, replies, urgent and direct messages show here.</p><Steps /></section>}
+      <div className="hbar"><div className="ht">{w.length > 0 && <><h2>{w.length} waiting for you</h2><p>{list(cnt)}.</p></>}</div><div className="seg" role="group" aria-label="Show">{[['all', 'All'], ['urgent', 'Urgent'], ['tag', 'Tags'], ['reply', 'Replies'], ['dm', 'Direct']].map(([k, t]) => <button type="button" key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>{t}</button>)}</div></div>
+      {now.length > 0 ? <div className="acs">{now.map((x) => <Entry key={x.id + x.kind} x={x} {...props} />)}</div> : w.length > 0 && <p className="none">No {KN[kind][1]}{kind === 'urgent' ? ' messages' : ''} waiting for you.</p>}
+      {days.map((d) => <section key={d}><h3>{d === 'Today' ? 'Earlier today' : d}</h3><div className="acs">{past.filter((x) => dayName(x.at) === d).map((x) => <Entry key={x.id + x.kind} x={x} {...props} />)}</div></section>)}
+      <p className="rule">A message stays at the top until you reply, react or mark it done. Urgent ones move down once you have opened them. Reactions to your own messages are not listed here.</p></div></div>
+  );
+}

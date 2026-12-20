@@ -32,6 +32,28 @@ Supabase → Authentication:
 Google Cloud (signed in as a @vernacularltd.com admin): an OAuth consent screen set to **Internal**, and an
 OAuth client (Web application) whose redirect URI is `https://<project-ref>.supabase.co/auth/v1/callback`.
 
+## Workspace (/team?view=workspace)
+
+The team's own chat: groups, threads, tags, files, voice notes, online status and history, Activity, search,
+and Holler (group calls with cameras and screen sharing). Everyone on the team list can open it.
+
+- `supabase/workspace.sql`: tables and every rule (who sees what, who may do what). Safe to run again. Run it
+  in the Supabase SQL editor before the code goes live. It also starts a check that runs each minute: days that
+  were never finished, "can't reach" prompts, the email after 30 minutes.
+- `api/workspace.js`: phone and computer alerts, the emails, and connection details for calls. The keys for
+  alerts are made by themselves the first time and kept in the locked `ws_secrets` table.
+- `src/team/workspace/`: the screens. `workspace.css` came from the approved design.
+- `public/team-sw.js` shows the alerts. On an iPhone, alerts only work after Add to Home Screen.
+- Line managers and the app admin come from Team access.
+- Optional, so calls connect on strict mobile networks: `CLOUDFLARE_TURN_KEY_ID` and `CLOUDFLARE_TURN_TOKEN`
+  in Vercel (Cloudflare → Realtime → TURN).
+- Files can be 100 MB each. Supabase's free plan stops at 50 MB a file and 1 GB in total.
+- Calls go straight between people, so up to 8 can join; 4 to 6 is comfortable with cameras on.
+
+To try it without touching live data: `node scripts/workspace-local.mjs`, `npm run dev`, then open
+`/team?view=workspace&as=chris@vernacularltd.com` (or ifeoma, tunde, zainab, samuel, kemi, tolu, ada).
+`node scripts/workspace-test.mjs` checks the rules.
+
 ## Trying the dashboard locally
 
 `npm run dev`, then open http://localhost:5173/team?demo for sample data (dev server only).

@@ -4,6 +4,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { supabaseUrl, supabaseAnonKey } from '../config.js';
 import { demoApi } from './demo.js';
+import { liveClient } from './workspace/client.js';
 
 
 function realApi() {
@@ -42,6 +43,7 @@ function realApi() {
       if (error) throw new Error(error.message);
     },
     signOut: () => sb.auth.signOut(),
+    workspace: (email) => liveClient(sb, email.toLowerCase()),
     async list() {
       // newest first, in pages of 1000 so nothing is ever cut off
       const all = [];

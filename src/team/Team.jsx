@@ -1,6 +1,6 @@
 // Vernacular team dashboard (/team): every enquiry sent through the website, with status,
 // owner, tags, notes, creator details for campaign shortlists, and CSV export.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { getApi } from './api.js';
 import { fmtDate, ago, who } from './shared.js';
 import Requests, { waitingOn } from './Requests.jsx';
@@ -10,6 +10,9 @@ import TeamAccess from './TeamAccess.jsx';
 import Insights from './Insights.jsx';
 import LinksArea from './LinksArea.jsx';
 import './team.css';
+
+const Workspace = lazy(() => import('./workspace/Workspace.jsx'));
+const inWorkspace = () => new URLSearchParams(window.location.search).get('view') === 'workspace';
 
 const VIEWS = ['enquiries', 'insights', 'links', 'requests', 'invoices', 'activity', 'people'];
 
@@ -66,7 +69,19 @@ function download(name, text) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+// dev server only: the workspace as a sample person (scripts/workspace-local.mjs)
+const Local = import.meta.env.DEV && lazy(async () => {
+  const [{ default: W }, { localClient }] = await Promise.all([import('./workspace/Workspace.jsx'), import('./workspace/client.js')]);
+  const client = localClient(new URLSearchParams(window.location.search).get('as'));
+  return { default: () => <W client={client} /> };
+});
+
 export default function Team() {
+  if (import.meta.env.DEV && inWorkspace() && new URLSearchParams(window.location.search).get('as')) return <Suspense><Local /></Suspense>;
+  return <SignedIn />;
+}
+
+function SignedIn() {
   const api = useMemo(getApi, []);
   const [session, setSession] = useState(undefined); // undefined = still checking
   const [team, setTeam] = useState(undefined); // { member, admin } once checked
@@ -101,6 +116,13 @@ export default function Team() {
     return () => { m.remove(); document.body.className = ''; };
   }, []);
 
+  const [ws, setWs] = useState(inWorkspace); // the workspace, or the dashboard
+  useEffect(() => { const f = () => setWs(inWorkspace()); window.addEventListener('popstate', f); return () => window.removeEventListener('popstate', f); }, []);
+  const toWorkspace = () => { window.history.pushState(null, '', '/team?view=workspace'); setWs(true); };
+  const toDashboard = () => { window.history.pushState(null, '', '/team'); setWs(false); };
+  const email = session?.user?.email;
+  const client = useMemo(() => (email && api?.workspace ? api.workspace(email) : null), [api, email]);
+
   useEffect(() => {
     if (!api) return undefined;
     api.session().then(setSession);
@@ -123,7 +145,8 @@ export default function Team() {
       </Gate>
     );
   }
-  return <Dashboard api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} insights={team.insights || {}} links={!!team.links} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
+  if (ws && client) return <Suspense fallback={<Gate title="Loading…" />}><Workspace client={client} onDashboard={toDashboard} onSignOut={() => api.signOut()} /></Suspense>;
+  return <Dashboard onWorkspace={client ? toWorkspace : null} api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} insights={team.insights || {}} links={!!team.links} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
 }
 
 // Sign in with Google, or with an email and password. Only emails an admin has added can get in either way.
@@ -225,7 +248,7 @@ function Gate({ title, text, children }) {
   );
 }
 
-function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChanged }) {
+function Dashboard({ onWorkspace, api, me, admin, canEnquiries, insights, links, onTeamChanged }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
   const [kind, setKind] = useState('all');
@@ -333,6 +356,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
           <span className="tm-side-tag">Team{api.demo ? ' · demo' : ''}</span>
         </div>
         <nav aria-label="Workspace">
+          {onWorkspace && <button type="button" className="tm-nav-ws" onClick={onWorkspace}>Workspace</button>}
           {canEnquiries && <span className="tm-nav-label">Enquiries</span>}
           {canEnquiries && KINDS.map(([k, label]) => {
             const on = view === 'enquiries' && kind === k;
@@ -386,7 +410,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
       </aside>
 
       {!access && (view !== 'enquiries' || !canEnquiries) && <main className="tm-main"><p className="tm-empty">Loading…</p></main>}
-      {access && !firstAllowed && <main className="tm-main"><p className="tm-empty">You're on the team, but you haven't been given anything to use yet. Ask an admin to tick what you need under Team access.</p></main>}
+      {access && !firstAllowed && <main className="tm-main"><p className="tm-empty">You're on the team, but you haven't been given anything to use on this dashboard yet. Ask an admin to tick what you need under Team access.</p>{onWorkspace && <button type="button" className="tm-btn tm-btn-dark" onClick={onWorkspace}>Open the workspace</button>}</main>}
       {view === 'requests' && access?.request && <Requests api={api} me={me} access={access} onCount={setReqCount} menuButton={menuButton} />}
       {view === 'people' && admin && <TeamAccess api={api} me={me} menuButton={menuButton} onChanged={() => { loadAccess(); onTeamChanged(); }} />}
       {view === 'activity' && (finance || admin) && <Activity api={api} menuButton={menuButton} onOpen={(v, id) => go(v, null, id)} />}

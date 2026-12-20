@@ -1,0 +1,236 @@
+// Everything the workspace knows, kept in one place and updated live.
+// Components read from it with useStore() and redraw when it changes.
+import { Call } from './call.js';
+
+const PHOTOS = 'vws-photos';
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const later = (fn, ms) => { let t; return () => { clearTimeout(t); t = setTimeout(fn, ms); }; };
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export class Store {
+  constructor(api) {
+    this.api = api; this.me = api.me;
+    this.ready = false; this.error = ''; this.online = true;
+    this.people = {}; this.groups = {}; this.msgs = {}; this.hollers = {}; this.reach = []; this.activity = null;
+    this.drafts = {}; this.newFrom = {}; this.toast = null; this.ring = null; this.skew = 0;
+    this.open = null; // the group on screen
+    this.v = 0; this.subs = new Set();
+    this.subscribe = (f) => { this.subs.add(f); return () => this.subs.delete(f); };
+    this.version = () => this.v;
+    try { this.photos = JSON.parse(localStorage.getItem(PHOTOS)) || {}; } catch { this.photos = {}; }
+    this.reboot = later(() => this.boot().catch(() => {}), 150);
+    this.reActivity = later(() => this.loadActivity(), 350);
+    this.readSoon = later(() => this.read(), 400);
+    this.call = new Call(this);
+  }
+
+  bump() { this.v++; this.subs.forEach((f) => f()); }
+  say(text) { this.toast = { text, id: Math.random() }; this.bump(); clearTimeout(this.sayT); this.sayT = setTimeout(() => { this.toast = null; this.bump(); }, 2600); }
+  // runs something and says so if it fails
+  async run(p) { try { return await p; } catch (e) { this.say(e.message); return undefined; } }
+  rpc(fn, args) { return this.api.rpc(fn, args); }
+
+  // ── starting and staying connected ──
+  start() {
+    this.stopped = false;
+    this.boot().catch((e) => { this.error = e.message; this.bump(); this.retry(); });
+    this.chan = this.api.channel(`ws:${this.me}`, (e, d) => this.on(e, d), (up) => {
+      if (up && this.dropped) this.catchUp();
+      this.dropped = !up;
+      // a short blip is normal; only say so when it lasts
+      clearTimeout(this.downT);
+      if (up) { if (!this.online) { this.online = true; this.bump(); } } else this.downT = setTimeout(() => { this.online = false; this.bump(); }, 6000);
+    });
+    this.seen = () => { if (document.visibilityState === 'visible') { if (Date.now() - (this.last || 0) > 60e3) this.catchUp(); this.beat(); this.readSoon(); } };
+    this.touch = () => { this.touched = Date.now(); };
+    document.addEventListener('visibilitychange', this.seen); window.addEventListener('focus', this.seen); window.addEventListener('online', this.seen);
+    window.addEventListener('pointerdown', this.touch); window.addEventListener('keydown', this.touch);
+    this.touched = Date.now();
+    this.beatT = setInterval(() => this.beat(), 5 * 60e3);
+    // without a live connection, look every 20 seconds instead
+    this.pollT = setInterval(() => { if (!this.online && document.visibilityState === 'visible') this.catchUp(); }, 20e3);
+    this.minT = setInterval(() => this.bump(), 60e3);
+  }
+  stop() {
+    this.stopped = true; this.chan?.close(); this.call.leave(true);
+    [this.beatT, this.pollT, this.minT, this.downT].forEach(clearInterval);
+    document.removeEventListener('visibilitychange', this.seen); window.removeEventListener('focus', this.seen); window.removeEventListener('online', this.seen);
+    window.removeEventListener('pointerdown', this.touch); window.removeEventListener('keydown', this.touch);
+  }
+  async retry() { for (let i = 1; !this.ready && !this.stopped; i++) { await wait(Math.min(20, i * 3) * 1000); if (!this.ready) await this.boot().catch(() => {}); } }
+  beat() { if (document.visibilityState === 'visible' && Date.now() - this.touched < 6 * 60e3) this.rpc('ws_beat').catch(() => {}); }
+  catchUp() { this.last = Date.now(); this.reboot(); if (this.open && this.msgs[this.open]) this.load(this.open).catch(() => {}); }
+
+  async boot() {
+    const b = await this.rpc('ws_boot');
+    this.last = Date.now(); this.skew = new Date(b.now) - Date.now();
+    this.manager = b.manager; this.admin = b.admin; this.history = b.history; this.pushKey = b.push;
+    this.people = Object.fromEntries(b.people.map((p) => [p.e, p]));
+    this.groups = Object.fromEntries(b.groups.map((g) => [g.id, g]));
+    this.hollers = b.hollers; this.reach = b.reach;
+    for (const k in this.msgs) if (!this.groups[k]) delete this.msgs[k];
+    if (this.call.group && !this.groups[this.call.group]) this.call.leave();
+    this.ready = true; this.error = ''; this.bump();
+    this.reActivity(); this.loadPhotos();
+  }
+  async loadPhotos() {
+    const need = Object.values(this.people).filter((p) => p.ph && this.photos[p.e]?.ph !== p.ph);
+    if (!need.length) return;
+    const got = await this.rpc('ws_photos', { p_who: need.map((p) => p.e) }).catch(() => null);
+    if (!got) return;
+    for (const p of need) if (got[p.e]) this.photos[p.e] = { ph: p.ph, pic: got[p.e] };
+    try { localStorage.setItem(PHOTOS, JSON.stringify(this.photos)); } catch { /* full or private: they load again next time */ }
+    this.bump();
+  }
+  photo(p) { return p.ph && this.photos[p.e]?.pic; }
+
+  // ── live updates ──
+  on(event, d) {
+    if (event === 'boot') this.reboot();
+    else if (event === 'activity') this.reActivity();
+    else if (event === 'person' && d.e) { this.people = { ...this.people, [d.e]: d }; if (d.ph && this.photos[d.e]?.ph !== d.ph) this.loadPhotos(); this.bump(); }
+    else if (event === 'read') { const g = this.groups[d.g]; if (g) { g.unread = 0; g.tags = 0; this.bump(); } this.reActivity(); }
+    else if (event === 'message') this.message(d);
+    else if (event === 'reach') {
+      this.reach = [...this.reach.filter((r) => r.id !== d.id), ...(d.state === 'dropped' ? [] : [d])]; this.bump();
+    } else if (event === 'holler') {
+      if (d.who.length) this.hollers = { ...this.hollers, [d.g]: d.who }; else { const { [d.g]: _, ...rest } = this.hollers; this.hollers = rest; }
+      if (this.ring?.g === d.g && !d.who.length) this.ring = null;
+      this.call.roster(d.g); this.bump();
+    } else if (event === 'ring') {
+      if (this.call.group === d.g) return;
+      this.ring = { ...d, id: Math.random() }; this.bump();
+      const id = this.ring.id; setTimeout(() => { if (this.ring?.id === id) { this.ring = null; this.bump(); } }, 40e3);
+    }
+  }
+  message(m) {
+    const g = this.groups[m.g];
+    const known = this.put(m);
+    if (!g) return this.reboot();
+    if (!known && !m.event && !m.gone && m.u !== this.me) {
+      const fresh = new Date(m.at) > new Date(g.last || 0);
+      if (fresh) g.last = m.at;
+      if (this.looking(m.g)) this.readSoon();
+      else if (fresh) { g.unread++; if (g.kind === 'dm' || m.urgent || m.x.includes(`@[${this.me}]`) || /(^|\s)@all\b/.test(m.x)) g.tags++; }
+    } else if (this.looking(m.g) && m.u !== this.me && m.event) this.readSoon();
+    this.bump(); this.reActivity();
+    return undefined;
+  }
+  // adds or updates one message in what is loaded; true if it was already there
+  put(m) {
+    const box = this.msgs[m.g];
+    if (!box) return false;
+    const swap = (a) => { const i = a.findIndex((x) => x.id === m.id); if (i < 0) return null; const b = [...a]; b[i] = { ...m, thr: m.thr || a[i].thr }; return b; };
+    if (m.p) {
+      const i = box.list.findIndex((x) => x.id === m.p);
+      if (i < 0) return false;
+      const up = box.list[i], thr = up.thr || [], had = swap(thr);
+      const next = (had || [...thr, m]).filter((x) => !x.gone).sort((a, b) => new Date(a.at) - new Date(b.at));
+      box.list = [...box.list]; box.list[i] = { ...up, thr: next.length ? next : undefined };
+      return !!had;
+    }
+    const had = swap(box.list);
+    box.list = (had || [...box.list, m].sort((a, b) => new Date(a.at) - new Date(b.at))).filter((x) => !x.gone || x.thr);
+    return !!had;
+  }
+
+  // ── reading ──
+  looking(g) { return this.open === g && document.visibilityState === 'visible' && document.hasFocus(); }
+  async load(g, at) {
+    const box = this.msgs[g];
+    const out = await this.rpc('ws_messages_in', { p_group: g, ...(at && { p_at: at }) });
+    const mine = box?.list.filter((m) => m.state) || []; // still being sent
+    const ids = new Set(out.list.map((m) => m.id));
+    // keep older messages that were already scrolled to, when the two runs meet
+    const first = out.list[0], older = box && !at && first ? box.list.filter((m) => !m.state && new Date(m.at) < new Date(first.at)) : [];
+    const meet = older.length && box.list.some((m) => ids.has(m.id));
+    this.msgs = { ...this.msgs, [g]: { list: [...(meet ? older : []), ...out.list, ...mine.filter((m) => !m.p && !ids.has(m.id))], more: meet ? box.more : out.more } };
+    this.bump();
+  }
+  async older(g) {
+    const box = this.msgs[g];
+    if (!box?.more || box.busy) return;
+    box.busy = true;
+    try {
+      const out = await this.rpc('ws_messages_in', { p_group: g, p_before: box.list[0]?.at });
+      const ids = new Set(box.list.map((m) => m.id));
+      this.msgs = { ...this.msgs, [g]: { list: [...out.list.filter((m) => !ids.has(m.id)), ...box.list], more: out.more } };
+      this.bump();
+    } catch { box.busy = false; }
+  }
+  // the person is now looking at this group
+  show(id) {
+    this.open = id;
+    const g = this.groups[id];
+    if (!g) return;
+    if (g.unread) this.newFrom[id] = g.read; else delete this.newFrom[id];
+    this.readSoon();
+  }
+  async read() {
+    const g = this.groups[this.open];
+    if (!g || !this.looking(this.open) || !this.msgs[this.open]) return;
+    g.read = new Date(Date.now() + this.skew).toISOString();
+    if (g.unread || g.tags || !g.opened) { g.unread = 0; g.tags = 0; g.opened = true; this.bump(); }
+    this.rpc('ws_read', { p_group: g.id }).catch(() => {});
+  }
+  async loadActivity() { const a = await this.rpc('ws_activity').catch(() => null); if (a) { this.activity = a; this.bump(); } }
+  get waiting() { return (this.activity || []).filter((x) => !x.done); }
+
+  // ── people and groups ──
+  person(e) { return this.people[e] || { e, name: e.split('@')[0], job: '', phone: '', about: '', status: 'off', n: 9 }; }
+  first(e) { return this.person(e).name.split(' ')[0]; }
+  get mine() { return this.person(this.me); }
+  get team() { return Object.values(this.people).filter((p) => p.active); }
+  other(g) { return this.person(g.who.find((x) => x.e !== this.me)?.e || this.me); }
+  title(g) { return g.kind === 'dm' ? this.other(g).name : g.name; }
+  role(g, e) { const r = g.who.find((x) => x.e === e); return g.auto || !r ? this.person(e).job : r.role || 'Choosing a role'; }
+  joining(g) { return g.kind !== 'dm' && !g.auto && !g.closed && !g.who.find((x) => x.e === this.me)?.role; }
+  dms() { return Object.values(this.groups).filter((g) => g.kind === 'dm').sort((a, b) => new Date(b.last || b.at) - new Date(a.last || a.at)); }
+  shared(e) { return Object.values(this.groups).filter((g) => g.kind !== 'dm' && !g.closed && g.who.some((x) => x.e === e)); }
+  async dm(e) {
+    const had = this.dms().find((g) => this.other(g).e === e);
+    if (had) return had.id;
+    const id = await this.run(this.rpc('ws_dm', { p_email: e }));
+    if (id) await this.boot().catch(() => {});
+    return id;
+  }
+
+  // ── writing ──
+  // tags are typed as names and kept as @[email]
+  encode(text, g) {
+    const who = g.who.map((x) => this.person(x.e)).sort((a, b) => b.name.length - a.name.length);
+    return who.reduce((t, p) => t.replace(new RegExp(`@${esc(p.name)}(?![\\p{L}\\p{M}])`, 'gu'), () => `@[${p.e}]`), text);
+  }
+  send(g, text, { parent = null, files = [], urgent = false } = {}) {
+    const m = { id: crypto.randomUUID(), g: g.id, p: parent, u: this.me, at: new Date(Date.now() + this.skew).toISOString(), x: this.encode(text.trim(), g), files: files.length ? files : undefined, ...(urgent && { urgent, seen: [] }), state: 'sending' };
+    this.put(m); this.bump();
+    return this.post(m);
+  }
+  async post(m) {
+    this.put({ ...m, state: 'sending' }); this.bump();
+    // three tries with the same id, so it can never appear twice
+    for (let i = 0; ; i++) {
+      try {
+        const out = await this.rpc('ws_send', { p_id: m.id, p_group: m.g, p_body: m.x, p_parent: m.p, p_files: m.files || [], p_urgent: !!m.urgent });
+        this.put(out); this.bump(); this.reActivity();
+        return true;
+      } catch (e) {
+        if (e.ours || i === 2) { this.put({ ...m, state: 'failed', why: e.ours ? e.message : '' }); this.bump(); return false; }
+        await wait(1500 * (i + 1));
+      }
+    }
+  }
+  discard(m) { this.put({ ...m, gone: true, state: undefined }); this.bump(); }
+  react(m, e) { return this.run(this.rpc('ws_react', { p_id: m.id, p_emoji: e })); }
+  async finish(x, on) {
+    this.activity = this.activity.map((a) => (a.id === x.id ? { ...a, done: on ? (x.kind === 'urgent' ? 'Seen' : 'Marked done') : null } : a)); this.bump();
+    await this.run(x.kind === 'urgent' ? this.rpc('ws_got', { p_id: x.id }) : this.rpc('ws_mark_done', { p_id: x.id, p_on: on }));
+    this.reActivity();
+  }
+  async status(s, site = false) {
+    const p = this.mine, now = new Date().toISOString();
+    this.people = { ...this.people, [this.me]: { ...p, status: s, site, since: now, day: s !== 'off' ? (p.day && new Date(p.day).toDateString() === new Date().toDateString() ? p.day : now) : p.day, back: null, leave: null } };
+    this.bump();
+    await this.run(this.rpc('ws_status', { p_status: s, p_site: site }));
+  }
+}
