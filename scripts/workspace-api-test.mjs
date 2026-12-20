@@ -1,0 +1,110 @@
+// Runs api/workspace.js for real: the database rules from supabase/*.sql, a pretend phone and a pretend email service.
+//   node scripts/workspace-api-test.mjs     (needs openssl, for the phone's https address)
+import { createServer } from 'node:http';
+import https from 'node:https';
+import { execFileSync } from 'node:child_process';
+import { createECDH, randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { as, db } from './workspace-local.mjs';
+
+let n = 0, bad = 0;
+const ok = (name, pass, got) => { n++; if (!pass) { bad++; console.log('FAIL', name, got === undefined ? '' : JSON.stringify(got)); } };
+const read = async (req) => { const a = []; for await (const c of req) a.push(c); return Buffer.concat(a); };
+const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.address().port)));
+
+// the parts of Supabase's web address the server file uses, on the in-memory test database
+const supabase = createServer(async (req, res) => {
+  const u = new URL(req.url, 'http://x'), path = u.pathname.replace('/rest/v1/', ''), b = JSON.parse((await read(req)).toString() || 'null');
+  const eq = (k) => u.searchParams.get(k)?.replace(/^eq\./, '');
+  try {
+    let out = null;
+    if (path.startsWith('rpc/')) {
+      const fn = path.slice(4), who = /^Bearer (.+@.+)$/.exec(req.headers.authorization || '')?.[1];
+      if (who) out = await as(who, fn, b);
+      else if (req.headers.apikey !== 'server-key') throw new Error('refused');
+      else out = (await db.query(`select public.${fn}(${Object.keys(b).map((k, i) => `${k} := $${i + 1}`)}) o`, Object.values(b))).rows[0].o;
+    } else if (req.headers.apikey !== 'server-key') throw new Error('refused');
+    else if (path === 'ws_secrets' && req.method === 'GET') out = (await db.query('select key, value from ws_secrets where $1::text is null or key = $1', [eq('key') ?? null])).rows;
+    else if (path === 'ws_secrets') for (const r of b) await db.query('insert into ws_secrets values ($1, $2) on conflict do nothing', [r.key, r.value]);
+    else if (path === 'ws_push' && req.method === 'DELETE') await db.query('delete from ws_push where endpoint = $1', [eq('endpoint')]);
+    else throw new Error(`unexpected ${req.method} ${path}`);
+    res.end(out === null ? '' : JSON.stringify(out));
+  } catch (e) { res.writeHead(400).end(JSON.stringify({ message: e.message })); }
+});
+
+// the pretend phone
+const dir = mkdtempSync(join(tmpdir(), 'ws-'));
+execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost', '-keyout', join(dir, 'k'), '-out', join(dir, 'c')], { stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+const got = [];
+const phone = https.createServer({ key: readFileSync(join(dir, 'k')), cert: readFileSync(join(dir, 'c')) }, async (req, res) => {
+  got.push({ path: req.url, head: req.headers, size: (await read(req)).length });
+  res.writeHead(req.url === '/gone' ? 410 : 201).end();
+});
+process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // this test only: the phone's certificate is our own
+const at = `https://127.0.0.1:${await listen(phone)}`;
+process.env.SUPABASE_URL = `http://127.0.0.1:${await listen(supabase)}`;
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'server-key';
+process.env.RESEND_API_KEY = 'pretend';
+const emails = [], real = globalThis.fetch;
+let mailFails = false;
+globalThis.fetch = (u, o) => {
+  if (new URL(u).hostname !== 'api.resend.com') return real(u, o);
+  emails.push(JSON.parse(o.body));
+  return Promise.resolve(new Response('{}', { status: mailFails ? 500 : 200 }));
+};
+
+const { default: handler } = await import('../api/workspace.js');
+const call = async (body, headers = {}, method = 'POST') => {
+  const r = { code: 200, setHeader() {}, status(c) { r.code = c; return r; }, json(v) { r.body = v; return r; } };
+  await handler({ method, headers, body }, r);
+  return r;
+};
+const V = (x) => `${x}@vernacularltd.com`;
+const key = (await db.query("select value from ws_secrets where key = 'job_key'")).rows[0].value, sign = { 'x-workspace-key': key };
+
+ok('only POST', (await call({}, {}, 'GET')).code === 405);
+ok('no key is refused', (await call({ job: 'mail' })).code === 401);
+ok('a wrong key is refused', (await call({ job: 'setup' }, { 'x-workspace-key': 'x'.repeat(key.length) })).code === 401);
+ok('an unknown job', (await call({ job: 'zzz' }, sign)).code === 400);
+ok('setup makes the alert keys', (await call({ job: 'setup' }, sign)).code === 200);
+const pub = async () => (await as(V('chris'), 'ws_boot')).push, was = await pub();
+await call({ job: 'setup' }, sign);
+ok('once only', was?.length > 60 && await pub() === was, was);
+
+const device = async (who, path) => {
+  const e = createECDH('prime256v1');
+  e.generateKeys();
+  await as(who, 'ws_push_save', { p: { endpoint: at + path, keys: { p256dh: e.getPublicKey('base64url'), auth: randomBytes(16).toString('base64url') } } });
+};
+await device(V('ifeoma'), '/ife');
+await device(V('ifeoma'), '/gone');
+await as(V('ifeoma'), 'ws_status', { p_status: 'in' });
+const dm = await as(V('chris'), 'ws_dm', { p_email: V('ifeoma') }), id = crypto.randomUUID();
+await as(V('chris'), 'ws_send', { p_id: id, p_group: dm, p_body: 'Are you coming?' });
+const r = await call({ job: 'message', id }, sign);
+ok('a message reaches the phone', r.body.done === 1 && got.some((x) => x.path === '/ife' && x.size > 50), r.body);
+ok('signed and locked', got[0]?.head['content-encoding'] === 'aes128gcm' && /vapid/i.test(got[0]?.head.authorization || ''), got[0]?.head);
+ok('a removed device is forgotten', (await db.query('select endpoint from ws_push')).rows.map((x) => x.endpoint).join() === `${at}/ife`);
+for (const job of ['ring', 'reach', 'added']) ok(`${job} alert`, (await call({ job, group: dm, to: [V('ifeoma')], by: V('chris') }, sign)).body.done === 1);
+ok('a Holler alert is urgent', got.some((x) => x.head.urgency === 'high' && x.head.ttl === '45'));
+
+await as(V('ifeoma'), 'ws_status', { p_status: 'off' });
+await db.query("update ws_alerts set created_at = now() - interval '31 minutes'");
+mailFails = true;
+await call({ job: 'mail' }, sign);
+mailFails = false;
+ok('tries again after a failed email', (await call({ job: 'mail' }, sign)).code === 200 && emails.length === 2, emails.length);
+ok('the email', [emails[1]?.to].flat().join() === V('ifeoma') && emails[1].html.includes('Are you coming?') && /Christopher/.test(emails[1].subject + emails[1].html), emails[1]?.subject);
+await call({ job: 'mail' }, sign);
+ok('never twice', emails.length === 2, emails.length);
+
+ok('call details need a sign-in', (await call({ action: 'ice' })).code === 401);
+const ada = { authorization: `Bearer ${V('ada')}` };
+ok('and the workspace', (await call({ action: 'ice' }, ada)).body.iceServers?.length > 0);
+await db.query('update team_access set can_workspace = false where email = $1', [V('ada')]);
+ok('not without the tick', (await call({ action: 'ice' }, ada)).code === 401);
+
+console.log(`${n - bad} of ${n} server checks passed`);
+process.exit(bad ? 1 : 0);

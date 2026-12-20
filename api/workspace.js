@@ -5,7 +5,7 @@
 // Uses the same environment variables as api/notify.js: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY.
 // Optional, so calls also connect on strict mobile networks: CLOUDFLARE_TURN_KEY_ID and CLOUDFLARE_TURN_TOKEN.
 import { timingSafeEqual } from 'node:crypto';
-import webpush from 'web-push';
+import * as webpush from 'web-push'; // version 4 has no default export
 
 const FROM = 'Vernacular Workspace <website@vernacularltd.com>';
 const SITE = 'https://www.vernacularltd.com';
