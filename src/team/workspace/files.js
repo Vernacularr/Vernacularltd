@@ -1,7 +1,7 @@
 // Getting files ready to send: what kind they are, a small preview for photos, length for sound and video, and the upload.
 import { size, secs } from './kit.jsx';
 
-export const MAX_MB = 100;
+export const MAX_MB = 50; // the most the Supabase free plan takes
 export const KIND = { image: 'Photo', video: 'Video', audio: 'Audio', pdf: 'PDF', doc: 'Document', sheet: 'Spreadsheet', slides: 'Slides', link: 'Link', file: 'File' };
 export const KIND_ICON = { image: 'image', video: 'video-camera', audio: 'music-notes', pdf: 'file-pdf', doc: 'file-text', sheet: 'table', slides: 'file-text', link: 'link', file: 'file-text' };
 export const about = (x) => [x.ext || KIND[x.kind], x.dur && secs(x.dur), size(x.size)].filter(Boolean).join(', ');

@@ -47,7 +47,7 @@ and Holler (group calls with cameras and screen sharing). Everyone on the team l
 - Line managers and the app admin come from Team access.
 - Optional, so calls connect on strict mobile networks: `CLOUDFLARE_TURN_KEY_ID` and `CLOUDFLARE_TURN_TOKEN`
   in Vercel (Cloudflare → Realtime → TURN).
-- Files can be 100 MB each. Supabase's free plan stops at 50 MB a file and 1 GB in total.
+- Files can be 50 MB each (`MAX_MB` in `files.js`), the most Supabase's free plan takes; it holds 1 GB in total.
 - Calls go straight between people, so up to 8 can join; 4 to 6 is comfortable with cameras on.
 
 To try it without touching live data: `node scripts/workspace-local.mjs`, `npm run dev`, then open
