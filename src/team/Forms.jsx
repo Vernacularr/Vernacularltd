@@ -61,7 +61,7 @@ export default function Forms({ api, menuButton, switcher }) {
   if (open) return <FormEditor api={api} id={open} menuButton={menuButton} onBack={() => go(null)} onGone={() => go(null)} />;
 
   return (
-    <main className="tm-main lk-desk">
+    <main className="tm-main tm-padded lk-desk">
       <header className="tm-head">
         {menuButton}
         <h1>Links</h1>
@@ -205,7 +205,7 @@ function FormEditor({ api, id, menuButton, onBack, onGone }) {
   const saveWord = { saved: 'Saved', waiting: 'Editing…', saving: 'Saving…', failed: "Couldn't save" }[saving];
 
   return (
-    <main className="tm-main lk-desk">
+    <main className="tm-main tm-padded lk-desk">
       <header className="tm-head">
         {menuButton}
         <h1>{doc.title || 'Untitled form'}</h1>

@@ -3,7 +3,10 @@
 // (a line manager's own requests skip that step), then an approver approves or rejects it, then
 // finance pays it. Everything is logged on the request.
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { CURRENCIES, money, fmtDate, fmtDay, ago, who, useUrlId, onlyAmount, onlyDigits, withCommas, noDigits } from './shared.js';
+import { SearchIcon } from './Filters.jsx';
+import { ChromeEmblem, EmptyState, HoldButton, SlidingTabs } from './BrandArt.jsx';
 
 const STATUS = { manager: 'With line manager', pending: 'With finance', approved: 'Approved', rejected: 'Rejected', paid: 'Paid', cancelled: 'Cancelled' };
 const PAYEE = { vendor: 'Vendor', influencer: 'Influencer', other: 'Other' };
@@ -45,14 +48,30 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState(firstFilter);
+  const pickedInitial = useRef(false);
   const [q, setQ] = useState('');
   const [openId, setOpenId] = useUrlId();
   // reopen the new-request form after a reload in the same tab
   const [creating, setCreatingState] = useState(() => sessionStorage.getItem('tm-creating') === '1');
   const setCreating = (on) => { if (on) sessionStorage.setItem('tm-creating', '1'); else sessionStorage.removeItem('tm-creating'); setCreatingState(on); };
 
+  const matchFilter = (r, k) => ({
+    review: r.status === 'pending', topay: r.status === 'approved', withmanager: r.status === 'manager', paid: r.status === 'paid', rejected: r.status === 'rejected',
+    mine: r.requested_by === me.email, open: r.requested_by === me.email && OPEN.includes(r.status), team: waitsOnMe(r, me.email), all: true,
+  }[k]);
+
   const load = async () => {
-    try { setRows(await api.requests.list()); setError(''); } catch (e) { setError(e.message); }
+    try {
+      const list = await api.requests.list();
+      setRows(list);
+      setError('');
+      // Avoid landing on an empty "To approve" tab when the user has active open requests
+      if (!pickedInitial.current && list.length > 0 && !list.some((r) => matchFilter(r, firstFilter))) {
+        const fallback = ['review', 'topay', 'open', 'all'].find((k) => filters.some(([fk]) => fk === k) && list.some((r) => matchFilter(r, k)));
+        if (fallback) setFilter(fallback);
+      }
+      pickedInitial.current = true;
+    } catch (e) { setError(e.message); }
   };
   useEffect(() => {
     load();
@@ -89,74 +108,120 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
   return (
     <>
       <main className="tm-main">
-        <header className="tm-head">
-          {menuButton}
-          <h1>{others ? 'Payment requests' : 'My requests'}</h1>
-          <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
-          <div className="tm-head-actions">
-            {access.ask && <button type="button" className="tm-btn tm-btn-dark" onClick={() => { setCreating(true); setOpenId(null); }}>New request</button>}
-          </div>
-        </header>
+        <section className="tm-chrome">
+          <div className="tm-chrome-inner">
+            <div className="tm-chrome-top">
+              <div className="tm-chrome-title">
+                <h1>{others ? 'Payment requests' : 'My requests'}</h1>
+                <p className="tm-chrome-sub">
+                  {finance && rows && (pending.length > 0 || toPay.length > 0) ? (
+                    <>
+                      {pending.length > 0 && <span><b>{totalsByCurrency(pending)}</b> waiting for approval ({pending.length})</span>}
+                      {toPay.length > 0 && <span><b>{totalsByCurrency(toPay)}</b> approved, ready to pay ({toPay.length})</span>}
+                    </>
+                  ) : rows ? (
+                    <span><b>{shown.length}</b> of {rows.length} requests</span>
+                  ) : 'Loading requests…'}
+                </p>
+              </div>
+              <div className="tm-chrome-actions">
+                {access.ask && <button type="button" className="tm-btn tm-btn-dark" onClick={() => { setCreating(true); setOpenId(null); }}>New request</button>}
+                <ChromeEmblem illo="coins" accent="#07A11C" label="Payment requests" />
+              </div>
+            </div>
 
-        {finance && rows && (pending.length > 0 || toPay.length > 0) && (
-          <div className="fx-sums">
-            {pending.length > 0 && <p><b>{totalsByCurrency(pending)}</b> waiting for approval ({pending.length})</p>}
-            {toPay.length > 0 && <p><b>{totalsByCurrency(toPay)}</b> approved, not paid yet ({toPay.length})</p>}
+            <div className="tm-well">
+              <div className="tm-well-search">
+                <SearchIcon />
+                <input
+                  type="search"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Search payee, purpose, project, reference…"
+                  aria-label="Search requests"
+                />
+              </div>
+              <span className="tm-well-div" />
+              <SlidingTabs
+                label="Show"
+                value={filter}
+                onChange={setFilter}
+                items={filters.map(([k, label]) => ({
+                  key: k,
+                  label,
+                  count: rows ? rows.filter((r) => matchFilter(r, k)).length : null,
+                }))}
+              />
+            </div>
           </div>
-        )}
+        </section>
 
-        <div className="tm-filters">
-          <input className="tm-search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search payee, purpose, project, reference…" aria-label="Search requests" />
-          <div className="tm-chips" role="group" aria-label="Show">
-            {filters.map(([k, label]) => (
-              <button key={k} type="button" className={`tm-chip${filter === k ? ' on' : ''}`} aria-pressed={filter === k} onClick={() => setFilter(k)}>{label}</button>
-            ))}
-          </div>
-        </div>
-
-        {error && <p className="tm-error" role="alert">Couldn't load requests: {error}</p>}
-        {!rows && !error && <p className="tm-empty">Loading requests…</p>}
-        {rows && !shown.length && (
-          <div className="tm-empty">
-            <p>{rows.length ? 'Nothing here right now.' : access.ask ? 'No requests yet. Ask for a payment or a refund: your line manager approves it, then finance.' : 'No requests have been sent to you yet.'}</p>
-            {!rows.length && access.ask && <button type="button" className="tm-btn tm-btn-dark" onClick={() => setCreating(true)}>New request</button>}
-          </div>
-        )}
-        {rows && shown.length > 0 && (
-          <div className="tm-table-wrap">
-            <table className="tm-table fx-table">
-              <thead>
-                <tr>
-                  <th scope="col">Requested</th>
-                  <th scope="col">Pay to</th>
-                  <th scope="col" className="tm-col-wide">For</th>
-                  <th scope="col" className="fx-num">Amount</th>
-                  {others && <th scope="col">Asked by</th>}
-                  <th scope="col">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((r) => (
-                  <tr key={r.id} className={`${r.id === openId ? 'on' : ''}${(finance && r.status === 'pending') || waitsOnMe(r, me.email) ? ' is-new' : ''}`} onClick={() => { setOpenId(r.id); setCreating(false); }}>
-                    <td className="tm-when" title={fmtDate(r.created_at)}>{ago(r.created_at)}<small>{refLabel(r)}</small></td>
-                    <td className="tm-name">
-                      <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); setCreating(false); }}>{r.payee_name}</button>
-                      <small><span className={`tm-kind t-${r.type === 'refund' ? 'refund' : r.payee_type}`}>{typeLabel(r)}</span></small>
-                    </td>
-                    <td className="tm-about"><span>{r.purpose}</span></td>
-                    <td className="fx-num fx-amt">{money(r.amount, r.currency)}</td>
-                    {others && <td className="tm-own">{who(r.requested_by)}</td>}
-                    <td><span className={`tm-status f-${r.status}`}>{STATUS[r.status]}</span>{overdue(r) && <small className="fx-late">Needed {fmtDay(r.needed_by)}</small>}</td>
+        <div className="tm-body-wrap">
+          {error && <p className="tm-error" role="alert">Couldn't load requests: {error}</p>}
+          {!rows && !error && <p className="tm-empty">Loading requests…</p>}
+          {rows && !shown.length && (
+            <EmptyState
+              illo={rows.length ? 'magnifier' : 'coins'}
+              accent={rows.length ? '#FDC319' : '#07A11C'}
+              title={rows.length ? 'Nothing here right now' : 'No payment requests yet'}
+              text={rows.length
+                ? 'Switch tabs or clear your search to see other payment requests.'
+                : access.ask
+                  ? 'Ask for a vendor payout, creator transfer, or refund — your line manager approves it first, then finance.'
+                  : 'No payment requests have been sent your way yet.'}
+              action={rows.length ? (
+                <button type="button" className="tm-btn" onClick={() => { setQ(''); setFilter('all'); }}>Show all requests</button>
+              ) : access.ask ? (
+                <button type="button" className="tm-btn tm-btn-dark" onClick={() => setCreating(true)}>New request</button>
+              ) : null}
+            />
+          )}
+          {rows && shown.length > 0 && (
+            <div className="tm-table-wrap">
+              <table className="tm-table fx-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Requested</th>
+                    <th scope="col">Pay to</th>
+                    <th scope="col" className="tm-col-wide">For</th>
+                    <th scope="col" className="fx-num">Amount</th>
+                    {others && <th scope="col">Asked by</th>}
+                    <th scope="col">Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                </thead>
+                <tbody>
+                  {shown.map((r) => (
+                    <tr key={r.id} className={`${r.id === openId ? 'on' : ''}${(finance && r.status === 'pending') || waitsOnMe(r, me.email) ? ' is-new' : ''}`} onClick={() => { setOpenId(r.id); setCreating(false); }}>
+                      <td className="tm-when" title={fmtDate(r.created_at)}>{ago(r.created_at)}<small>{refLabel(r)}</small></td>
+                      <td className="tm-name">
+                        <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); setCreating(false); }}>{r.payee_name}</button>
+                        <small><span className={`tm-kind t-${r.type === 'refund' ? 'refund' : r.payee_type}`}>{typeLabel(r)}</span></small>
+                      </td>
+                      <td className="tm-about"><span>{r.purpose}</span></td>
+                      <td className="fx-num fx-amt">{money(r.amount, r.currency)}</td>
+                      {others && <td className="tm-own">{who(r.requested_by)}</td>}
+                      <td><span className={`tm-status f-${r.status}`}>{STATUS[r.status]}</span>{overdue(r) && <small className="fx-late">Needed {fmtDay(r.needed_by)}</small>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </main>
 
-      {creating && <NewRequest api={api} me={me} access={access} onClose={() => setCreating(false)} onCreated={(r) => { setRows((rs) => [r, ...(rs || [])]); setCreating(false); setOpenId(r.id); }} />}
-      {open && !creating && <RequestPanel key={open.id} api={api} row={open} me={me} access={access} onChange={patchRow} onClose={() => setOpenId(null)} />}
+      {creating && (
+        <>
+          <div className="tm-panel-backdrop" onClick={() => setCreating(false)} aria-hidden="true" />
+          <NewRequest api={api} me={me} access={access} onClose={() => setCreating(false)} onCreated={(r) => { setRows((rs) => [r, ...(rs || [])]); setCreating(false); setOpenId(r.id); }} />
+        </>
+      )}
+      {open && !creating && (
+        <>
+          <div className="tm-panel-backdrop" onClick={() => setOpenId(null)} aria-hidden="true" />
+          <RequestPanel key={open.id} api={api} row={open} me={me} access={access} onChange={patchRow} onClose={() => setOpenId(null)} />
+        </>
+      )}
     </>
   );
 }
@@ -292,10 +357,14 @@ function NewRequest({ api, me, access, onClose, onCreated }) {
   };
 
   return (
-    <aside className="tm-panel" aria-label="New payment request">
-      <div className="tm-panel-head">
-        <div><h2>New request</h2><p>{skip ? 'You are a line manager, so this goes straight to finance.' : 'Your line manager gets an email and approves it first. Then it goes to finance.'}</p></div>
-        <button ref={closeRef} type="button" className="tm-x" onClick={onClose} aria-label="Close">×</button>
+    <aside className="tm-panel fx-panel" aria-label="New payment request">
+      <div className="fx-panel-hero fx-panel-hero-compact">
+        <div className="fx-panel-top">
+          <span className="fx-panel-eyebrow">Payment request</span>
+          <button ref={closeRef} type="button" className="fx-panel-x" onClick={onClose} aria-label="Close">×</button>
+        </div>
+        <h2>New request</h2>
+        <p className="fx-panel-meta">{skip ? 'You are a line manager, so this goes straight to finance.' : 'Your line manager gets an email and approves it first. Then it goes to finance.'}</p>
       </div>
 
       {restored && (
@@ -413,22 +482,52 @@ function NewRequest({ api, me, access, onClose, onCreated }) {
 }
 
 // ── One request ─────────────────────────────────────────────────────────────────────────────
+function approvalSteps(row) {
+  const hasManager = Boolean(row.line_manager);
+  const steps = hasManager
+    ? [{ id: 'manager', label: 'Line manager' }, { id: 'pending', label: 'Finance' }, { id: 'paid', label: 'Paid' }]
+    : [{ id: 'pending', label: 'Finance' }, { id: 'paid', label: 'Paid' }];
+
+  if (row.status === 'cancelled') return steps.map((s) => ({ ...s, state: 'muted' }));
+  if (row.status === 'paid') return steps.map((s) => ({ ...s, state: 'paid' }));
+  if (row.status === 'rejected') {
+    const failedAt = hasManager && !row.manager_at ? 'manager' : 'pending';
+    return steps.map((s) => (
+      s.id === failedAt ? { ...s, state: 'rejected' }
+        : failedAt === 'pending' && s.id === 'manager' ? { ...s, state: 'done' }
+        : { ...s, state: 'todo' }
+    ));
+  }
+  const activeIdx = row.status === 'manager' ? 0
+    : row.status === 'pending' ? (hasManager ? 1 : 0)
+    : row.status === 'approved' ? (hasManager ? 2 : 1)
+    : 0;
+  return steps.map((s, i) => ({ ...s, state: i < activeIdx ? 'done' : i === activeIdx ? 'active' : 'todo' }));
+}
+
 function RequestPanel({ api, row, me, access, onChange, onClose }) {
   const finance = access.approve || access.pay;
   const [notes, setNotes] = useState(null);
   const [files, setFiles] = useState(null);
   const [draft, setDraft] = useState('');
   const [reason, setReason] = useState('');
+  const [decisionMode, setDecisionMode] = useState('idle'); // 'idle' | 'note' | 'reject'
   const [payRef, setPayRef] = useState('');
   const [receipts, setReceipts] = useState([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [copied, setCopied] = useState(false);
   const closeRef = usePanelKeys(onClose);
+  const reasonRef = useRef(null);
 
   const loadNotes = () => api.requests.notes(row.id).then(setNotes).catch((e) => setErr(e.message));
   const loadFiles = () => api.requests.files(row.id).then(setFiles).catch((e) => setErr(e.message));
   useEffect(() => { loadNotes(); loadFiles(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (decisionMode !== 'idle') {
+      requestAnimationFrame(() => reasonRef.current?.focus());
+    }
+  }, [decisionMode]);
 
   const mine = row.requested_by === me.email;
   const canManage = waitsOnMe(row, me.email); // the line manager's step
@@ -444,12 +543,12 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
   const [resent, setResent] = useState('');
   const resend = async () => {
     setBusy(true); setErr(''); setResent('');
-    try { await api.notify(resendEvent, row.id); setResent('Email sent.'); } catch { setErr("The email still didn't go out. Try again in a minute."); }
+    try { await api.notify(resendEvent, row.id); setResent('Email sent.'); toast.success('Email sent'); } catch { setErr("The email still didn't go out. Try again in a minute."); }
     setBusy(false);
   };
   const canAddEvidence = (mine && ['manager', 'pending'].includes(row.status)) || finance;
 
-  const act = async (patch, email) => {
+  const act = async (patch, email, successMsg) => {
     setBusy(true); setErr('');
     try {
       const next = await api.requests.update(row.id, patch);
@@ -457,6 +556,8 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
       await loadNotes();
       if (email) await api.notify('decided', row.id).catch(() => setErr('Saved, but the email did not go out. Tap "Send the email again" below.'));
       setReason('');
+      setDecisionMode('idle');
+      if (successMsg) toast.success(successMsg);
     } catch (e) { setErr(e.message); }
     setBusy(false);
   };
@@ -466,7 +567,7 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
     const problem = checkFiles(list);
     if (problem) { setErr(problem); return; }
     setBusy(true); setErr('');
-    try { for (const file of list) await api.requests.upload(row.id, file, kind); await loadFiles(); } catch (e2) { setErr(e2.message); }
+    try { for (const file of list) await api.requests.upload(row.id, file, kind); await loadFiles(); toast.success(list.length > 1 ? 'Files attached' : 'File attached'); } catch (e2) { setErr(e2.message); }
     setBusy(false);
   };
   const pickReceipts = (e) => {
@@ -489,7 +590,7 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
       await loadFiles();
     } catch (e) { setErr(`The receipt didn't upload: ${e.message}`); setBusy(false); return; }
     setBusy(false);
-    await act({ status: 'paid', payment_ref: payRef.trim() || null }, true);
+    await act({ status: 'paid', payment_ref: payRef.trim() || null }, true, 'Marked as paid');
   };
   // after a rejection: the requester answers with a note, then sends it back to whoever rejected it
   const backTo = row.line_manager && !row.manager_at ? 'manager' : 'pending';
@@ -501,6 +602,7 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
       onChange(next);
       await loadNotes();
       await api.notify('reopened', row.id).catch(() => setErr('Sent back, but the email did not go out. Tap "Send the email again" below.'));
+      toast.success('Sent back for review');
     } catch (e) { setErr(e.message); }
     setBusy(false);
   };
@@ -509,73 +611,161 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
     const body = draft.trim();
     if (!body) return;
     setBusy(true); setErr('');
-    try { await api.requests.addNote(row.id, body, me.email); setDraft(''); await loadNotes(); } catch (e2) { setErr(e2.message); }
+    try { await api.requests.addNote(row.id, body, me.email); setDraft(''); await loadNotes(); toast.success('Note added'); } catch (e2) { setErr(e2.message); }
     setBusy(false);
   };
   const accts = accountsOf(row);
   const copyAccount = async (n, i) => {
-    try { await navigator.clipboard.writeText(n); setCopied(i); setTimeout(() => setCopied(false), 1500); } catch { /* clipboard blocked */ }
+    try {
+      await navigator.clipboard.writeText(n);
+      setCopied(i);
+      toast.success('Copied account number');
+      setTimeout(() => setCopied(false), 1600);
+    } catch { /* clipboard blocked */ }
   };
 
   const evidence = (files || []).filter((f) => f.kind === 'evidence');
   const proof = (files || []).filter((f) => f.kind === 'proof');
+  const steps = approvalSteps(row);
 
   return (
-    <aside className="tm-panel" aria-label={`Request ${refLabel(row)}`}>
-      <div className="tm-panel-head">
-        <div>
-          <span className={`tm-kind t-${row.type === 'refund' ? 'refund' : row.payee_type}`}>{typeLabel(row)}</span>
-          <h2>{row.payee_name}</h2>
-          <p>{refLabel(row)} · asked by {mine ? 'you' : who(row.requested_by)} · {fmtDate(row.created_at)}</p>
+    <aside className="tm-panel fx-panel" aria-label={`Request ${refLabel(row)}`}>
+      <header className="fx-panel-hero">
+        <div className="fx-panel-top">
+          <span className={`fx-panel-eyebrow t-${row.type === 'refund' ? 'refund' : row.payee_type}`}>
+            <i aria-hidden="true" />
+            {typeLabel(row)} · {refLabel(row)}
+          </span>
+          <button ref={closeRef} type="button" className="fx-panel-x" onClick={onClose} aria-label="Close">×</button>
         </div>
-        <button ref={closeRef} type="button" className="tm-x" onClick={onClose} aria-label="Close">×</button>
-      </div>
 
-      <div className="fx-hero">
-        <span className="fx-big">{money(row.amount, row.currency)}</span>
-        <span className={`tm-status f-${row.status}`}>{STATUS[row.status]}</span>
-      </div>
+        <h2>{row.payee_name}</h2>
+        <p className="fx-panel-meta">Asked by {mine ? 'you' : who(row.requested_by)} · {fmtDate(row.created_at)}</p>
 
-      {canManage && (
-        <div className="fx-decide">
-          <p className="fx-step">{who(row.requested_by)} named you as their line manager. Approve it and it goes to finance, or reject it with a reason.</p>
-          <label className="fx-field"><span>Note <i>needed if you reject</i></span>
-            <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={1000} /></label>
-          <div className="tm-actions">
-            <button type="button" className="tm-btn tm-btn-dark" disabled={busy} onClick={() => act({ status: 'pending', manager_note: reason.trim() || null }, true)}>Approve, send to finance</button>
-            <button type="button" className="tm-btn" disabled={busy} onClick={() => (reason.trim() ? act({ status: 'rejected', review_note: reason.trim() }, true) : setErr('Add a note saying why, then reject.'))}>Reject</button>
+        <div className="fx-panel-amount">
+          <span className="fx-big">{money(row.amount, row.currency)}</span>
+          <span className={`fx-badge f-${row.status}`}>{STATUS[row.status]}</span>
+        </div>
+
+        <ol className="fx-steps" aria-label="Approval progress">
+          {steps.map((s) => (
+            <li key={s.id} className={`is-${s.state}`}>
+              <span className="fx-step-bar" aria-hidden="true"><i className="fx-step-fill" /></span>
+              <span className="fx-step-label">
+                {(s.state === 'done' || s.state === 'paid') && (
+                  <svg className="fx-step-check" width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                    <path d="M2.2 6.4 4.8 9 9.8 3.2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                )}
+                {s.label}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </header>
+
+      {(canManage || canDecide) && (
+        <section className="fx-decision" aria-label="Your decision">
+          <p className="fx-decision-prompt">
+            {canManage
+              ? `${who(row.requested_by)} named you as their line manager. Approve to send to finance, or reject with a reason.`
+              : `Waiting on your finance approval for ${who(row.requested_by)}'s request.`}
+          </p>
+
+          {decisionMode !== 'idle' && (
+            <div className="fx-decision-reveal">
+              <label className="fx-field">
+                <span>
+                  {decisionMode === 'reject'
+                    ? `Reason for ${who(row.requested_by)}`
+                    : `Optional note for ${canManage ? 'finance' : who(row.requested_by)}`}
+                </span>
+                <textarea
+                  ref={reasonRef}
+                  value={reason}
+                  onChange={(e) => { setReason(e.target.value); if (err) setErr(''); }}
+                  rows={2}
+                  maxLength={1000}
+                  placeholder={decisionMode === 'reject' ? 'Say why this cannot be approved…' : 'Add context or instructions…'}
+                />
+              </label>
+            </div>
+          )}
+
+          <div className="fx-decision-bar">
+            {decisionMode === 'reject' ? (
+              <>
+                <button
+                  type="button"
+                  className="tm-btn fx-btn-danger"
+                  disabled={busy || !reason.trim()}
+                  onClick={() => (reason.trim()
+                    ? act({ status: 'rejected', review_note: reason.trim() }, true, 'Request rejected')
+                    : setErr('Add a note saying why, then reject.'))}
+                >
+                  Confirm rejection
+                </button>
+                <button type="button" className="tm-btn" disabled={busy} onClick={() => { setDecisionMode('idle'); setErr(''); }}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="tm-btn tm-btn-dark"
+                  disabled={busy}
+                  onClick={() => (canManage
+                    ? act({ status: 'pending', manager_note: reason.trim() || null }, true, 'Approved and sent to finance')
+                    : act({ status: 'approved', review_note: reason.trim() || null }, true, 'Request approved'))}
+                >
+                  {canManage ? 'Approve, send to finance' : 'Approve'}
+                </button>
+                <button
+                  type="button"
+                  className="tm-btn"
+                  disabled={busy}
+                  onClick={() => { setDecisionMode('reject'); setErr(''); }}
+                >
+                  Reject
+                </button>
+                {decisionMode === 'idle' && (
+                  <button
+                    type="button"
+                    className="fx-note-toggle"
+                    disabled={busy}
+                    onClick={() => setDecisionMode('note')}
+                  >
+                    + Add note
+                  </button>
+                )}
+              </>
+            )}
           </div>
-        </div>
+        </section>
       )}
-      {row.status === 'manager' && !canManage && <p className="fx-hint">Waiting for {mine ? 'your line manager' : 'the line manager'}, {who(row.line_manager)}, to approve it. Then it goes to finance.</p>}
 
-      {canDecide && (
-        <div className="fx-decide">
-          <label className="fx-field"><span>Note to {who(row.requested_by)} <i>needed if you reject</i></span>
-            <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={1000} /></label>
-          <div className="tm-actions">
-            <button type="button" className="tm-btn tm-btn-dark" disabled={busy} onClick={() => act({ status: 'approved', review_note: reason.trim() || null }, true)}>Approve</button>
-            <button type="button" className="tm-btn" disabled={busy} onClick={() => (reason.trim() ? act({ status: 'rejected', review_note: reason.trim() }, true) : setErr('Add a note saying why, then reject.'))}>Reject</button>
-          </div>
-        </div>
+      {row.status === 'manager' && !canManage && (
+        <p className="fx-callout">Waiting for {mine ? 'your line manager' : 'the line manager'}, {who(row.line_manager)}, to approve it. Then it goes to finance.</p>
       )}
+
       {mine && row.status === 'rejected' && (
-        <div className="fx-decide">
-          <p className="fx-step">{answered
+        <section className="fx-decision fx-decision-rejected">
+          <p className="fx-decision-prompt">{answered
             ? `Ready to send it back. ${who(row.reviewed_by)} gets an email with your note and can approve or reject it again.`
             : `${who(row.reviewed_by)} rejected it. Answer their reason in a note below, then ask them to review it again.`}</p>
-          <div className="tm-actions">
+          <div className="fx-decision-bar">
             <button type="button" className="tm-btn tm-btn-dark" disabled={busy || !answered} onClick={askAgain}>{busy ? 'Sending…' : 'Ask for review again'}</button>
           </div>
-        </div>
+        </section>
       )}
-      {access.approve && row.status === 'pending' && mine && <p className="fx-hint">This is your own request, so another approver has to approve it.</p>}
-      {!access.approve && row.status === 'pending' && <p className="fx-hint">{row.manager_at ? `Approved by ${who(row.line_manager)}. ` : ''}Waiting for finance to approve it. It can only be paid once it is approved.</p>}
-      {!access.pay && row.status === 'approved' && <p className="fx-hint">Approved by {who(row.reviewed_by)}. Waiting for finance to pay it and upload the receipt.</p>}
+      {access.approve && row.status === 'pending' && mine && <p className="fx-callout">This is your own request, so another approver has to approve it.</p>}
+      {!access.approve && row.status === 'pending' && <p className="fx-callout">{row.manager_at ? `Approved by ${who(row.line_manager)}. ` : ''}Waiting for finance to approve it. It can only be paid once it is approved.</p>}
+      {!access.pay && row.status === 'approved' && <p className="fx-callout">Approved by {who(row.reviewed_by)}. Waiting for finance to pay it and upload the receipt.</p>}
 
       {canPay && (
-        <div className="fx-decide">
-          <p className="fx-step">Paid it? Attach the transfer receipt and mark it paid. {who(row.requested_by)} gets an email with the receipt, copied to the finance inbox.</p>
+        <section className="fx-decision" aria-label="Mark as paid">
+          <p className="fx-decision-prompt">Paid it? Attach the transfer receipt and mark it paid. {who(row.requested_by)} gets an email with the receipt, copied to the finance inbox.</p>
           <div className="fx-group">
             <span className="tm-label">Payment receipt</span>
             {(receipts.length > 0 || proof.length > 0) && (
@@ -594,10 +784,10 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
           </div>
           <label className="fx-field"><span>Transfer reference <i>optional</i></span>
             <input value={payRef} onChange={(e) => setPayRef(e.target.value)} maxLength={120} className="fx-money" autoComplete="off" /></label>
-          <div className="tm-actions">
+          <div className="fx-decision-bar">
             <button type="button" className="tm-btn tm-btn-dark" disabled={busy || (!receipts.length && !proof.length)} onClick={markPaid}>{busy ? 'Saving…' : 'Mark as paid'}</button>
           </div>
-        </div>
+        </section>
       )}
 
       {err && <p className="tm-error" role="alert">{err}</p>}
@@ -608,22 +798,54 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
         </p>
       )}
 
+      {accts.length > 0 && (
+        <section className="fx-payouts" aria-label="Payout accounts">
+          <div className="fx-section-head">
+            <h3>{accts.length > 1 ? 'Payout accounts' : 'Payout account'}</h3>
+            {accts.length > 1 && <span className="fx-section-meta">{accts.length} splits</span>}
+          </div>
+          <ul className="fx-payout-list">
+            {accts.map((a, i) => (
+              <li key={i} className="fx-payout-card">
+                <div className="fx-payout-top">
+                  <strong className="fx-payout-name">{a.account_name}</strong>
+                  {accts.length > 1 && <span className="fx-payout-amt">{money(a.amount, row.currency)}</span>}
+                </div>
+                <div className="fx-payout-sub">
+                  <span className="fx-payout-bank">
+                    {a.bank_name}
+                    {a.account_number && <span className="fx-payout-num"> · {a.account_number}</span>}
+                  </span>
+                  {a.account_number && (
+                    <button
+                      type="button"
+                      className={`fx-copy-btn${copied === i ? ' is-copied' : ''}`}
+                      onClick={() => copyAccount(a.account_number, i)}
+                    >
+                      {copied === i ? 'Copied' : 'Copy'}
+                    </button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <section className="tm-answers" aria-label="Details">
         <h3>Details</h3>
         <dl>
           <div><dt>{row.type === 'refund' ? 'What they paid for' : 'What it is for'}</dt><dd>{row.purpose}</dd></div>
           {row.project && <div><dt>Project</dt><dd>{row.project}</dd></div>}
-          {row.needed_by && <div><dt>Needed by</dt><dd>{fmtDay(row.needed_by)}{overdue(row) ? ' (overdue)' : ''}</dd></div>}
-          {accts.map((a, i) => (
-            <div key={i}><dt>{accts.length > 1 ? `Account ${i + 1} of ${accts.length}` : 'Pay to'}</dt>
-              <dd className="fx-bank">
-                <span>{a.account_name}</span>
-                <span>{a.bank_name}</span>
-                {a.account_number && <span className="fx-acct">{a.account_number}<button type="button" className="tm-link" onClick={() => copyAccount(a.account_number, i)}>{copied === i ? 'Copied' : 'Copy'}</button></span>}
-                {accts.length > 1 && <b>{money(a.amount, row.currency)}</b>}
+          {row.needed_by && (
+            <div>
+              <dt>Needed by</dt>
+              <dd>
+                {fmtDay(row.needed_by)}
+                {overdue(row) && <span className="fx-overdue-pill">Overdue</span>}
               </dd>
             </div>
-          ))}
+          )}
           {row.line_manager && <div><dt>Line manager</dt><dd>{who(row.line_manager)}{row.manager_at ? `, approved ${fmtDate(row.manager_at)}` : row.status === 'manager' ? ', not approved yet' : ''}{row.manager_note ? <><br />“{row.manager_note}”</> : ''}</dd></div>}
           {row.reviewed_by && <div><dt>{row.status === 'rejected' ? 'Rejected by' : 'Approved by'}</dt><dd>{who(row.reviewed_by)}, {fmtDate(row.reviewed_at)}{row.review_note ? <><br />“{row.review_note}”</> : ''}</dd></div>}
           {row.reopened_at && <div><dt>Review asked again</dt><dd>{fmtDate(row.reopened_at)}, after {who(row.reopened_from)} rejected it</dd></div>}
@@ -632,7 +854,10 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
       </section>
 
       <section aria-label="Evidence">
-        <h3>Evidence</h3>
+        <div className="fx-section-head">
+          <h3>Evidence</h3>
+          {evidence.length > 0 && <span className="fx-section-meta">{evidence.length} {evidence.length === 1 ? 'file' : 'files'}</span>}
+        </div>
         {files === null ? <p className="tm-meta">Loading…</p> : (
           <>
             {evidence.length ? <FileGrid files={evidence} /> : <p className="tm-meta">No files attached.</p>}
@@ -645,7 +870,10 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
 
       {proof.length > 0 && (
         <section aria-label="Proof of payment">
-          <h3>Proof of payment</h3>
+          <div className="fx-section-head">
+            <h3>Proof of payment</h3>
+            <span className="fx-section-meta">{proof.length} {proof.length === 1 ? 'receipt' : 'receipts'}</span>
+          </div>
           <FileGrid files={proof} />
         </section>
       )}
@@ -675,8 +903,12 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
       </section>
 
       {mine && ['manager', 'pending'].includes(row.status) && (
-        <button type="button" className="tm-delete" disabled={busy}
-          onClick={() => { if (window.confirm('Cancel this request? Nobody will see it as waiting any more.')) act({ status: 'cancelled' }); }}>Cancel request</button>
+        <HoldButton
+          label="Cancel request"
+          holdingLabel="Keep holding to cancel…"
+          disabled={busy}
+          onConfirm={() => act({ status: 'cancelled' }, false, 'Request cancelled')}
+        />
       )}
     </aside>
   );

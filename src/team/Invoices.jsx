@@ -2,6 +2,8 @@
 // saved to the database, numbered VN-YYYY-NNN, and downloaded as an A4 PDF through the print dialog.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CURRENCIES, money, fmtNum, num, fmtDay, today, addDays, ago, who, useUrlId, onlyAmount, onlyDigits } from './shared.js';
+import { SearchIcon } from './Filters.jsx';
+import { ChromeEmblem, EmptyState, SlidingTabs } from './BrandArt.jsx';
 import wordmark from './wordmark.svg';
 import './invoice.css';
 
@@ -90,63 +92,93 @@ export default function Invoices({ api, me, menuButton }) {
 
   return (
     <main className="tm-main">
-      <header className="tm-head">
-        {menuButton}
-        <h1>Invoices</h1>
-        <span className="tm-count">{rows ? `${shown.length} of ${rows.length}` : ''}</span>
-        <div className="tm-head-actions">
-          <button type="button" className="tm-btn tm-btn-dark" onClick={() => create()} disabled={busy}>New invoice</button>
-        </div>
-      </header>
+      <section className="tm-chrome">
+        <div className="tm-chrome-inner">
+          <div className="tm-chrome-top">
+            <div className="tm-chrome-title">
+              <h1>Invoices</h1>
+              <p className="tm-chrome-sub">
+                {unpaid.length > 0 ? (
+                  <>
+                    <span><b>{Object.entries(sums).map(([c, v]) => money(v, c)).join(' + ')}</b> sent and unpaid ({unpaid.length})</span>
+                    {late > 0 && <span className="tm-late-pill">{late} past due date</span>}
+                  </>
+                ) : rows ? (
+                  <span><b>{shown.length}</b> of {rows.length} invoices</span>
+                ) : 'Loading invoices…'}
+              </p>
+            </div>
+            <div className="tm-chrome-actions">
+              <button type="button" className="tm-btn tm-btn-dark" onClick={() => create()} disabled={busy}>New invoice</button>
+              <ChromeEmblem illo="contract" accent="#025BE0" label="Invoices" />
+            </div>
+          </div>
 
-      {unpaid.length > 0 && (
-        <div className="fx-sums">
-          <p><b>{Object.entries(sums).map(([c, v]) => money(v, c)).join(' + ')}</b> sent and not paid yet ({unpaid.length})</p>
-          {late > 0 && <p className="fx-late-line">{late} past the due date</p>}
+          <div className="tm-well">
+            <div className="tm-well-search">
+              <SearchIcon />
+              <input
+                type="search"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Search number, client, project…"
+                aria-label="Search invoices"
+              />
+            </div>
+            <span className="tm-well-div" />
+            <SlidingTabs
+              label="Show"
+              value={filter}
+              onChange={setFilter}
+              items={FILTERS.map(([k, label]) => ({ key: k, label }))}
+            />
+          </div>
         </div>
-      )}
+      </section>
 
-      <div className="tm-filters">
-        <input className="tm-search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search number, client, project…" aria-label="Search invoices" />
-        <div className="tm-chips" role="group" aria-label="Show">
-          {FILTERS.map(([k, label]) => (
-            <button key={k} type="button" className={`tm-chip${filter === k ? ' on' : ''}`} aria-pressed={filter === k} onClick={() => setFilter(k)}>{label}</button>
-          ))}
-        </div>
-      </div>
-
-      {error && <p className="tm-error" role="alert">{error}</p>}
-      {!rows && !error && <p className="tm-empty">Loading invoices…</p>}
-      {rows && !shown.length && (
-        <div className="tm-empty">
-          <p>{rows.length ? 'Nothing here right now.' : 'No invoices yet.'}</p>
-          {!rows.length && <button type="button" className="tm-btn tm-btn-dark" onClick={() => create()} disabled={busy}>Make the first invoice</button>}
-        </div>
-      )}
-      {rows && shown.length > 0 && (
-        <div className="tm-table-wrap">
-          <table className="tm-table fx-table">
-            <thead>
-              <tr>
-                <th scope="col">Number</th><th scope="col">Client</th><th scope="col">Issued</th><th scope="col">Due</th>
-                <th scope="col" className="fx-num">Total</th><th scope="col">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((r) => (
-                <tr key={r.id} onClick={() => setOpenId(r.id)}>
-                  <td className="tm-name"><button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); }}>{r.number}</button><small>{who(r.created_by)} · {ago(r.updated_at)}</small></td>
-                  <td><span className="fx-client">{r.client_name || <i className="fx-none">No client yet</i>}</span>{r.project && <small className="fx-sub">{r.project}</small>}</td>
-                  <td className="tm-when">{fmtDay(r.issued_on)}</td>
-                  <td className="tm-when">{fmtDay(r.due_on)}</td>
-                  <td className="fx-num fx-amt">{money(r.total, r.currency)}</td>
-                  <td><span className={`tm-status i-${isOverdue(r) ? 'late' : r.status}`}>{isOverdue(r) ? 'Overdue' : STATUS[r.status]}</span></td>
+      <div className="tm-body-wrap">
+        {error && <p className="tm-error" role="alert">{error}</p>}
+        {!rows && !error && <p className="tm-empty">Loading invoices…</p>}
+        {rows && !shown.length && (
+          <EmptyState
+            illo={rows.length ? 'magnifier' : 'contract'}
+            accent={rows.length ? '#FDC319' : '#025BE0'}
+            title={rows.length ? 'Nothing matches this filter' : 'No invoices yet'}
+            text={rows.length
+              ? 'Switch tabs or clear your search to see other invoices.'
+              : 'Draft client invoices on the Vernacular A4 template, number them automatically, and export clean PDFs.'}
+            action={rows.length ? (
+              <button type="button" className="tm-btn" onClick={() => { setQ(''); setFilter('all'); }}>Show all invoices</button>
+            ) : (
+              <button type="button" className="tm-btn tm-btn-dark" onClick={() => create()} disabled={busy}>Make the first invoice</button>
+            )}
+          />
+        )}
+        {rows && shown.length > 0 && (
+          <div className="tm-table-wrap">
+            <table className="tm-table fx-table">
+              <thead>
+                <tr>
+                  <th scope="col">Number</th><th scope="col">Client</th><th scope="col">Issued</th><th scope="col">Due</th>
+                  <th scope="col" className="fx-num">Total</th><th scope="col">Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+              </thead>
+              <tbody>
+                {shown.map((r) => (
+                  <tr key={r.id} onClick={() => setOpenId(r.id)}>
+                    <td className="tm-name"><button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); }}>{r.number}</button><small>{who(r.created_by)} · {ago(r.updated_at)}</small></td>
+                    <td><span className="fx-client">{r.client_name || <i className="fx-none">No client yet</i>}</span>{r.project && <small className="fx-sub">{r.project}</small>}</td>
+                    <td className="tm-when">{fmtDay(r.issued_on)}</td>
+                    <td className="tm-when">{fmtDay(r.due_on)}</td>
+                    <td className="fx-num fx-amt">{money(r.total, r.currency)}</td>
+                    <td><span className={`tm-status i-${isOverdue(r) ? 'late' : r.status}`}>{isOverdue(r) ? 'Overdue' : STATUS[r.status]}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </main>
   );
 }
@@ -194,7 +226,7 @@ function Editor({ api, id, menuButton, onBack, onSaved, onDeleted, onDuplicate }
 
   if (!inv) {
     return (
-      <main className="tm-main">
+      <main className="tm-main tm-padded">
         <header className="tm-head">{menuButton}<button type="button" className="tm-btn" onClick={onBack}>All invoices</button></header>
         {err ? <p className="tm-error" role="alert">{err}</p> : <p className="tm-empty">Loading invoice…</p>}
       </main>
@@ -231,7 +263,7 @@ function Editor({ api, id, menuButton, onBack, onSaved, onDeleted, onDuplicate }
   };
 
   return (
-    <main className="tm-main iv-main">
+    <main className="tm-main tm-padded iv-main">
       <header className="tm-head">
         {menuButton}
         <button type="button" className="tm-btn" onClick={back}>All invoices</button>

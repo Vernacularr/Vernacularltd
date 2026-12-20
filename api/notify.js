@@ -60,12 +60,22 @@ async function signedInEmail(url, token) {
 }
 
 // brand colours (Vernacular brand guide): black and white lead, orange secondary, extended colours small
-const C = { black: '#171715', white: '#FFFFFF', alabaster: '#F2EEE3', orange: '#F75115', yellow: '#FDC319', green: '#07A11C', cyan: '#12D1EB', blue: '#035BE0', ink: '#45433F', mute: '#6E6B64', line: '#E4E0D5', red: '#C64111' };
+const C = {
+  black: '#171715', white: '#FFFFFF', alabaster: '#F2EEE3', well: '#FAF8F3',
+  orange: '#F75115', yellow: '#FDC319', green: '#07A11C', cyan: '#10D1EB', blue: '#025BE0',
+  ink: '#45433F', mute: '#6E6B64', line: '#E6E2D8', red: '#C64111',
+  step1: '#242320', step2: '#2C2B28', step3: '#353430',
+};
 const FONT = "'Outfit',Arial,Helvetica,sans-serif";
-// what kind of email this is: a label and the square that marks it, as on the dashboard
+// what kind of email this is: a label, the square that marks it, and the primary CTA copy
 const TAGS = {
-  manager: ['Needs your approval', C.orange], submitted: ['New request', C.orange], approved: ['Approved', C.blue], ready: ['Ready to pay', C.yellow],
-  paid: ['Paid', C.green], rejected: ['Not approved', null], reopened: ['Review again', C.orange],
+  manager: ['Needs your approval', C.orange, 'Review & approve'],
+  submitted: ['With finance', C.orange, 'Review & approve'],
+  approved: ['Approved', C.blue, 'Open request'],
+  ready: ['Ready to pay', C.yellow, 'Open to pay'],
+  paid: ['Paid', C.green, 'Open request'],
+  rejected: ['Not approved', null, 'Open request'],
+  reopened: ['Review again', C.orange, 'Review & approve'],
 };
 const day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
@@ -73,74 +83,146 @@ const day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day:
 // so brand colours are painted twice: once as a colour, once as a flat gradient.
 const fill = (c) => `background-color:${c};background-image:linear-gradient(${c},${c})`;
 
-function emailBody(r, headline, extra, tag) {
-  const link = `${SITE}/team?view=requests&id=${r.id}`;
-  // several accounts: each one, with its share, so finance can see the split
-  const accts = Array.isArray(r.accounts) && r.accounts.length > 1
-    ? r.accounts.map((a, i) => [`Account ${i + 1}`, `${a.account_name}, ${a.bank_name}
-${money(a.amount, r.currency)}`]) : [];
-  const rows = [
-    ['Request', `${ref(r)} · ${kind(r)}`], ['Pay to', r.payee_name], ...accts, ['For', r.purpose],
-    r.project && ['Project', r.project], r.needed_by && ['Needed by', day(r.needed_by)], ['Asked by', r.requested_by], ...extra,
-  ].filter(Boolean);
-  const text = `${headline}\n\nAmount: ${money(r.amount, r.currency)}\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nOpen it: ${link}\n`;
+// Official 4-piece Vernacular STEP mark (exact 10:12:24:14 horizontal proportions from covers.js, scaled 1.5x to 90x72)
+function stepMark() {
+  const cols = [15, 18, 36, 21];
+  const grid = [
+    [null, null, null, C.orange],
+    [null, null, C.step3, null],
+    [null, C.step2, null, null],
+    [C.step1, null, null, null],
+  ];
+  return `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${grid.map((row) =>
+    `<tr>${row.map((c, i) => `<td width="${cols[i]}" height="18" style="width:${cols[i]}px;height:18px;padding:0;font-size:0;line-height:0;${c ? fill(c) : ''}">&nbsp;</td>`).join('')}</tr>`).join('')}</table>`;
+}
 
-  const [label, colour] = TAGS[tag] || TAGS.submitted;
+function progressBar(r, tag) {
+  const hasManager = Boolean(r.line_manager);
+  const steps = hasManager
+    ? [{ id: 'manager', label: 'Line manager' }, { id: 'pending', label: 'Finance' }, { id: 'paid', label: 'Paid' }]
+    : [{ id: 'pending', label: 'Finance' }, { id: 'paid', label: 'Paid' }];
+
+  const states = steps.map((s, i) => {
+    if (tag === 'paid' || r.status === 'paid') return { ...s, bar: C.green, text: C.black, weight: 600 };
+    if (tag === 'rejected' || r.status === 'rejected') {
+      const failedAt = hasManager && !r.manager_at ? 'manager' : 'pending';
+      if (s.id === failedAt) return { ...s, bar: C.red, text: C.red, weight: 600 };
+      if (failedAt === 'pending' && s.id === 'manager') return { ...s, bar: C.black, text: C.ink, weight: 500 };
+      return { ...s, bar: C.line, text: C.mute, weight: 400 };
+    }
+    const activeIdx = (tag === 'manager' || r.status === 'manager') ? 0
+      : (tag === 'approved' || tag === 'ready' || r.status === 'approved') ? (hasManager ? 2 : 1)
+      : (hasManager ? 1 : 0);
+    if (i < activeIdx) return { ...s, bar: C.black, text: C.ink, weight: 500 };
+    if (i === activeIdx) return { ...s, bar: C.orange, text: C.black, weight: 600 };
+    return { ...s, bar: C.line, text: C.mute, weight: 400 };
+  });
+
+  const pct = Math.floor(100 / states.length);
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-top:20px">
+    <tr>${states.map((s, i) => `<td width="${pct}%" style="padding:0 ${i < states.length - 1 ? '8px' : '0'} 0 0;vertical-align:top">
+      <div style="height:3px;border-radius:2px;${fill(s.bar)};font-size:0;line-height:0">&nbsp;</div>
+      <div style="margin-top:6px;font-size:12px;line-height:16px;font-weight:${s.weight};color:${s.text}">${esc(s.label)}</div>
+    </td>`).join('')}</tr>
+  </table>`;
+}
+
+export function emailBody(r, headline, extra, tag) {
+  const link = `${SITE}/team?view=requests&id=${r.id}`;
+  const accts = Array.isArray(r.accounts) && r.accounts.length
+    ? r.accounts
+    : (r.bank_name || r.account_number ? [{ bank_name: r.bank_name, account_name: r.account_name, account_number: r.account_number, amount: r.amount }] : []);
+
+  const textAccts = accts.map((a, i) => [
+    accts.length > 1 ? `Account ${i + 1}` : 'Pay to account',
+    `${a.account_name || ''}${a.bank_name ? `, ${a.bank_name}` : ''}${a.account_number ? ` · ${a.account_number}` : ''}${accts.length > 1 ? ` (${money(a.amount, r.currency)})` : ''}`,
+  ]);
+  const detailRows = [
+    [r.type === 'refund' ? 'What they paid for' : 'What it is for', r.purpose],
+    r.project && ['Project', r.project],
+    r.needed_by && ['Needed by', day(r.needed_by)],
+    ['Asked by', r.requested_by],
+    ...extra,
+  ].filter(Boolean);
+  const textRows = [['Request', `${ref(r)} · ${kind(r)}`], ['Pay to', r.payee_name], ...textAccts, ...detailRows];
+  const text = `${headline}\n\nAmount: ${money(r.amount, r.currency)}\n${textRows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n\nOpen it: ${link}\n`;
+
+  const [label, colour, ctaLabel] = TAGS[tag] || TAGS.submitted;
   const square = colour
-    ? `<span style="display:inline-block;width:10px;height:10px;${fill(colour)};vertical-align:middle;margin-right:8px"></span>`
-    : `<span style="display:inline-block;width:8px;height:8px;border:1px solid ${C.red};vertical-align:middle;margin-right:8px"></span>`;
-  // stepped squares, the brand's section-title motif, built from table cells so Gmail keeps them
-  const step = [[null, null, null, C.cyan], [null, null, C.green, null], [null, C.yellow, null, null], [C.orange, null, null, null]];
-  const squares = `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${step.map((row) =>
-    `<tr>${row.map((c) => `<td width="16" height="16" style="width:16px;height:16px;padding:0;font-size:0;line-height:0;${c ? fill(c) : ''}">&nbsp;</td>`).join('')}</tr>`).join('')}</table>`;
+    ? `<span style="display:inline-block;width:8px;height:8px;${fill(colour)};vertical-align:middle;margin-right:8px"></span>`
+    : `<span style="display:inline-block;width:8px;height:8px;border:1.5px solid ${C.red};box-sizing:border-box;vertical-align:middle;margin-right:8px"></span>`;
+
+  const payoutsHtml = accts.length ? `
+<tr><td style="padding:20px 28px 0">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:${C.well};border:1px solid ${C.line};border-radius:6px">
+    <tr><td style="padding:12px 16px 8px">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+        <td style="font-size:12px;line-height:16px;font-weight:600;color:${C.mute}">${accts.length > 1 ? 'Payout accounts' : 'Payout account'}</td>
+        ${accts.length > 1 ? `<td align="right" style="font-size:12px;line-height:16px;color:${C.mute}">${accts.length} splits</td>` : ''}
+      </tr></table>
+    </td></tr>
+    ${accts.map((a, i) => `<tr><td style="padding:10px 16px 12px;${i > 0 ? `border-top:1px solid ${C.line}` : ''}">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+        <td style="vertical-align:top;padding-right:12px">
+          <div style="font-size:14px;line-height:20px;font-weight:600;color:${C.black}">${esc(a.account_name || r.payee_name)}</div>
+          <div style="margin-top:2px;font-size:13px;line-height:18px;color:${C.ink}">${esc(a.bank_name || '')}${a.account_number ? ` &middot; <strong style="color:${C.black};font-weight:600">${esc(a.account_number)}</strong>` : ''}</div>
+        </td>
+        ${accts.length > 1 ? `<td align="right" style="vertical-align:top;white-space:nowrap;font-size:14px;line-height:20px;font-weight:700;color:${C.black}">${esc(money(a.amount, r.currency))}</td>` : ''}
+      </tr></table>
+    </td></tr>`).join('')}
+  </table>
+</td></tr>` : '';
 
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
-/* Gmail only (it puts <u></u> before the body): undo its dark-mode text inversion on the black header */
 u + .body .gm-screen{background:#000;mix-blend-mode:screen}
 u + .body .gm-diff{background:#000;mix-blend-mode:difference}
 </style></head>
 <body class="body" style="margin:0;padding:0;background:${C.alabaster}">
-<div style="display:none;max-height:0;overflow:hidden">${esc(headline)}</div>
+<div style="display:none;max-height:0;overflow:hidden">${esc(money(r.amount, r.currency))} to ${esc(r.payee_name)} — ${esc(headline)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:${C.alabaster}">
-<tr><td align="center" style="padding:24px 8px">
-<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};font-family:${FONT};color:${C.black}">
+<tr><td align="center" style="padding:28px 10px">
+<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};border:1px solid ${C.line};border-radius:8px;overflow:hidden;font-family:${FONT};color:${C.black}">
 
 <tr><td bgcolor="${C.black}" style="${fill(C.black)};padding:0">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
-    <td style="padding:28px 24px;vertical-align:bottom">
-      <img src="${SITE}/img/wordmark.png" width="150" height="36" alt="Vernacular" style="display:block;width:150px;height:auto;border:0">
-      <div class="gm-screen" style="margin-top:6px"><div class="gm-diff" style="font-size:13px;line-height:18px;color:#BDB9AF;font-family:${FONT}">Finance</div></div>
+    <td style="padding:24px 20px 24px 28px;vertical-align:bottom">
+      <img src="${SITE}/img/wordmark.png" width="166" height="40" alt="Vernacular" style="display:block;width:166px;height:40px;border:0">
+      <div class="gm-screen" style="margin-top:8px"><div class="gm-diff" style="font-size:13px;line-height:18px;color:#A8A49B;font-family:${FONT}">Finance &middot; ${esc(ref(r))}</div></div>
     </td>
-    <td align="right" style="padding:0;vertical-align:bottom">${squares}</td>
+    <td align="right" style="padding:0;vertical-align:bottom">${stepMark()}</td>
   </tr></table>
 </td></tr>
 
-<tr><td style="padding:32px 24px 8px">
-  <div style="font-size:14px;line-height:20px;font-weight:600;color:${C.black}">${square}${esc(label)}</div>
-  <div style="margin-top:18px;font-size:44px;line-height:48px;font-weight:700;letter-spacing:-1px;color:${C.black}">${esc(money(r.amount, r.currency))}</div>
-  <div style="margin-top:6px;font-size:17px;line-height:24px;color:${C.ink}">to ${esc(r.payee_name)}</div>
-  <p style="margin:22px 0 0;font-size:16px;line-height:24px;color:${C.black}">${esc(headline)}</p>
+<tr><td style="padding:28px 28px 0">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+    <td style="font-size:13px;line-height:18px;font-weight:600;color:${C.black}">${square}${esc(label)}</td>
+    <td align="right" style="font-size:12.5px;line-height:18px;color:${C.mute};white-space:nowrap">${esc(kind(r))}</td>
+  </tr></table>
+  <div style="margin-top:14px;font-size:40px;line-height:44px;font-weight:700;letter-spacing:-1.2px;color:${C.black}">${esc(money(r.amount, r.currency))}</div>
+  <div style="margin-top:6px;font-size:16px;line-height:22px;color:${C.ink}">to <strong style="font-weight:600;color:${C.black}">${esc(r.payee_name)}</strong></div>
+  ${progressBar(r, tag)}
+  <p style="margin:20px 0 0;font-size:15px;line-height:23px;color:${C.black}">${esc(headline)}</p>
 </td></tr>
-
-<tr><td style="padding:16px 24px 0">
+${payoutsHtml}
+<tr><td style="padding:20px 28px 0">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border-top:1.5px solid ${C.black}">
-  ${rows.map(([k, v]) => `<tr>
-    <td style="padding:12px 16px 12px 0;border-bottom:1px solid ${C.line};vertical-align:top;width:32%;font-size:14px;line-height:20px;color:${C.mute}">${esc(k)}</td>
-    <td style="padding:12px 0;border-bottom:1px solid ${C.line};vertical-align:top;font-size:14px;line-height:20px;color:${C.black};white-space:pre-wrap;word-break:break-word">${esc(v)}</td></tr>`).join('')}
+  ${detailRows.map(([k, v]) => `<tr>
+    <td style="padding:11px 16px 11px 0;border-bottom:1px solid ${C.line};vertical-align:top;width:34%;font-size:13.5px;line-height:20px;color:${C.mute}">${esc(k)}</td>
+    <td style="padding:11px 0;border-bottom:1px solid ${C.line};vertical-align:top;font-size:13.5px;line-height:20px;color:${C.black};white-space:pre-wrap;word-break:break-word">${esc(v)}</td></tr>`).join('')}
   </table>
 </td></tr>
 
-<tr><td style="padding:28px 24px 36px">
+<tr><td style="padding:26px 28px 32px">
   <table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
-    <td bgcolor="${C.black}" style="${fill(C.black)};border-radius:4px"><a href="${esc(link)}" style="${fill(C.black)};border-radius:4px;display:inline-block;padding:14px 22px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none"><span class="gm-screen"><span class="gm-diff" style="color:${C.white}">Open the request</span></span></a></td>
+    <td bgcolor="${C.orange}" style="${fill(C.orange)};border-radius:5px"><a href="${esc(link)}" style="${fill(C.orange)};border-radius:5px;display:inline-block;padding:13px 22px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none"><span class="gm-screen"><span class="gm-diff" style="color:${C.white}">${esc(ctaLabel)}</span></span></a></td>
   </tr></table>
 </td></tr>
 
-<tr><td style="background:${C.alabaster};padding:18px 24px;border-top:1px solid ${C.line}">
-  <div style="font-size:12px;line-height:18px;color:${C.mute}">Sent by the Vernacular team dashboard. Reply to this email to reach the person who sent it.</div>
+<tr><td style="background:${C.well};padding:16px 28px;border-top:1px solid ${C.line}">
+  <div style="font-size:12px;line-height:18px;color:${C.mute}">Sent by Vernacular Team &middot; Reply to this email to reach the person who sent it.</div>
 </td></tr>
 
 </table>
