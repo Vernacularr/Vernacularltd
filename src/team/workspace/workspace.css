@@ -516,7 +516,7 @@ mark{background:#FFE9AD;color:inherit;border-radius:2px;padding:0 1px;margin:0 -
 button,a,label{-webkit-tap-highlight-color:transparent}button{user-select:none;-webkit-user-select:none}
 a{color:inherit}a.btn{text-decoration:none}
 button:disabled{cursor:default}.btn:disabled{opacity:.55}
-.boot{display:grid;place-content:center;justify-items:center;gap:8px;height:100dvh;background:var(--black);color:var(--on-dark)}.boot .logo{align-self:center;margin:0 0 8px}
+.boot{display:grid;place-content:center;justify-items:center;gap:8px;height:100dvh;background:var(--black);color:var(--on-dark)}.boot .logo{align-self:center;margin:0 0 8px}.boot .btn{color:var(--black);margin-top:8px}
 .strip{display:flex;align-items:center;gap:8px;padding:10px 20px 10px 24px;background:var(--alabaster)}.strip p{flex:1;min-width:0;line-height:1.35}.strip strong{font-weight:600}
 .row.start-dm{color:var(--on-dark-mute)}
 .lb{display:flex;justify-content:flex-end;gap:8px}
