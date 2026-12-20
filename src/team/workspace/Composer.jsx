@@ -1,6 +1,6 @@
 // The message box: text, tags, emoji, files, voice notes, urgent, and a line that says who it will reach before it is sent.
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { Av, EMOJI, Icon, cx, list, secs, some, useAway, useStore } from './kit.jsx';
+import { Av, EMOJI, Icon, cx, list, resting, secs, some, useAway, useStore } from './kit.jsx';
 import { KIND_ICON, MAX_MB, about, add, linkCard, record } from './files.js';
 
 const PICK = [
@@ -12,7 +12,7 @@ const PICK = [
 function Reach({ g, text, urgent, thread }) {
   const s = useStore();
   const others = g.who.filter((x) => x.e !== s.me).map((x) => s.person(x.e));
-  const out = (a) => a.filter((p) => p.status === 'off').map((p) => p.name.split(' ')[0]);
+  const out = (a) => a.filter(resting).map((p) => p.name.split(' ')[0]);
   const mail = (a) => { const o = out(a); return o.length ? ` ${some(o)} ${o.length > 1 ? 'are out, so they get' : 'is out, so gets'} an email after 30 minutes.` : ''; };
   const tagged = others.filter((p) => text.includes(`@${p.name}`));
   const all = /(^|\s)@all\b/.test(text), n = others.length;

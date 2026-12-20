@@ -816,13 +816,15 @@ create or replace function public.ws_push_drop(p_endpoint text) returns void lan
 $$;
 
 -- ── For the website's server only ───────────────────────────────────────────────────────────
--- devices to alert about a message; people who are out are left for the email, unless it is urgent or for everyone
+-- devices to alert about a message, straight away. Only people who finished for today or are on leave are left for the
+-- email, unless it is urgent or for everyone. Not having marked in yet does not stop alerts.
 create or replace function public.ws_job_message(p_id uuid) returns jsonb
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', m.id, 'root', m.parent_id, 'g', g.id, 'kind', g.kind, 'group', g.name, 'from', (select name from ws_people where email = m.author),
     'urgent', m.urgent, 'text', left(ws_words(m.body), 180), 'files', jsonb_array_length(m.files),
     'to', (select coalesce(jsonb_agg(jsonb_build_object('endpoint', d.endpoint, 'keys', d.keys)), '[]') from ws_alerts a join ws_people p on p.email = a.email join ws_push d on d.email = a.email
-           where a.message_id = m.id and (p.status <> 'off' or m.urgent or m.everyone)))
+           where a.message_id = m.id and (m.urgent or m.everyone or not (p.status = 'off' and (
+             coalesce((p.day_start at time zone 'Africa/Lagos')::date = ws_today(), false) or coalesce(ws_today() between p.leave_from and p.leave_to, false))))))
   from ws_messages m join ws_groups g on g.id = m.group_id where m.id = p_id and not m.deleted
 $$;
 create or replace function public.ws_job_devices(p_group uuid, p_to text[], p_by text) returns jsonb

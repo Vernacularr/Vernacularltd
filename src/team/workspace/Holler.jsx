@@ -10,7 +10,7 @@ function Video({ stream, mirror, className }) {
 
 function Tile({ e, g }) {
   const s = useStore(), c = s.call, me = e === s.me, p = s.person(e), q = c.muted(e), cam = c.stream(e, 'cam'), peer = c.peer(e), [bg, fg] = colors(p), pic = !cam && s.photo(p);
-  const small = !me && (!peer || (peer.conn !== 'connected' && peer.conn !== 'disconnected')) ? 'Connecting' : peer?.conn === 'disconnected' ? 'Reconnecting' : q ? 'Muted' : c.talk === e ? 'Talking' : s.role(g, e) || 'Listening';
+  const small = !me && c.stuck(e) ? 'Can’t connect, still trying' : !me && (!peer || (peer.conn !== 'connected' && peer.conn !== 'disconnected')) ? 'Connecting' : peer?.conn === 'disconnected' ? 'Reconnecting' : q ? 'Muted' : c.talk === e ? 'Talking' : s.role(g, e) || 'Listening';
   return (
     <div className={cx('tile', c.talk === e && !q && 'talk', cam && 'live')} style={{ '--c': bg, '--t': fg, ...(pic && { backgroundImage: `url(${pic})` }) }}>
       {cam && <Video stream={cam} mirror={me && !c.back} />}

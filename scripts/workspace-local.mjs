@@ -60,13 +60,21 @@ export const startedWith = (await db.query('select (select count(*)::int from ws
 await db.exec('update public.team_access set can_workspace = true'); // off for everyone until an admin ticks it
 
 const open = new Set();
+// LAG=1 makes live updates arrive as late and unevenly as on the real service (measured: 0.3 to 0.6 seconds), still in order
+const lag = !!process.env.LAG;
+function write(c, m) {
+  const out = `data: ${JSON.stringify(m)}\n\n`;
+  if (!lag) return c.res.write(out);
+  c.next = Math.max(c.next || 0, Date.now() + 150 + Math.random() * 500);
+  return setTimeout(() => c.res.write(out), c.next - Date.now());
+}
 const files = new Map();
 let last = 0;
 async function flush() {
   const { rows } = await db.query('select * from realtime.messages where id > $1 order by id', [last]);
   for (const r of rows) {
     last = r.id;
-    for (const c of open) if (c.topic === r.topic) c.res.write(`data: ${JSON.stringify({ event: r.event, payload: r.payload })}\n\n`);
+    for (const c of open) if (c.topic === r.topic) write(c, { event: r.event, payload: r.payload });
   }
 }
 // runs one function exactly as a signed-in person would
@@ -96,6 +104,7 @@ export const server = createServer(async (req, res) => {
       return send(200, out);
     }
     if (u.pathname === '/events') {
+      if (lag) await new Promise((r) => setTimeout(r, 200 + Math.random() * 400));
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
       res.write(':\n\n');
       const c = { topic: u.searchParams.get('topic'), id: u.searchParams.get('id'), res };
@@ -105,7 +114,7 @@ export const server = createServer(async (req, res) => {
     }
     if (u.pathname === '/cast') {
       const m = JSON.parse(await read(req));
-      for (const c of open) if (c.topic === m.topic && c.id !== m.id) c.res.write(`data: ${JSON.stringify({ event: m.event, payload: m.payload })}\n\n`);
+      for (const c of open) if (c.topic === m.topic && c.id !== m.id) write(c, { event: m.event, payload: m.payload });
       return send(200);
     }
     if (u.pathname.startsWith('/file/')) {

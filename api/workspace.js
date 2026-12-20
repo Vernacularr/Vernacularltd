@@ -48,10 +48,11 @@ async function setup(d, s) {
   return secrets(d);
 }
 
-async function push(d, s, devices, note, urgent) {
+// 'high': phones hold back anything less until they are next picked up
+async function push(d, s, devices, note) {
   if (!devices?.length) return 0;
   const k = await setup(d, s);
-  const opt = { vapidDetails: { subject: SITE, publicKey: k.vapid_public, privateKey: k.vapid_private }, TTL: note.ring ? 45 : 14400, urgency: urgent || note.ring ? 'high' : 'normal', timeout: 8000 };
+  const opt = { vapidDetails: { subject: SITE, publicKey: k.vapid_public, privateKey: k.vapid_private }, TTL: note.ring ? 45 : 14400, urgency: 'high', timeout: 8000 };
   const body = JSON.stringify(note);
   const sent = await Promise.all(devices.map((v) => webpush.sendNotification({ endpoint: v.endpoint, keys: v.keys }, body, opt).then(() => 1, async (e) => {
     // 404 and 410: the person removed the app or turned alerts off on that device
@@ -115,7 +116,7 @@ async function job(d, s, b) {
   if (b.job === 'message') {
     const m = await d.rpc('ws_job_message', { p_id: b.id });
     if (!m) return 0;
-    return push(d, s, m.to, { title: m.kind === 'dm' ? m.from : `${m.urgent ? 'Urgent: ' : ''}${first(m.from)} in ${m.group}`, body: said(m), url: linkTo(m.g, m.id), tag: m.kind === 'dm' ? m.g : m.id, urgent: m.urgent }, m.urgent);
+    return push(d, s, m.to, { title: m.kind === 'dm' ? m.from : `${m.urgent ? 'Urgent: ' : ''}${first(m.from)} in ${m.group}`, body: said(m), url: linkTo(m.g, m.id), tag: m.kind === 'dm' ? m.g : m.id, urgent: m.urgent });
   }
   if (['added', 'ring', 'reach'].includes(b.job)) {
     const x = await d.rpc('ws_job_devices', { p_group: b.group, p_to: b.to, p_by: b.by });
@@ -126,7 +127,7 @@ async function job(d, s, b) {
       ring: { title: `${who} is hollering`, body: x.kind === 'dm' ? 'Tap to join' : `Join the Holler in ${x.group}`, ring: true },
       reach: { title: `${who} is trying to reach you`, body: 'No answer for 15 minutes. Tap to say you are here, or when you will be back.' },
     }[b.job];
-    return push(d, s, x.to, { ...note, url: linkTo(x.g), tag: `${b.job}-${x.g}` }, b.job !== 'added');
+    return push(d, s, x.to, { ...note, url: linkTo(x.g), tag: `${b.job}-${x.g}` });
   }
   return null;
 }
@@ -142,7 +143,8 @@ async function ice(d, token) {
     const t = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${id}/credentials/generate-ice-servers`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ttl: 14400 }) });
     if (!t.ok) throw new Error(t.status);
     const { iceServers } = await t.json();
-    return Array.isArray(iceServers) ? iceServers : [iceServers];
+    // browsers refuse port 53 and wait on it, so those addresses are left out
+    return [iceServers].flat().map((x) => ({ ...x, urls: [x.urls].flat().filter((y) => !/:53(\?|$)/.test(y)) })).filter((x) => x.urls.length);
   } catch (e) { console.error('TURN', e.message); return STUN; }
 }
 

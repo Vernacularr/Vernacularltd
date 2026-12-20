@@ -220,7 +220,17 @@ const mail = (await q('select ws_job_mail() j'))[0].j;
 ok('emails go only to people who are out', mail.length > 0 && mail.every((x) => ![samuel, tunde].includes(x.to)), mail.map((x) => x.to));
 ok('names, not addresses, in the text', !JSON.stringify(mail.flatMap((x) => x.list.map((y) => y.text))).includes('@['));
 ok('nobody is emailed twice', (await q('select ws_job_mail() j'))[0].j.length === 0);
-ok('phone alerts skip people who are out', (await q('select ws_job_message($1) j', [a1.id]))[0].j.to.length === 0);
+const alerts = async () => (await q('select ws_job_message($1) j', [a1.id]))[0].j.to.length;
+await as(zainab, 'ws_push_save', { p: { endpoint: 'https://push.example/zai', keys: {} } });
+await q("update ws_people set status='off', day_start=null, leave_from=null, leave_to=null where email=$1", [zainab]);
+ok('not marked in yet: alerted straight away', await alerts() === 1);
+await q("update ws_people set day_start=now()-interval '1 day' where email=$1", [zainab]);
+ok('the same the morning after', await alerts() === 1);
+await q('update ws_people set day_start=now() where email=$1', [zainab]);
+ok('finished for today: left for the email', await alerts() === 0);
+await q('update ws_people set day_start=null, leave_from=ws_today(), leave_to=ws_today()+2 where email=$1', [zainab]);
+ok('on leave: left for the email', await alerts() === 0);
+await as(zainab, 'ws_push_drop', { p_endpoint: 'https://push.example/zai' });
 
 // ── switched off and on under Team access
 const set = (e, on) => q('update team_access set can_workspace=$2 where email=$1', [e, on]);

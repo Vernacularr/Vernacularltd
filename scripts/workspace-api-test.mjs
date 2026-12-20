@@ -50,6 +50,7 @@ process.env.RESEND_API_KEY = 'pretend';
 const emails = [], real = globalThis.fetch;
 let mailFails = false;
 globalThis.fetch = (u, o) => {
+  if (new URL(u).hostname === 'rtc.live.cloudflare.com') return Promise.resolve(new Response(JSON.stringify({ iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.cloudflare.com:53'] }, { urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turn:turn.cloudflare.com:53?transport=udp', 'turns:turn.cloudflare.com:443?transport=tcp'], username: 'u', credential: 'c' }] }), { status: 201 }));
   if (new URL(u).hostname !== 'api.resend.com') return real(u, o);
   emails.push(JSON.parse(o.body));
   return Promise.resolve(new Response('{}', { status: mailFails ? 500 : 200 }));
@@ -88,7 +89,7 @@ ok('a message reaches the phone', r.body.done === 1 && got.some((x) => x.path ==
 ok('signed and locked', got[0]?.head['content-encoding'] === 'aes128gcm' && /vapid/i.test(got[0]?.head.authorization || ''), got[0]?.head);
 ok('a removed device is forgotten', (await db.query('select endpoint from ws_push')).rows.map((x) => x.endpoint).join() === `${at}/ife`);
 for (const job of ['ring', 'reach', 'added']) ok(`${job} alert`, (await call({ job, group: dm, to: [V('ifeoma')], by: V('chris') }, sign)).body.done === 1);
-ok('a Holler alert is urgent', got.some((x) => x.head.urgency === 'high' && x.head.ttl === '45'));
+ok('every alert asks for delivery now', got.every((x) => x.head.urgency === 'high') && got.some((x) => x.head.ttl === '45'));
 
 await as(V('ifeoma'), 'ws_status', { p_status: 'off' });
 await db.query("update ws_alerts set created_at = now() - interval '31 minutes'");
@@ -103,6 +104,9 @@ ok('never twice', emails.length === 2, emails.length);
 ok('call details need a sign-in', (await call({ action: 'ice' })).code === 401);
 const ada = { authorization: `Bearer ${V('ada')}` };
 ok('and the workspace', (await call({ action: 'ice' }, ada)).body.iceServers?.length > 0);
+process.env.CLOUDFLARE_TURN_KEY_ID = 'id'; process.env.CLOUDFLARE_TURN_TOKEN = 'token';
+const relay = (await call({ action: 'ice' }, ada)).body.iceServers;
+ok('with the Cloudflare keys, the relay too', relay.length === 2 && relay[1].credential === 'c' && relay[1].urls.length === 2 && !JSON.stringify(relay).includes(':53'), relay);
 await db.query('update team_access set can_workspace = false where email = $1', [V('ada')]);
 ok('not without the tick', (await call({ action: 'ice' }, ada)).code === 401);
 

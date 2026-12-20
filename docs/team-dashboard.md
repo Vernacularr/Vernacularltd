@@ -46,8 +46,11 @@ under Team access can open it; it starts off for everyone, admins included.
 - `src/team/workspace/`: the screens. `workspace.css` came from the approved design.
 - `public/team-sw.js` shows the alerts. On an iPhone, alerts only work after Add to Home Screen.
 - Line managers and the app admin come from Team access.
-- Optional, so calls connect on strict mobile networks: `CLOUDFLARE_TURN_KEY_ID` and `CLOUDFLARE_TURN_TOKEN`
-  in Vercel (Cloudflare → Realtime → TURN).
+- Needed for calls between different networks (mobile data, some offices): `CLOUDFLARE_TURN_KEY_ID` and
+  `CLOUDFLARE_TURN_TOKEN` in Vercel (Cloudflare → Realtime → TURN). Without them such calls never connect:
+  no sound, no screen. The app says so and keeps trying.
+- Alerts go out straight away, also to people who have not marked in. Only people who finished for today or are
+  on leave wait for the email. Each person has to press Turn on once per device.
 - Files can be 50 MB each (`MAX_MB` in `files.js`), the most Supabase's free plan takes; it holds 1 GB in total.
 - Calls go straight between people, so up to 8 can join; 4 to 6 is comfortable with cameras on.
 

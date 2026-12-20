@@ -1,6 +1,7 @@
 // Everything the workspace knows, kept in one place and updated live.
 // Components read from it with useStore() and redraw when it changes.
 import { Call } from './call.js';
+import { alertState, chime } from './alerts.js';
 
 const PHOTOS = 'vws-photos';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -113,10 +114,18 @@ export class Store {
       const fresh = new Date(m.at) > new Date(g.last || 0);
       if (fresh) g.last = m.at;
       if (this.looking(m.g)) this.readSoon();
-      else if (fresh) { g.unread++; if (g.kind === 'dm' || m.urgent || m.x.includes(`@[${this.me}]`) || /(^|\s)@all\b/.test(m.x)) g.tags++; }
+      else if (fresh) { g.unread++; if (g.kind === 'dm' || m.urgent || m.x.includes(`@[${this.me}]`) || /(^|\s)@all\b/.test(m.x)) { g.tags++; this.note(m, g); } }
     } else if (this.looking(m.g) && m.u !== this.me && m.event) this.readSoon();
     this.bump(); this.reActivity();
     return undefined;
+  }
+  // a message for me while I am looking at something else: a notice in the app, with a sound
+  note(m, g) {
+    const id = Math.random();
+    if (this.open !== m.g) this.notice = { id, g: m.g, m: m.id, p: m.p, from: m.u, where: g.kind === 'dm' ? '' : g.name, text: m.x.replace(/@\[([^\]\s]+)\]/g, (_, e) => `@${this.first(e)}`) || (m.files?.length > 1 ? `${m.files.length} files` : m.files?.[0]?.name || '') };
+    clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 8000);
+    // the phone or computer's own alert already makes a sound when the app is in the background
+    if (document.hasFocus() || alertState() !== 'on') chime();
   }
   // adds or updates one message in what is loaded; true if it was already there
   put(m) {
@@ -163,6 +172,7 @@ export class Store {
   // the person is now looking at this group
   show(id) {
     this.open = id;
+    if (this.notice?.g === id) this.notice = null;
     const g = this.groups[id];
     if (!g) return;
     if (g.unread) this.newFrom[id] = g.read; else delete this.newFrom[id];

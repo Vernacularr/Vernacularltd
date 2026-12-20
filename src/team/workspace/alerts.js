@@ -41,3 +41,16 @@ export async function turnOff(store) {
 }
 // the person signed in here may have changed, or the browser may have made a new address
 export function refresh(store) { if (alertState() === 'on' && store.pushKey) subscribe(store).catch(() => {}); }
+
+// two short notes for a message. Browsers only allow sound after the person has clicked somewhere in the page
+let ctx;
+export function chime() {
+  try {
+    ctx ||= new AudioContext(); ctx.resume().catch(() => {});
+    [[784, 0], [1047, 0.11]].forEach(([f, d]) => {
+      const t = ctx.currentTime + d, o = ctx.createOscillator(), v = ctx.createGain();
+      o.frequency.value = f; v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(0.1, t + 0.015); v.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+      o.connect(v).connect(ctx.destination); o.start(t); o.stop(t + 0.4);
+    });
+  } catch { /* no sound on this device */ }
+}

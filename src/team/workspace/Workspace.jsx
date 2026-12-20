@@ -101,6 +101,7 @@ function Shell({ onDashboard, onSignOut }) {
         {s.ring && !s.call.group && s.groups[s.ring.g] && <Ringing key={s.ring.id} onJoin={(x) => { go({ g: x.id }); s.call.join(x); }} />}
         {s.ring && s.call.group && s.ring.g !== s.call.group && s.groups[s.ring.g] && <Ringing key={s.ring.id} onJoin={(x) => { go({ g: x.id }); s.call.join(x); }} />}
         {ask && !s.ring && !s.call.group && <Ask key={ask.id} r={ask} />}
+        {s.notice && !s.ring && <Notice key={s.notice.id} n={s.notice} />}
         {toast}
       </div>
     </Nav.Provider>
@@ -135,14 +136,22 @@ function Head({ view, g, p, panel }) {
 const useNavIn = () => useContext(Nav);
 
 // ── one quiet strip at a time: marking in, then alerts ──
+// a message for me that came while I was looking at something else
+function Notice({ n }) {
+  const s = useStore(), nav = useNavIn();
+  const shut = () => { s.notice = null; s.bump(); };
+  return <div className="notice" role="status"><button type="button" className="nt" onClick={() => { s.call.full = false; shut(); nav.message({ g: n.g, id: n.m, p: n.p }); }}><Av p={s.person(n.from)} size={36} status={false} /><span><strong className="trunc">{s.person(n.from).name}{n.where && ` in ${n.where}`}</strong><span className="trunc">{n.text}</span></span></button><button type="button" className="x" aria-label="Close" onClick={shut}><Icon n="x" /></button></div>;
+}
 function Strip() {
   const s = useStore(), [st, setSt] = useState(alertState), [hid, setHid] = useState(false), p = s.mine, now = mins(Date.now());
   const work = weekday(iso()) < 5 && now >= 480 && now < 1020, fresh = !p.day || iso(p.day) !== iso();
-  if (work && fresh && p.status === 'off' && !p.leave) return <div className="strip"><p><strong>You are not marked in yet.</strong> The team sees you as out.</p><button type="button" className="btn" onClick={() => s.status('in', true)}>I’m on site</button><button type="button" className="btn dark" onClick={() => s.status('in')}>I’m in</button></div>;
-  if (hid || !['ask', 'install'].includes(st) || (st === 'install' && sessionStorage.getItem('vws-install'))) return null;
   const no = () => { if (st === 'install') sessionStorage.setItem('vws-install', '1'); else later(); setHid(true); };
-  if (st === 'install') return <div className="strip"><p><strong>To get alerts on your iPhone,</strong> tap Share, then Add to Home Screen, and open it from there.</p><button type="button" className="btn" onClick={no}>Not now</button></div>;
-  return <div className="strip"><p><strong>Turn on alerts on this device.</strong> You’ll hear about tags, direct messages and Hollers.</p><button type="button" className="btn" onClick={no}>Not now</button><button type="button" className="btn dark" onClick={async () => { await turnOn(s); setSt(alertState()); }}>Turn on</button></div>;
+  // alerts come first: without them, nobody here can be reached
+  const askNow = !hid && ['ask', 'install'].includes(st) && !(st === 'install' && sessionStorage.getItem('vws-install'));
+  if (askNow && st === 'install') return <div className="strip"><p><strong>To get alerts on your iPhone,</strong> tap Share, then Add to Home Screen, and open it from there.</p><button type="button" className="btn" onClick={no}>Not now</button></div>;
+  if (askNow) return <div className="strip"><p><strong>Turn on alerts on this device.</strong> You’ll hear about tags, direct messages and Hollers.</p><button type="button" className="btn" onClick={no}>Not now</button><button type="button" className="btn dark" onClick={async () => { await turnOn(s); setSt(alertState()); }}>Turn on</button></div>;
+  if (work && fresh && p.status === 'off' && !p.leave) return <div className="strip"><p><strong>You are not marked in yet.</strong> The team sees you as out.</p><button type="button" className="btn" onClick={() => s.status('in', true)}>I’m on site</button><button type="button" className="btn dark" onClick={() => s.status('in')}>I’m in</button></div>;
+  return null;
 }
 
 // ── the black column ──

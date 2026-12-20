@@ -61,6 +61,9 @@ export function statusText(p) {
   return p.day && iso(p.day) === iso() ? 'Finished for today' : 'Not in';
 }
 
+// finished for today or on leave: not alerted, but emailed after 30 minutes
+export const resting = (p) => p.status === 'off' && !!(p.leave || (p.day && iso(p.day) === iso()));
+
 export function Av({ p, size: s, status = true }) {
   const st = useStore();
   const [c, t] = colors(p);

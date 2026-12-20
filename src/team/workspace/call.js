@@ -9,7 +9,7 @@ export class Call {
   reset() {
     this.group = null; this.peers = new Map(); this.mic = true; this.camOn = false; this.sharing = false; this.back = false;
     this.talk = null; this.asked = []; this.full = false; this.list = true; this.sound = false; this.from = 0; this.by = null;
-    this.tracks = {}; this.sid = null; this.noMic = false; this.devices = { mic: '', speaker: '', cam: '' };
+    this.tracks = {}; this.missing = new Map(); this.tries = new Map(); this.sid = null; this.noMic = false; this.devices = { mic: '', speaker: '', cam: '' };
   }
   bump() { this.store.bump(); }
   get here() { // everyone in it, me first
@@ -45,6 +45,7 @@ export class Call {
     this.chan = this.store.api.channel(`holler:${g.id}`, (e, d) => this.signal(e, d), (up) => { if (up) this.hello(); });
     this.beat = setInterval(() => this.store.rpc('ws_holler_beat', { p_group: this.group }).catch(() => {}), 25e3);
     this.ear = setInterval(() => this.listen(), 200);
+    this.fix = setInterval(() => this.mend(), 1000);
     this.bye = () => { this.say('bye'); };
     window.addEventListener('pagehide', this.bye);
     navigator.wakeLock?.request('screen').then((l) => { if (this.run === run) this.awake = l; else l.release(); }, () => {});
@@ -59,7 +60,7 @@ export class Call {
     if (!quiet && g) this.store.say(rest.length ? `You left. ${rest.length > 2 ? `${rest.length} people are` : `${rest.map((e) => this.store.first(e)).join(' and ')} ${rest.length > 1 ? 'are' : 'is'}`} still hollering` : `Holler ended after ${m} ${m > 1 ? 'minutes' : 'minute'}`);
   }
   drop() {
-    this.run = null; clearInterval(this.beat); clearInterval(this.ear); clearTimeout(this.ringT);
+    this.run = null; clearInterval(this.beat); clearInterval(this.ear); clearInterval(this.fix); clearTimeout(this.ringT);
     window.removeEventListener('pagehide', this.bye);
     for (const e of [...this.peers.keys()]) this.gone(e);
     Object.values(this.tracks).forEach((t) => t?.stop());
@@ -120,6 +121,9 @@ export class Call {
     if (!this.group || !d?.from || (d.to && d.to !== this.store.me)) return;
     if (d.from === this.store.me) { if (event === 'hello' && d.sid !== this.sid) { this.drop(); this.store.say('You joined this Holler on another device.'); } return; }
     if (event === 'bye') { if (this.peers.get(d.from)?.sid === d.sid) { this.gone(d.from); this.bump(); } return; }
+    if (event === 'redo') { // they have no connection to me, or it never worked: start that pair again
+      this.gone(d.from); this.say('hi', d.from, { state: this.state }); this.meet(d.from, d.sid, d.state); this.bump(); return;
+    }
     if (event === 'hello' || event === 'hi') {
       const had = this.peers.get(d.from);
       if (event === 'hello') this.say('hi', d.from, { state: this.state });
@@ -148,7 +152,7 @@ export class Call {
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
     const audio = new Audio(); audio.autoplay = true;
     if (this.devices.speaker) audio.setSinkId?.(this.devices.speaker).catch(() => {});
-    const p = { pc, sid, state, audio, streams: {}, ice: [], out: [], todo: Promise.resolve() };
+    const p = { pc, sid, state, audio, streams: {}, ice: [], out: [], todo: Promise.resolve(), at: Date.now() };
     this.peers.set(e, p); this.asked = this.asked.filter((x) => x !== e);
     pc.onicecandidate = ({ candidate }) => { // a few at a time, to stay inside the channel's limits
       if (!candidate) return;
@@ -158,7 +162,7 @@ export class Call {
     pc.ontrack = ({ transceiver, track }) => {
       const line = LINES[pc.getTransceivers().indexOf(transceiver)], st = new MediaStream([track]);
       p.streams[line] = st;
-      if (line === 'mic') { audio.srcObject = st; audio.play().catch(() => {}); p.meter = this.measure(st); }
+      if (line === 'mic') { audio.srcObject = st; const play = () => audio.play().catch(() => document.addEventListener('pointerdown', play, { once: true })); play(); p.meter = this.measure(st); }
       this.bump();
     };
     pc.onconnectionstatechange = () => {
@@ -179,13 +183,33 @@ export class Call {
     clearTimeout(p.outT); clearTimeout(p.fixT); p.pc.onconnectionstatechange = null; p.pc.close(); p.audio.srcObject = null; this.peers.delete(e);
     if (this.talk === e) this.talk = null;
   }
-  // the database says who is in it; anyone it no longer lists has left
+  // the database says who is in it. Its list can arrive after the people do, so mend() waits before believing someone left
   roster(g) {
     if (g !== this.group) return;
     const who = (this.store.hollers[g] || []).map((x) => x.e);
-    for (const e of this.peers.keys()) if (!who.includes(e)) this.gone(e);
     const now = this.asked.filter((e) => !who.includes(e)); if (now.length !== this.asked.length) this.asked = now;
   }
+  // once a second: everyone in the Holler should have a working connection to me. Start again with anyone who hasn't
+  mend() {
+    if (!this.chan) return;
+    const now = Date.now(), who = this.here.slice(1);
+    for (const [e, p] of this.peers) if (who.includes(e)) p.lost = 0; else { p.lost ||= now; if (now - p.lost > 6000) { this.gone(e); this.bump(); } }
+    for (const e of this.missing.keys()) if (!who.includes(e) || this.peers.has(e)) this.missing.delete(e);
+    for (const e of who) {
+      const p = this.peers.get(e);
+      if (!p) {
+        if (!this.missing.has(e)) this.missing.set(e, now);
+        else if (now - this.missing.get(e) > 3000) { this.missing.set(e, now); this.say('redo', e, { state: this.state }); }
+      } else if (p.conn === 'connected') { p.ok = true; this.tries.delete(e); } else if (!p.ok && now - p.at > 12000) {
+        const n = (this.tries.get(e) || 0) + 1; this.tries.set(e, n);
+        if (n === 2) this.store.say(`Can’t connect to ${this.store.first(e)}. A network may be blocking the call. Try another Wi-Fi or mobile data.`);
+        // only one of the two starts again, so they don't cross
+        if (this.store.me < e) { this.gone(e); this.missing.set(e, now); this.say('redo', e, { state: this.state }); } else p.at = now;
+        this.bump();
+      }
+    }
+  }
+  stuck(e) { return (this.tries.get(e) || 0) > 1; }
   ask(e) {
     this.asked = [...this.asked, e]; this.bump();
     this.store.run(this.store.rpc('ws_holler_call', { p_group: this.group, p_email: e }));
