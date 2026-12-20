@@ -218,7 +218,10 @@ body.tm-body {
   background-repeat: no-repeat !important;
   background-position: right 10px center !important;
   background-size: 12px 12px !important;
-  line-height: normal;
+  line-height: 34px;
+}
+.tm select::picker-icon {
+  display: none;
 }
 .tm select::-ms-expand {
   display: none;
@@ -523,15 +526,25 @@ body.tm-body {
   flex-direction: column;
   align-items: flex-end;
   line-height: 1.2;
+  max-width: 185px;
+  min-width: 0;
 }
 .tm-me-inline span {
   font-size: 13px;
   font-weight: 500;
   color: var(--white);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tm-me-inline small {
   font-size: 11.5px;
   color: #9A968D;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tm-signout-btn {
   height: 32px;
@@ -608,7 +621,8 @@ body.tm-body {
   font-size: clamp(26px, 2.6vw, 34px);
   font-weight: 700;
   letter-spacing: -0.035em;
-  line-height: 1;
+  line-height: 1.08;
+  overflow-wrap: anywhere;
   margin: 0;
 }
 .tm-count {
@@ -878,6 +892,8 @@ body.tm-body {
   font-weight: 500;
   cursor: pointer;
   text-align: left;
+  overflow-wrap: anywhere;
+  max-width: 280px;
 }
 .tm-table tr.is-new .tm-name button {
   font-weight: 600;
@@ -890,6 +906,10 @@ body.tm-body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.tm-company {
+  max-width: 220px;
+  overflow-wrap: anywhere;
 }
 .tm-src {
   display: inline-flex;
@@ -1013,18 +1033,23 @@ body.tm-body {
   padding-bottom: 14px;
   border-bottom: 1px solid var(--rule);
 }
+.tm-panel-head > div {
+  min-width: 0;
+  flex: 1;
+}
 .tm-panel-head h2 {
   font-size: 26px;
   font-weight: 700;
   letter-spacing: -0.03em;
   margin: 6px 0 4px;
-  line-height: 1.05;
+  line-height: 1.08;
   overflow-wrap: anywhere;
 }
 .tm-panel-head p {
   margin: 0;
   color: var(--mute);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .tm-x {
   width: 36px;
@@ -1080,15 +1105,18 @@ body.tm-body {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  height: 28px;
-  padding: 0 3px 0 10px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 3px 3px 3px 10px;
   border-radius: var(--r);
   background: var(--alabaster);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .tm-tag button {
   width: 22px;
   height: 22px;
+  flex: none;
   border: 0;
   border-radius: var(--r);
   background: none;
@@ -1252,6 +1280,7 @@ body.tm-body {
   font-weight: 700;
   letter-spacing: -0.025em;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .fx-late-line, .fx-late-line b {
   color: var(--orange-6);
@@ -1413,7 +1442,7 @@ body.tm-body {
 
 /* Access roles & grouped permissions drawer (zero overflow on desktop & mobile!) */
 .tm-intro { margin: 0 0 16px; max-width: 64ch; color: var(--ink-2); font-size: 14px; line-height: 1.5; }
-.tm-add-person { display: flex; gap: 10px; align-items: center; }
+.tm-add-person { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; min-width: 0; }
 .tm-name b { display: block; font-weight: 500; }
 .tm-role-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .tm-role-chip {
@@ -1479,7 +1508,18 @@ body.tm-body {
 .ac-list { list-style: none; margin: 0; padding: 0; border-top: 1.5px solid var(--black); }
 .ac-list li { display: grid; grid-template-columns: 48px 30px minmax(0, 1fr); gap: 12px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--rule); }
 .ac-list time { color: var(--mute); font-size: 13px; padding-top: 5px; font-variant-numeric: tabular-nums; }
-.ac-who { width: 30px; height: 30px; border-radius: var(--r); background: var(--black); color: var(--white); display: grid; place-items: center; font-size: 13px; font-weight: 600; }
+.ac-who {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: var(--r);
+  background: var(--black);
+  color: var(--white);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 600;
+}
 .ac-who.web { background: var(--orange); color: var(--white); }
 .ac-body p { margin: 0; }
 .ac-body p:first-child { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1674,7 +1714,9 @@ body.tm-body {
     position: relative;
   }
   .tm-table td { display: block; padding: 0; border: 0; font-size: 13.5px; }
-  .tm-table td.tm-name { flex: 1 1 100%; order: -1; font-size: 15px; }
+  .tm-table td.tm-name { flex: 1 1 100%; order: -1; font-size: 15px; min-width: 0; }
+  .tm-name button { max-width: 100%; }
+  .tm-name small { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .tm-table td.tm-about, .tm-table td.tm-own { display: none; }
   .tm-when { position: static; }
   .tm-table tr.is-new .tm-when::before { left: 4px; top: 20px; }
@@ -1689,6 +1731,12 @@ body.tm-body {
   .ac-list time { grid-column: 2; grid-row: 1; padding: 0; font-size: 12px; }
   .ac-who { grid-row: 1 / span 2; }
   .ac-body { grid-column: 2; }
+}
+
+@media (max-width: 480px) {
+  .tm-topbar { padding: 0 12px; gap: 10px; }
+  .tm-signout-btn { display: none; }
+  .tm-add-person .tm-btn { width: 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -204,7 +204,7 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
                         <button type="button" onClick={(e) => { e.stopPropagation(); setOpenEmail(a.email); }}>
                           {who(a.email)}{a.email === me.email ? ' (you)' : ''}
                         </button>
-                        <small>{a.email}</small>
+                        <small title={a.email}>{a.email}</small>
                       </td>
                       <td>
                         <div className="tm-role-chips">

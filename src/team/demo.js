@@ -21,9 +21,17 @@ const DATA = [
 ];
 
 export function demoApi() {
-  const rows = DATA.map((r) => ({ ...r }));
+  const worst = new URLSearchParams(window.location.search).has('worst');
+  const rows = [
+    ...(worst ? [
+      row({ created_at: ago(0.1), kind: 'brand', name: 'Aleksandra Wiśniewska-Kowalczyk', email: 'bartholomew.fitzgerald@northwind-industries-holdings.example.com', company: 'Northwind-Industries-Holdings-International-Ltd', tags: ['customer-feedback-from-enterprise-onboarding', 'q1-2027'], fields: [{ label: 'What Are You Trying to Achieve?', value: 'Pan-African creator rollout across 14 cities with strict brand compliance and bilingual deliverables.' }] }),
+      row({ created_at: ago(0.3), kind: 'creator', name: 'Đặng Thị Ngọc Hân', email: 'a@b.test', handle: '@thisisaverylongusernamethatisallowed', platform: 'TikTok', followers: '1,284,000', location: 'Lagos', fields: [{ label: 'Message', value: '<b>Literal HTML</b> &amp; **markdown** test.' }] }),
+      row({ created_at: ago(-24), kind: 'note', name: 'J', email: '', company: '', fields: [{ label: 'Message', value: 'One-letter name with missing email and future timestamp.' }] }),
+    ] : []),
+    ...DATA.map((r) => ({ ...r })),
+  ];
   const notes = { [rows[2].id]: [{ id: 'n1', created_at: ago(20), author: 'chris@vernacularltd.com', kind: 'note', body: 'Call booked for Thursday.' }] };
-  const me = { user: { email: 'chris@vernacularltd.com', user_metadata: { full_name: 'Chris (demo)' } } };
+  const me = { user: { email: worst ? 'bartholomew.fitzgerald@northwind-industries-holdings.example.com' : 'chris@vernacularltd.com', user_metadata: { full_name: worst ? 'Christopher Alexander Montgomery III' : 'Chris (demo)' } } };
   const wait = (v) => new Promise((r) => setTimeout(() => r(v), 150));
   const log = (id, body) => (notes[id] ||= []).push({ id: crypto.randomUUID(), created_at: new Date().toISOString(), author: me.user.email, kind: 'event', body });
   return {
@@ -224,9 +232,13 @@ function invoicesDemo(me, wait) {
 
 function auditDemo(wait) {
   let id = 40;
+  const worst = new URLSearchParams(window.location.search).has('worst');
   const e = (h, actor, area, action, subject, summary) => ({ id: id--, at: ago(h), actor, area, action, subject_id: null, subject, summary });
   const T = 'tolu@vernacularltd.com', C = 'chris@vernacularltd.com';
   const list = [
+    ...(worst ? [
+      e(0.05, '🦊fox@example.test', 'request', 'requested', 'R-0999 · Northwind-Industries-Holdings-International-Ltd', 'Requested ₦123,456,789.90 with Q3 Board Deck — FINAL (revised) v12 [approved by legal].pdf'),
+    ] : []),
     e(0.2, C, 'invoice', 'invoice_downloaded', 'VN-2026-003 · Acme Foods', 'Downloaded the PDF (₦2,709,000.00)'),
     e(0.5, C, 'invoice', 'invoice_edited', 'VN-2026-003 · Acme Foods', 'Edited the invoice (total ₦0.00 → ₦2,709,000.00)'),
     e(1, T, 'request', 'requested', 'R-0014 · Tunde Adeyemi', 'Asked for ₦350,000.00 (influencer payment): 2 TikTok skits for the Acme Foods snack launch, first half of the fee.'),
@@ -246,8 +258,18 @@ function auditDemo(wait) {
 }
 
 function teamDemo(wait) {
+  const worst = new URLSearchParams(window.location.search).has('worst');
   const row = (email, admin) => ({ email, is_admin: admin, is_line_manager: admin, can_enquiries: true, added_by: 'setup', added_at: ago(500) });
-  const list = [row('chris@vernacularltd.com', true), row('tolu@vernacularltd.com', false), row('ada@vernacularltd.com', false)];
+  const list = [
+    row('chris@vernacularltd.com', true),
+    ...(worst ? [
+      row('bartholomew.fitzgerald@northwind-industries-holdings.example.com', false),
+      row('abdulazeezhikmatomolade@gmail.com', false),
+      row('j@b.test', false),
+    ] : []),
+    row('tolu@vernacularltd.com', false),
+    row('ada@vernacularltd.com', false),
+  ];
   const lastAdmin = (email) => !list.some((a) => a.is_admin && a.email !== email);
   const NO_ADMIN = 'Make someone else an admin first. There must always be one admin.';
   return {

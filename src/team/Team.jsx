@@ -2,7 +2,7 @@
 // owner, tags, notes, creator details for campaign shortlists, and CSV export.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getApi } from './api.js';
-import { fmtDate, ago, who } from './shared.js';
+import { fmtDate, ago, who, badgeCount } from './shared.js';
 import Requests, { waitingOn } from './Requests.jsx';
 import Invoices from './Invoices.jsx';
 import Activity from './Activity.jsx';
@@ -431,14 +431,14 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
             return (
               <button key={item.id} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => go(item.id)}>
                 <span>{item.label}</span>
-                {item.badge > 0 && <b title={item.title}>{item.badge}</b>}
+                {item.badge > 0 && <b title={item.title}>{badgeCount(item.badge)}</b>}
               </button>
             );
           })}
         </nav>
 
         <div className="tm-topbar-right">
-          <div className="tm-me-inline">
+          <div className="tm-me-inline" title={`${me.user_metadata?.full_name || who(me.email)} (${me.email})`}>
             <span>{me.user_metadata?.full_name || who(me.email)}</span>
             <small>{me.email}</small>
           </div>
@@ -458,7 +458,7 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
             return (
               <button key={item.id} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => go(item.id)}>
                 <span>{item.label}</span>
-                {item.badge > 0 && <b>{item.badge}</b>}
+                {item.badge > 0 && <b>{badgeCount(item.badge)}</b>}
               </button>
             );
           })}
@@ -553,15 +553,15 @@ function Dashboard({ api, me, admin, canEnquiries, insights, links, onTeamChange
                     <td className="tm-when" title={fmtDate(r.created_at)}>{ago(r.created_at)}</td>
                     <td className="tm-name">
                       <button type="button" onClick={(e) => { e.stopPropagation(); setOpenId(r.id); }}>{r.name || 'No name'}</button>
-                      <small>{r.email || r.phone || ''}</small>
-                      {campaignOf(r) && <span className="tm-src">{campaignOf(r)}</span>}
+                      <small title={r.email || r.phone || ''}>{r.email || r.phone || ''}</small>
+                      {campaignOf(r) && <span className="tm-src" title={campaignOf(r)}>{campaignOf(r)}</span>}
                     </td>
                     {!creators && kind === 'all' && <td><span className={`tm-kind k-${r.kind}`}>{KIND_ONE[r.kind]}</span></td>}
                     {creators ? (<>
-                      <td>{r.handle}</td><td>{r.platform}</td><td>{r.followers}</td><td>{r.location}</td>
+                      <td>{r.handle || <span className="fx-none">—</span>}</td><td>{r.platform || <span className="fx-none">—</span>}</td><td>{r.followers || <span className="fx-none">—</span>}</td><td>{r.location || <span className="fx-none">—</span>}</td>
                     </>) : (<>
-                      <td>{r.company || (r.kind === 'creator' ? r.handle : '')}</td>
-                      <td className="tm-about"><span>{summary(r)}</span></td>
+                      <td className="tm-company">{r.company || (r.kind === 'creator' ? r.handle : '') || <span className="fx-none">—</span>}</td>
+                      <td className="tm-about"><span>{summary(r) || <span className="fx-none">—</span>}</span></td>
                     </>)}
                     <td><span className={`tm-status s-${r.status}`}>{STATUS_NAME[r.status]}</span></td>
                     <td className="tm-own">{who(r.assigned_to) || <span className="fx-none">—</span>}</td>

@@ -1,7 +1,7 @@
 // Activity log: everything people did in the dashboard, written by the database and readable by
 // approvers only. Entries can't be edited or deleted by anyone.
 import { useEffect, useMemo, useState } from 'react';
-import { who } from './shared.js';
+import { who, initialOf } from './shared.js';
 
 const AREAS = [['all', 'Everything'], ['request', 'Payment requests'], ['invoice', 'Invoices'], ['access', 'Access'], ['enquiry', 'Enquiries']];
 const TAG = {
@@ -85,7 +85,7 @@ export default function Activity({ api, menuButton, onOpen }) {
       <header className="tm-head">
         {menuButton}
         <h1>Activity log</h1>
-        <span className="tm-count">{rows ? `${shown.length} entries` : ''}</span>
+        <span className="tm-count">{rows ? `${shown.length} ${shown.length === 1 ? 'entry' : 'entries'}` : ''}</span>
         <div className="tm-head-actions">
           <button type="button" className="tm-btn" onClick={() => load(false)}>Refresh</button>
           <button type="button" className="tm-btn tm-btn-dark" onClick={exportCsv} disabled={!shown.length}>Export CSV</button>
@@ -124,7 +124,7 @@ export default function Activity({ api, menuButton, onOpen }) {
               return (
                 <li key={r.id}>
                   <time dateTime={r.at} title={new Date(r.at).toLocaleString('en-GB')}>{time(r.at)}</time>
-                  <span className={`ac-who${r.actor === 'website' ? ' web' : ''}`} aria-hidden="true">{actorName(r.actor).slice(0, 1)}</span>
+                  <span className={`ac-who${r.actor === 'website' ? ' web' : ''}`} aria-hidden="true">{initialOf(actorName(r.actor))}</span>
                   <div className="ac-body">
                     <p><b title={r.actor}>{actorName(r.actor)}</b> <span className={`tm-status ${cls}`}>{tag}</span></p>
                     <p className="ac-sum">{r.summary}</p>

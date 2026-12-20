@@ -4,16 +4,22 @@ Source of truth: the Figma file "Vernacular handoff (official)", Brand Guideline
 
 ## Colour
 - Primary: Eerie Black `#171715`, White `#FFFFFF`, Alabaster `#F2EEE3`, Orange `#F75115`.
-- Extended: Golden Yellow `#FDC319`, Cyan `#12D1EB`, Green `#07A11C`, Electric Purple `#925CF8`, Electric Blue `#035BE0`.
-- Proportion: black and white lead, Alabaster supports, Orange is the secondary accent, extended colours only in small amounts. Never give every colour equal weight.
+- Extended: Golden Yellow `#FDC319`, Cyan `#10D1EB`, Green `#07A11C`, Electric Purple `#925CF8`, Electric Blue `#025BE0`.
+- Proportion: black and white lead, Alabaster supports, Orange is the primary selective accent, extended colours only in small amounts. Never exceed 3 brand colours per surface or give every colour equal weight.
 - Text on yellow or cyan is black. Text on orange, purple, blue or green is white.
 - Interface states use the brand colour scales: light tints for fills, deep shades for text. In /team:
   - pending / in progress: `#FFF3D1` on `#654E0A`
   - approved / sent / replied: `#CCDEF9` on `#013786`
   - paid / won: `#BFF4C6` on `#046111`
   - rejected / overdue: `#FDDCD0` on `#94310D`
-  - new: solid black with white text
+  - new: Orange `#F75115` marker / bold ink
 - Error and destructive text: orange shade `#C64111`.
+
+## Surfaces & Patterns
+- **Always use the exact official 16-piece Vernacular pattern unit (`145×209`, `16×6` grid from `src/team/covers.js` / `src/effects/patterns.js`, defined as `--pat-dark` and `--pat-alabaster` in `src/team/team.css`) applied tone-on-tone—never hand-draw a custom grid or multi-colour checkerboard.**
+  Why: arbitrary rectangular grids break Vernacular's brand geometry and fail Figma's tone-on-tone / max-3-colours rules.
+  <!-- 2026-12-19: "this is not vernacular pattern" -->
+- **Stepped brand marks (e.g., the boot loader) must use the exact 4-piece `STEP` proportions from `src/team/covers.js` (`60×48` grid: `10, 12, 24, 14` wide × `12` high) in Eerie Black and Orange—never multi-colour rainbow blocks.**
 
 ## Type
 - Outfit only (Regular 400 for body, Medium 500 for emphasis, Semibold 600 for subheadings, Bold 700 for headlines). KK-Topo is for expressive marketing only, never UI.
@@ -22,13 +28,27 @@ Source of truth: the Figma file "Vernacular handoff (official)", Brand Guideline
 - Left-aligned.
 
 ## Logo
-- Wordmark: black on white or Alabaster, white on black, black on orange. Never under 40px tall on screen.
+- Wordmark: black on white or Alabaster, white on black, white on orange. Never under 40px tall on screen, with lowercase `"e"` clearspace on all sides.
 
 ## /team specifics
-- Black rail with the white wordmark. The current page has an orange square marker; new counts are orange numerals.
-- Each view opens with the brand's section-title treatment: a black band, a big Outfit Bold title (white, sentence case, -4% tracking) and the stepped squares (orange, yellow, green, cyan) in the bottom-right corner (top-right on phones).
-- Data sits flat on white: a 1.5px black rule under the column names, hairlines between rows. No cards, no tinted header rows.
+- **Navigation uses the Command `60px` sticky Eerie Black (`#171715`) top navigation bar (`40px` white wordmark, single-row links with a `2.5px` Orange `#F75115` active underline, mobile slide-over drawer with dimmed backdrop at `≤ 960px`) over a full-width (`max-width: 1360px`) light canvas—never a permanent left sidebar.**
+  Why: wide tables (`Team access`, `Payment requests`) and split editors (`Invoices`, `Articles`, `Links`) need full horizontal width without losing `240px` to a rail.
+  <!-- 2026-12-19: "I prefer command" / "looks good push" -->
+- **Page headers are compact light editorial headers on white (`Outfit` Bold sentence-case title, inline count, right-aligned actions, `1.5px` Eerie Black bottom rule)—never a `148px` dark hero band.**
+  Why: keeps data above the fold on laptops, fixes low-contrast badges/disabled buttons on dark headers, and eliminates header wrapping.
+  <!-- 2026-12-19: "I prefer command" / "looks good push" -->
+- **Detail and editor panels (`.tm-panel`) always render as right-hand overlay sheets with a dimmed clickable backdrop (`Esc` to close)—never as a 3rd grid column that squeezes the main table.**
+  Why: squeezing `<main>` wraps header actions, breaks filter tab bars, and triggers horizontal table overflow.
+- **Sign-in uses a two-zone white card (`8px` radius, `1px` `#E4E0D5` border) on an Alabaster (`#F2EEE3`) stage with `--pat-alabaster`, an Eerie Black top strip (`--pat-dark`, `40px` white wordmark linked to `/`), a password Show/Hide toggle, and an Orange (`#F75115`) primary CTA (`#C64111` hover).**
+  Why: matches the Command portal chrome and Figma's approved White-on-Orange pairing while providing a calm, zero-scrollbar (`100dvh`) entry screen.
+  <!-- 2026-12-19: "I prefer command" / "looks good push" -->
+- **Primary action buttons on `/team` light surfaces (`.tm-btn-dark`) use solid Orange `#F75115` with white text (`#C64111` hover), one primary button per view.**
+  Why: gives every screen one unmistakable primary action on the light Command canvas.
+  <!-- 2026-12-19: "I prefer command" / "looks good push" -->
+- **Team permissions (`TeamAccess.jsx`) render as compact role-chip summary rows (`0px` overflow) with a grouped slide-over permissions drawer—never a multi-column checkbox matrix.**
+  Why: 10+ permission columns overflow desktop viewports and leave unlabeled checkboxes when `<thead>` hides on mobile.
+- Data sits flat on white: a `1.5px` black rule under column names, hairlines between rows. No cards, no tinted header rows.
 - Status is a word with a brand-colour square: filled while live, hollow once closed. Pending is yellow, approved/sent/replied blue, paid/won green, new/overdue orange. Rejected is a hollow square with orange-shade text. No pastel pills.
-- Kinds are plain words. Colour is kept for status and attention.
-- Primary button: black on white, white on the black band, orange on hover. Filter tabs are underlined in black. Focus rings are orange.
-- Corners are crisp (4px on controls, square on tags and markers).
+- Kinds are plain words. Colour is kept for status and attention. Filter tabs are underlined in black. Focus rings are orange.
+- Corners are crisp on the 8px scale (`4px` on controls, inputs, tags, and markers; `8px` max on framed cards/previews; no pill inputs).
+- Interaction craft: `:active { transform: scale(0.97) }` with `cubic-bezier(0.23, 1, 0.32, 1)`, hover effects gated behind `@media (hover: hover) and (pointer: fine)`, and `prefers-reduced-motion` support on every transition/animation.
