@@ -67,7 +67,7 @@ function realApi() {
       const t = must(await sb.from('team_access').select('*').eq('email', email).maybeSingle());
       return { member: !!t, admin: !!t?.is_admin, enquiries: !!t?.can_enquiries,
         insights: { write: !!(t?.can_write_insights || t?.can_approve_insights), approve: !!t?.can_approve_insights },
-        links: !!(t?.can_edit_links || t?.is_admin) };
+        links: !!(t?.can_edit_links || t?.is_admin), workspace: !!t?.can_workspace };
     },
     team: {
       async list() { return must(await sb.from('team_access').select('*').order('added_at')); },

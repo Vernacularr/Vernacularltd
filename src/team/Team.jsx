@@ -150,8 +150,15 @@ function SignedIn() {
       </Gate>
     );
   }
+  if (ws && client && !team.workspace) {
+    return (
+      <Gate title="You don't have the workspace yet" text="Ask an admin to turn on Workspace for you under Team access.">
+        <button className="tm-btn tm-btn-dark" type="button" onClick={toDashboard}>Go to the dashboard</button>
+      </Gate>
+    );
+  }
   if (ws && client) return <Suspense fallback={<TeamLoader label="Opening the workspace…" />}><Workspace client={client} onDashboard={toDashboard} onSignOut={() => api.signOut()} /></Suspense>;
-  return <Dashboard onWorkspace={client ? toWorkspace : import.meta.env.DEV && api.demo ? () => window.location.assign('/team?view=workspace&as=chris@vernacularltd.com') : null} api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} insights={team.insights || {}} links={!!team.links} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
+  return <Dashboard onWorkspace={!team.workspace ? null : client ? toWorkspace : import.meta.env.DEV && api.demo ? () => window.location.assign('/team?view=workspace&as=chris@vernacularltd.com') : null} api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} insights={team.insights || {}} links={!!team.links} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
 }
 
 function GoogleMark() {

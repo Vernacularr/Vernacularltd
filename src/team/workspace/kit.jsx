@@ -52,7 +52,7 @@ export const colors = (p) => COLORS[((p?.n || 1) - 1) % COLORS.length];
 const letters = (name) => name.trim().split(/\s+/).map((w) => w[0] || '').slice(0, 2).join('').toUpperCase();
 export const dot = (p) => (p.back && p.back !== 'Not today' && p.status !== 'off' ? 'busy' : { in: 'in', busy: 'busy', brk: 'busy', off: 'off' }[p.status]);
 export function statusText(p) {
-  if (!p.active) return 'No longer on the team';
+  if (!p.active) return 'No longer in the workspace';
   if (p.leave) return `On leave until ${longDay(atNoon(p.leave)).split(',').pop().trim().replace(/^\w+day /, '')}`;
   if (p.back) return p.back === 'Not today' ? 'Not back today' : `Back by ${p.back}`;
   if (p.status === 'busy') return 'In a meeting';

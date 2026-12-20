@@ -1,5 +1,5 @@
 // Team access: who can sign in to /team (with Google or email/password) and what each person can use.
-// Enquiries, Content, Links, Line manager and Admin live on the team list; money rights live in finance_access.
+// Workspace, Enquiries, Content, Links, Line manager and Admin live on the team list; money rights live in finance_access.
 // Uses compact role summary rows + a grouped slide-over permissions drawer (zero overflow on desktop & mobile).
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -8,9 +8,16 @@ import { SearchIcon } from './Filters.jsx';
 import { ChromeEmblem, HoldButton } from './BrandArt.jsx';
 
 const FIN = ['can_request', 'can_approve', 'can_pay', 'can_invoice'];
-const TEAM = ['can_enquiries', 'can_write_insights', 'can_approve_insights', 'can_edit_links', 'is_line_manager', 'is_admin'];
+const TEAM = ['can_workspace', 'can_enquiries', 'can_write_insights', 'can_approve_insights', 'can_edit_links', 'is_line_manager', 'is_admin'];
 
 const GROUPS = [
+  {
+    title: 'Workspace',
+    color: 'var(--blue)',
+    items: [
+      ['can_workspace', 'Workspace', 'Opens the team chat: groups, messages, files and Hollers. Off until you turn it on, for admins too'],
+    ],
+  },
   {
     title: 'Enquiries & Content',
     color: 'var(--orange)',
@@ -60,6 +67,7 @@ function summarizeRoles(a, f) {
     chips.push({ label: bits.join(' · '), color: 'var(--purple)' });
   }
   if (a.can_enquiries) chips.push({ label: 'Enquiries', color: 'var(--orange)' });
+  if (a.can_workspace) chips.push({ label: 'Workspace', color: 'var(--blue)' });
   return chips;
 }
 
@@ -172,7 +180,7 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
               <div className="tm-chrome-title">
                 <h1>Team access</h1>
                 <p className="tm-chrome-sub">
-                  {team ? <><b>{team.length}</b> {team.length === 1 ? 'person' : 'people'} · click any person to manage workspace and finance access</> : 'Loading team…'}
+                  {team ? <><b>{team.length}</b> {team.length === 1 ? 'person' : 'people'} · click any person to change what they can use</> : 'Loading team…'}
                 </p>
               </div>
               <div className="tm-chrome-actions">
@@ -262,6 +270,7 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
           )}
 
           <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {team && !team.some((a) => a.can_workspace) && <p className="fx-hint">Nobody can open the workspace yet. Click a person and turn on "Workspace".</p>}
             {team && approvers === 0 && <p className="fx-hint">Nobody can approve payment requests yet. Enable "Approve payments" for someone.</p>}
             {team && approvers === 1 && <p className="fx-hint">With one approver, their own requests can't be approved. Enable "Approve payments" for a second person.</p>}
             {team && managers === 0 && <p className="fx-hint">Nobody is a line manager yet, so nobody else can request payment. Enable "Line manager" for first-step approvers.</p>}

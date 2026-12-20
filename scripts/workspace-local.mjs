@@ -56,6 +56,8 @@ for (const [who, name, admin, manager] of PEOPLE) {
 }
 await db.exec(noExtensions(sql('workspace.sql')));
 await db.exec(noExtensions(sql('workspace.sql'))); // it must be safe to run twice
+export const startedWith = (await db.query('select (select count(*)::int from ws_people) people, (select count(*)::int from ws_members) members')).rows[0];
+await db.exec('update public.team_access set can_workspace = true'); // off for everyone until an admin ticks it
 
 const open = new Set();
 const files = new Map();

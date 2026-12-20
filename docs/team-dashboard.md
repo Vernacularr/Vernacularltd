@@ -35,7 +35,8 @@ OAuth client (Web application) whose redirect URI is `https://<project-ref>.supa
 ## Workspace (/team?view=workspace)
 
 The team's own chat: groups, threads, tags, files, voice notes, online status and history, Activity, search,
-and Holler (group calls with cameras and screen sharing). Everyone on the team list can open it.
+and Holler (group calls with cameras and screen sharing). Only people with Workspace turned on
+under Team access can open it; it starts off for everyone, admins included.
 
 - `supabase/workspace.sql`: tables and every rule (who sees what, who may do what). Safe to run again. Run it
   in the Supabase SQL editor before the code goes live. It also starts a check that runs each minute: days that

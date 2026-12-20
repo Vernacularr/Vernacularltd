@@ -78,7 +78,7 @@ export function demoApi() {
       const as = new URLSearchParams(window.location.search).get('as');
       return wait({ member: true, admin: ['all', null].includes(as), enquiries: !['finance', 'writer', 'mary'].includes(as),
         insights: { write: ['all', null, 'writer', 'mary'].includes(as), approve: ['all', null, 'mary'].includes(as) },
-        links: ['all', null, 'links'].includes(as) });
+        links: ['all', null, 'links'].includes(as), workspace: demoWorkspace().includes(me.user.email) });
     },
     insights: insightsDemo(wait),
     links: linksDemo(me.user.email, wait),
@@ -257,9 +257,11 @@ function auditDemo(wait) {
   return { list: (before) => wait(list.filter((x) => !before || x.id < before)) };
 }
 
+// who is ticked "Workspace" in the demo: nobody, until you tick them (kept for this tab)
+const demoWorkspace = () => JSON.parse(sessionStorage.getItem('demo-workspace') || '[]');
 function teamDemo(wait) {
   const worst = new URLSearchParams(window.location.search).has('worst');
-  const row = (email, admin) => ({ email, is_admin: admin, is_line_manager: admin, can_enquiries: true, added_by: 'setup', added_at: ago(500) });
+  const row = (email, admin) => ({ email, is_admin: admin, is_line_manager: admin, can_enquiries: true, can_workspace: demoWorkspace().includes(email), added_by: 'setup', added_at: ago(500) });
   const list = [
     row('chris@vernacularltd.com', true),
     ...(worst ? [
@@ -278,7 +280,9 @@ function teamDemo(wait) {
     async update(email, patch) {
       const a = list.find((x) => x.email === email);
       if (a.is_admin && patch.is_admin === false && lastAdmin(email)) throw new Error(NO_ADMIN);
-      Object.assign(a, patch); return wait({ ...a });
+      Object.assign(a, patch);
+      sessionStorage.setItem('demo-workspace', JSON.stringify(list.filter((x) => x.can_workspace).map((x) => x.email)));
+      return wait({ ...a });
     },
     async remove(email) {
       const a = list.find((x) => x.email === email);

@@ -72,6 +72,7 @@ function Shell({ onDashboard, onSignOut }) {
     const m = s.msgs[g.id]?.list.find((x) => x.thr?.some((y) => y.id === route.m)); if (m) setPanelNow({ thread: m.id, at: route.m });
   }, [s.msgs[g?.id], route.m]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  if (s.denied) return <div className="vws"><div className="boot"><div className="logo" role="img" aria-label="Vernacular" /><p role="status">You don’t have access to the workspace. Ask an admin to turn it on under Team access.</p>{onDashboard && <button type="button" className="btn" onClick={onDashboard}>Team dashboard</button>}</div></div>;
   if (!s.ready) return <div className="vws"><div className="boot"><div className="logo" role="img" aria-label="Vernacular" /><p role="status">{s.error ? `${s.error} Trying again…` : 'Opening the workspace…'}</p></div></div>;
   const ask = s.reach.find((r) => r.to === s.me && r.state === 'asked');
   const ok = { chat: !!g, info: !!g && g.kind !== 'dm', edit: !!g && s.manager && !g.closed, new: s.manager, me: true, hist: true, act: true, closed: true, find: true }[view] ? view : phone ? 'list' : 'lost';

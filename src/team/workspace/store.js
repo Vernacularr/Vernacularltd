@@ -18,7 +18,7 @@ export class Store {
     this.subscribe = (f) => { this.subs.add(f); return () => this.subs.delete(f); };
     this.version = () => this.v;
     try { this.photos = JSON.parse(localStorage.getItem(PHOTOS)) || {}; } catch { this.photos = {}; }
-    this.reboot = later(() => this.boot().catch(() => {}), 150);
+    this.reboot = later(() => this.boot().catch((e) => { if (this.out(e) && this.ready) { this.ready = false; this.call.leave(true); this.ring = null; this.bump(); this.retry(); } }), 150);
     this.reActivity = later(() => this.loadActivity(), 350);
     this.readSoon = later(() => this.read(), 400);
     this.call = new Call(this);
@@ -33,7 +33,7 @@ export class Store {
   // ── starting and staying connected ──
   start() {
     this.stopped = false;
-    this.boot().catch((e) => { this.error = e.message; this.bump(); this.retry(); });
+    this.boot().catch((e) => { if (!this.out(e)) this.error = e.message; this.bump(); this.retry(); });
     this.chan = this.api.channel(`ws:${this.me}`, (e, d) => this.on(e, d), (up) => {
       if (up && this.dropped) this.catchUp();
       this.dropped = !up;
@@ -58,6 +58,8 @@ export class Store {
     window.removeEventListener('pointerdown', this.touch); window.removeEventListener('keydown', this.touch);
   }
   async retry() { for (let i = 1; !this.ready && !this.stopped; i++) { await wait(Math.min(20, i * 3) * 1000); if (!this.ready) await this.boot().catch(() => {}); } }
+  // an admin switched the workspace off for this person
+  out(e) { if (/do not have access|not on the team/.test(e.message)) this.denied = true; return this.denied; }
   beat() { if (document.visibilityState === 'visible' && Date.now() - this.touched < 6 * 60e3) this.rpc('ws_beat').catch(() => {}); }
   catchUp() { this.last = Date.now(); this.reboot(); if (this.open && this.msgs[this.open]) this.load(this.open).catch(() => {}); }
 
@@ -70,7 +72,7 @@ export class Store {
     this.hollers = b.hollers; this.reach = b.reach;
     for (const k in this.msgs) if (!this.groups[k]) delete this.msgs[k];
     if (this.call.group && !this.groups[this.call.group]) this.call.leave();
-    this.ready = true; this.error = ''; this.bump();
+    this.ready = true; this.denied = false; this.error = ''; this.bump();
     this.reActivity(); this.loadPhotos();
   }
   async loadPhotos() {

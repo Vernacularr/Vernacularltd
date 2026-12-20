@@ -4,8 +4,14 @@
 --
 -- The browser can't touch any of these tables. Everything goes through the ws_ functions below, and
 -- each one checks who is asking. People are identified by email, as everywhere else in /team.
+--   * Only people ticked "Workspace" under Team access can open it. It starts off for everyone, admins included.
 --   * Line managers (Team access) create, edit, close and reopen groups, and mark messages urgent.
 --   * Admins (Team access) are the app admin: they see the whole team's online history and choose who else can.
+
+-- ── Who can open it ─────────────────────────────────────────────────────────────────────────
+alter table public.team_access add column if not exists can_workspace boolean not null default false;
+create or replace view public.ws_team as select email, is_admin, is_line_manager from public.team_access where can_workspace;
+revoke all on public.ws_team from anon, authenticated;
 
 -- ── Tables ──────────────────────────────────────────────────────────────────────────────────
 create table if not exists public.ws_people (
@@ -138,15 +144,19 @@ do $$ declare t text; begin
 end $$;
 
 -- ── Small helpers ───────────────────────────────────────────────────────────────────────────
+create or replace function public.ws_ok() returns boolean language sql stable security definer set search_path = public as $$
+  select public.is_team() and exists (select 1 from ws_team where email = public.current_email())
+$$;
 create or replace function public.ws_me() returns text
 language plpgsql stable security definer set search_path = public as $$
 begin
   if not public.is_team() then raise exception 'You are not on the team'; end if;
+  if not ws_ok() then raise exception 'You do not have access to the workspace'; end if;
   return public.current_email();
 end $$;
 create or replace function public.ws_in(p_group uuid, p_email text default null) returns boolean
 language sql stable security definer set search_path = public as $$
-  select public.is_team() and exists (select 1 from ws_members m where m.group_id = p_group and m.email = coalesce(p_email, public.current_email()))
+  select ws_ok() and exists (select 1 from ws_members m join ws_team t on t.email = m.email where m.group_id = p_group and m.email = coalesce(p_email, public.current_email()))
 $$;
 -- the same, for a file path or channel name that starts with a group's id
 create or replace function public.ws_in_text(p text) returns boolean language sql stable security definer set search_path = public as $$
@@ -183,13 +193,13 @@ begin
   end loop;
 end $$;
 create or replace function public.ws_members_of(p_group uuid) returns text[] language sql stable security definer set search_path = public as $$
-  select coalesce(array_agg(m.email), '{}') from ws_members m join team_access t on t.email = m.email where m.group_id = p_group
+  select coalesce(array_agg(m.email), '{}') from ws_members m join ws_team t on t.email = m.email where m.group_id = p_group
 $$;
 create or replace function public.ws_everyone() returns text[] language sql stable security definer set search_path = public as $$
-  select coalesce(array_agg(email), '{}') from team_access
+  select coalesce(array_agg(email), '{}') from ws_team
 $$;
 create or replace function public.ws_managers() returns text[] language sql stable security definer set search_path = public as $$
-  select coalesce(array_agg(email), '{}') from team_access where is_line_manager
+  select coalesce(array_agg(email), '{}') from ws_team where is_line_manager
 $$;
 -- asks the website's server to send phone alerts or emails; never holds up the message itself
 create or replace function public.ws_job(p_body jsonb) returns void
@@ -207,7 +217,7 @@ language sql stable security definer set search_path = public as $$
     'status', p.status, 'site', p.site, 'since', p.since, 'day', p.day_start, 'back', p.back,
     'leave', case when p.leave_from <= ws_today() and p.leave_to >= ws_today() then p.leave_to end,
     'active', t.email is not null, 'manager', coalesce(t.is_line_manager, false))
-  from (select 1) x left join team_access t on t.email = p.email
+  from (select 1) x left join ws_team t on t.email = p.email
 $$;
 create or replace function public.ws_message_json(m public.ws_messages) returns jsonb
 language sql stable security definer set search_path = public as $$
@@ -230,7 +240,7 @@ language sql stable security definer set search_path = public as $$
     'about', g.about, 'by', g.created_by, 'at', g.created_at,
     'closed', case when g.closed_at is not null then jsonb_build_object('by', g.closed_by, 'at', g.closed_at) end,
     'who', (select jsonb_agg(jsonb_build_object('e', m.email, 'role', m.role) order by m.added_at, m.email) from ws_members m
-            where m.group_id = g.id and (g.kind = 'dm' or exists (select 1 from team_access t where t.email = m.email))),
+            where m.group_id = g.id and (g.kind = 'dm' or exists (select 1 from ws_team t where t.email = m.email))),
     'opened', me.opened, 'read', me.last_read,
     'last', (select max(x.created_at) from ws_messages x where x.group_id = g.id and x.kind = 'message'),
     'unread', (select count(*) from ws_messages x where x.group_id = g.id and x.kind = 'message' and not x.deleted and x.author <> p_me and x.created_at > me.last_read),
@@ -251,10 +261,27 @@ $$;
 -- ── Keeping the people list and the two automatic groups in step with Team access ───────────
 create or replace function public.ws_sync_person(p_email text) returns void
 language plpgsql security definer set search_path = public, auth as $$
-declare a team_access; g ws_groups;
+declare a team_access; g ws_groups; h uuid;
 begin
   select * into a from team_access where email = p_email;
-  if a.email is null then delete from ws_push where email = p_email; delete from ws_members m using ws_groups x where x.id = m.group_id and x.kind <> 'dm' and m.email = p_email; return; end if;
+  if a.email is null or not a.can_workspace then
+    -- no alerts, calls or emails from now on, and shown as out
+    delete from ws_push where email = p_email;
+    delete from ws_alerts where email = p_email and emailed_at is null;
+    update ws_reach set state = 'dropped' where email = p_email and state = 'asked';
+    for h in delete from ws_holler where email = p_email returning group_id loop perform ws_holler_tell(h); end loop;
+    if exists (select 1 from ws_people where email = p_email and status <> 'off') then perform ws_set_status(p_email, 'off', false, true, now()); end if;
+    -- off the team: out of every group. Only switched off: their groups are kept, in case it is switched on again
+    if a.email is null then delete from ws_members m using ws_groups x where x.id = m.group_id and x.kind <> 'dm' and m.email = p_email; end if;
+    -- someone who never used it, and whom no message names, leaves nothing behind
+    if not exists (select 1 from ws_members m join ws_groups x on x.id = m.group_id where m.email = p_email and x.auto is null)
+      and not exists (select 1 from ws_messages where author = p_email or position('@[' || p_email || ']' in body) > 0) and not exists (select 1 from ws_log where email = p_email)
+      and not exists (select 1 from ws_leave where email = p_email) then
+      delete from ws_members where email = p_email;
+      delete from ws_people where email = p_email;
+    end if;
+    return;
+  end if;
   insert into ws_people (email, name) values (p_email, left(coalesce(
     (select nullif(trim(u.raw_user_meta_data ->> 'full_name'), '') from auth.users u where lower(u.email) = p_email limit 1), initcap(split_part(p_email, '@', 1))), 60))
   on conflict do nothing;
@@ -270,14 +297,16 @@ insert into public.ws_groups (kind, auto, name, about) values ('team', 'all', 'G
 insert into public.ws_groups (kind, auto, name, about) values ('team', 'managers', 'Line managers', 'Leave, budgets and new projects.') on conflict (auto) do nothing;
 create or replace function public.ws_team_changed() returns trigger language plpgsql security definer set search_path = public as $$
 begin
+  if tg_op = 'UPDATE' and new.can_workspace is distinct from old.can_workspace then
+    perform public.audit('access', 'access_changed', null, new.email, case when new.can_workspace then 'Can open the workspace' else 'Can no longer open the workspace' end);
+  end if;
   perform ws_sync_person(coalesce(new.email, old.email));
-  perform ws_tell(ws_everyone(), 'boot', '{}');
+  perform ws_tell(ws_everyone() || array(select coalesce(new.email, old.email) except select unnest(ws_everyone())), 'boot', '{}');
   return null;
 end $$;
 drop trigger if exists ws_team_changed on public.team_access;
-create trigger ws_team_changed after insert or delete or update of is_line_manager on public.team_access
+create trigger ws_team_changed after insert or delete or update of is_line_manager, can_workspace on public.team_access
   for each row execute function public.ws_team_changed();
-select public.ws_sync_person(email) from public.team_access;
 
 -- ── Opening the app ─────────────────────────────────────────────────────────────────────────
 create or replace function public.ws_boot() returns jsonb
@@ -441,7 +470,7 @@ language plpgsql security definer set search_path = public as $$
 declare me text := ws_me(); g ws_groups; who text[]; was text[]; plus text[]; minus text[]; nm text := trim(p ->> 'name'); k text; sv text[];
 begin
   if not is_line_manager() then raise exception 'Only line managers can create or change groups'; end if;
-  select coalesce(array_agg(distinct e), '{}') into who from jsonb_array_elements_text(coalesce(p -> 'who', '[]')) e where e <> me and exists (select 1 from team_access t where t.email = e);
+  select coalesce(array_agg(distinct e), '{}') into who from jsonb_array_elements_text(coalesce(p -> 'who', '[]')) e where e <> me and exists (select 1 from ws_team t where t.email = e);
   select coalesce(array_agg(x), '{}') into sv from jsonb_array_elements_text(coalesce(p -> 'services', '[]')) x where length(x) < 60;
   if coalesce(nm, '') = '' then raise exception 'Give the group a name'; end if;
   if exists (select 1 from ws_groups where kind <> 'dm' and lower(name) = lower(nm) and id is distinct from p_id) then raise exception 'There is already a group with this name'; end if;
@@ -466,7 +495,7 @@ begin
       was := ws_members_of(p_id);
       select coalesce(array_agg(e), '{}') into plus from unnest(who) e where e <> all (was);
       select coalesce(array_agg(e), '{}') into minus from unnest(was) e where e <> all (who) and e <> me;
-      insert into ws_members (group_id, email, added_by) select p_id, e, me from unnest(plus) e;
+      insert into ws_members (group_id, email, added_by) select p_id, e, me from unnest(plus) e on conflict do nothing;
       if plus <> '{}' then perform ws_event(p_id, me, '@[' || me || '] added ' || ws_names(plus) || '.'); end if;
       if minus <> '{}' then
         perform ws_event(p_id, me, '@[' || me || '] removed ' || ws_names(minus) || '.');
@@ -513,7 +542,7 @@ create or replace function public.ws_dm(p_email text) returns uuid
 language plpgsql security definer set search_path = public as $$
 declare me text := ws_me(); k text; i uuid;
 begin
-  if p_email = me or not exists (select 1 from team_access where email = p_email) then raise exception 'They are not on the team'; end if;
+  if p_email = me or not exists (select 1 from ws_team where email = p_email) then raise exception 'They are not in the workspace'; end if;
   k := least(me, p_email) || '|' || greatest(me, p_email);
   select id into i from ws_groups where dm_key = k;
   if i is null then
@@ -595,14 +624,14 @@ begin
     'leave', (select coalesce(jsonb_agg(jsonb_build_object('e', email, 'from', day_from, 'to', day_to)), '[]') from ws_leave
               where day_from <= p_to and day_to >= p_from and (p_email is null or email = p_email)),
     'access', (select coalesce(jsonb_agg(h.email), '[]') from ws_history_access h),
-    'admins', (select coalesce(jsonb_agg(t.email), '[]') from team_access t where t.is_admin),
+    'admins', (select coalesce(jsonb_agg(t.email), '[]') from ws_team t where t.is_admin),
     'started', (select min(at) from ws_log));
 end $$;
 create or replace function public.ws_history_allow(p_email text, p_on boolean) returns void
 language plpgsql security definer set search_path = public as $$
 begin
   if ws_me() is null or not is_team_admin() then raise exception 'Only the app admin can change this'; end if;
-  if p_on and exists (select 1 from team_access where email = p_email) then insert into ws_history_access (email, added_by) values (p_email, current_email()) on conflict do nothing;
+  if p_on and exists (select 1 from ws_team where email = p_email) then insert into ws_history_access (email, added_by) values (p_email, current_email()) on conflict do nothing;
   else delete from ws_history_access where email = p_email; end if;
   perform ws_tell(array[p_email], 'boot', '{}');
 end $$;
@@ -806,7 +835,7 @@ $$;
 create or replace view public.ws_mail_waiting as
   select a.email, a.message_id from public.ws_alerts a
   join public.ws_people p on p.email = a.email and p.status = 'off'
-  join public.team_access t on t.email = a.email
+  join public.ws_team t on t.email = a.email
   join public.ws_messages m on m.id = a.message_id and not m.deleted
   join public.ws_members b on b.group_id = m.group_id and b.email = a.email
   where a.emailed_at is null and a.created_at < now() - interval '30 minutes' and a.created_at > now() - interval '3 days' and b.last_read < m.created_at;
@@ -878,14 +907,14 @@ do $$ declare f record; begin
     execute format('grant execute on function %s to service_role', f.s);
     if f.proname in ('ws_boot', 'ws_photos', 'ws_beat', 'ws_messages_in', 'ws_send', 'ws_unsend', 'ws_react', 'ws_read', 'ws_got', 'ws_group_save', 'ws_role', 'ws_close', 'ws_dm',
                      'ws_profile', 'ws_status', 'ws_go_on_leave', 'ws_history', 'ws_history_allow', 'ws_activity', 'ws_mark_done', 'ws_search', 'ws_files', 'ws_answer',
-                     'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_push_save', 'ws_push_drop', 'ws_in', 'ws_in_text') then
+                     'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_push_save', 'ws_push_drop', 'ws_in', 'ws_in_text', 'ws_ok') then
       execute format('grant execute on function %s to authenticated', f.s);
     end if;
   end loop;
 end $$;
 
 -- ── Files: a private bucket, filed under the group's id ─────────────────────────────────────
-insert into storage.buckets (id, name, public, file_size_limit) values ('workspace', 'workspace', false, 104857600)
+insert into storage.buckets (id, name, public, file_size_limit) values ('workspace', 'workspace', false, 52428800)
 on conflict (id) do update set public = false, file_size_limit = excluded.file_size_limit;
 drop policy if exists "workspace files: read" on storage.objects;
 drop policy if exists "workspace files: upload" on storage.objects;
@@ -901,7 +930,7 @@ create policy "workspace files: delete own" on storage.objects for delete to aut
 drop policy if exists "workspace: listen" on realtime.messages;
 drop policy if exists "workspace: holler" on realtime.messages;
 create policy "workspace: listen" on realtime.messages for select to authenticated using (
-  (select realtime.topic()) = 'ws:' || (select public.current_email())
+  ((select realtime.topic()) = 'ws:' || (select public.current_email()) and (select public.ws_ok()))
   or ((select realtime.topic()) like 'holler:%' and public.ws_in_text(substr((select realtime.topic()), 8))));
 create policy "workspace: holler" on realtime.messages for insert to authenticated with check (
   (select realtime.topic()) like 'holler:%' and public.ws_in_text(substr((select realtime.topic()), 8)));
@@ -909,6 +938,9 @@ create policy "workspace: holler" on realtime.messages for insert to authenticat
 -- ── The clock ───────────────────────────────────────────────────────────────────────────────
 create extension if not exists pg_net;
 create extension if not exists pg_cron;
+-- everyone as they are ticked under Team access now
+select public.ws_sync_person(email) from public.team_access;
+
 select cron.schedule('workspace', '* * * * *', 'select public.ws_tick()');
 
 select count(*) as people, (select count(*) from public.ws_groups where auto is not null) as ready_groups from public.ws_people;

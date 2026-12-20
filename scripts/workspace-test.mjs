@@ -1,5 +1,5 @@
 // Checks the team workspace's database rules: node scripts/workspace-test.mjs
-import { as, db } from './workspace-local.mjs';
+import { as, db, startedWith } from './workspace-local.mjs';
 
 let bad = 0, n = 0;
 const ok = (name, pass, got) => { n++; if (!pass) { bad++; console.log('FAIL', name, got === undefined ? '' : JSON.stringify(got)); } };
@@ -13,6 +13,7 @@ const boot = (who) => as(who, 'ws_boot');
 const list = async (who, g, a = {}) => (await as(who, 'ws_messages_in', { p_group: g, ...a })).list;
 
 // ── getting in
+ok('nobody has it to begin with', startedWith.people === 0 && startedWith.members === 0, startedWith);
 await no('a stranger is refused', as('someone@gmail.com', 'ws_boot'), /not on the team/);
 await no('tables are closed to the browser', db.transaction(async (t) => { await t.exec('set local role authenticated'); return t.query('select * from public.ws_messages'); }), /permission denied/);
 await no('secrets are closed', db.transaction(async (t) => { await t.exec('set local role authenticated'); return t.query('select * from public.ws_secrets'); }), /permission denied/);
@@ -90,7 +91,7 @@ ok('a deleted message is gone', !(await list(chris, rev)).some((x) => x.id === g
 const dm = await as(chris, 'ws_dm', { p_email: tunde });
 ok('one chat between two people', dm === await as(tunde, 'ws_dm', { p_email: chris }));
 await no('nobody else can read it', list(ife, dm), /not in this group/);
-await no('not with yourself', as(chris, 'ws_dm', { p_email: chris }), /not on the team/);
+await no('not with yourself', as(chris, 'ws_dm', { p_email: chris }), /not in the workspace/);
 const d1 = await say(tunde, dm, 'Render is done'); const d2 = await say(tunde, dm, 'Link is in the group');
 ok('unread count', (await boot(chris)).groups.find((g) => g.id === dm).tags === 2);
 
@@ -221,9 +222,51 @@ ok('names, not addresses, in the text', !JSON.stringify(mail.flatMap((x) => x.li
 ok('nobody is emailed twice', (await q('select ws_job_mail() j'))[0].j.length === 0);
 ok('phone alerts skip people who are out', (await q('select ws_job_message($1) j', [a1.id]))[0].j.to.length === 0);
 
+// ── switched off and on under Team access
+const set = (e, on) => q('update team_access set can_workspace=$2 where email=$1', [e, on]);
+const asPerson = (who, sql, topic) => db.transaction(async (t) => {
+  await t.query("select set_config('request.jwt.claims', $1, true), set_config('realtime.topic', $2, true)", [JSON.stringify({ role: 'authenticated', email: who, app_metadata: { provider: 'google' } }), topic || '']);
+  await t.exec('set local role authenticated'); return (await t.query(sql)).rows; });
+await as(samuel, 'ws_status', { p_status: 'in' });
+await as(samuel, 'ws_holler_join', { p_group: rev });
+await as(samuel, 'ws_push_save', { p: { endpoint: 'https://push.example/sam', keys: {} } });
+await say(chris, rev, `@[${samuel}] are you there?`);
+await q("insert into storage.objects (bucket_id, name) values ('workspace', $1)", [`${rev}/x.png`]);
+ok('a member sees the group files', (await asPerson(samuel, 'select * from storage.objects')).some((x) => x.name === `${rev}/x.png`));
+ok('and hears their own channel', (await asPerson(samuel, 'select * from realtime.messages', `ws:${samuel}`)).length > 0);
+const mark = (await q('select max(id) i from realtime.messages'))[0].i;
+await set(samuel, false);
+await no('switched off means out', boot(samuel), /do not have access/);
+for (const [f, a] of [['ws_activity', {}], ['ws_dm', { p_email: chris }], ['ws_beat', {}], ['ws_holler_join', { p_group: rev }], ['ws_messages_in', { p_group: rev }], ['ws_photos', { p_who: [chris] }], ['ws_push_save', { p: { endpoint: 'https://push.example/z', keys: {} } }]]) await no(`${f} is refused`, as(samuel, f, a), /do not have access/);
+ok('no group files', (await asPerson(samuel, 'select * from storage.objects')).length === 0);
+ok('no live updates', (await asPerson(samuel, 'select * from realtime.messages', `ws:${samuel}`)).length === 0 && (await asPerson(samuel, 'select * from realtime.messages', `holler:${rev}`)).length === 0);
+ok('their open screen is told', (await q('select 1 from realtime.messages where id>$1 and topic=$2 and event=$3', [mark, `ws:${samuel}`, 'boot'])).length === 1);
+ok('no calls, alerts or emails left', (await q("select (select count(*)::int from ws_holler where email=$1)+(select count(*)::int from ws_push where email=$1)+(select count(*)::int from ws_alerts where email=$1 and emailed_at is null) n", [samuel]))[0].n === 0);
+b = await boot(chris);
+ok('shown as out and gone from groups', b.people.find((x) => x.e === samuel).active === false && b.people.find((x) => x.e === samuel).status === 'off' && !b.groups.find((g) => g.id === rev).who.some((w) => w.e === samuel));
+const s9 = await say(chris, rev, 'Anyone there? @all');
+ok('new messages do not reach them', (await q('select 1 from ws_alerts where message_id=$1 and email=$2', [s9.id, samuel])).length === 0);
+await no('nobody can message them', as(chris, 'ws_dm', { p_email: samuel }), /not in the workspace/);
+const g9 = b.groups.find((g) => g.id === rev);
+await as(chris, 'ws_group_save', { p_id: rev, p: { name: g9.name, client: g9.client, services: g9.services, who: g9.who.map((w) => w.e) } });
+await set(samuel, true);
+ok('switched on again: back in their projects, same role', (await boot(samuel)).groups.find((g) => g.id === rev)?.who.find((w) => w.e === samuel)?.role === 'Photographer');
+await q("insert into team_access (email) values ('new@vernacularltd.com')");
+await no('a new person starts without it', boot('new@vernacularltd.com'), /do not have access/);
+ok('and is not listed', !(await boot(chris)).people.some((x) => x.e === 'new@vernacularltd.com'));
+await set('new@vernacularltd.com', true);
+ok('until it is ticked', (await boot('new@vernacularltd.com')).groups.map((g) => g.auto).join() === 'all');
+await set('new@vernacularltd.com', false);
+ok('unused and unticked leaves nothing', (await q("select 1 from ws_people where email='new@vernacularltd.com'")).length === 0);
+await set(chris, false);
+await no('an admin needs the tick too', boot(chris), /do not have access/);
+await set(chris, true);
+await no('the access list is closed to the browser', asPerson(chris, 'select * from ws_team'), /permission denied/);
+
 // ── leaving the team
 await q('update team_access set is_line_manager=false where email=$1', [ife]);
 ok('no longer a manager', !(await boot(ife)).groups.some((g) => g.id === lm));
+await say(chris, gen, `Thank you @[${tolu}]`);
 await q('delete from team_access where email=$1', [tolu]);
 await no('someone who left is out', boot(tolu), /not on the team/);
 ok('and their name stays', (await boot(chris)).people.find((x) => x.e === tolu).active === false);

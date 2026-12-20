@@ -212,7 +212,7 @@ export default function Chat({ g, at }) {
       </div>
       {far && <button type="button" className="btn latest" onClick={() => { el.current.scrollTo({ top: 1e9 }); }}><Icon n="caret-down" />Latest</button>}
       {g.closed ? <div className="foot"><p><strong>This project is closed.</strong> You can still read and search everything here.{s.manager ? '' : ' Ask a line manager to reopen it.'}</p>{s.manager && <button type="button" className="btn" onClick={() => nav.reopen(g)}>Reopen project</button>}</div>
-        : joining || (g.kind === 'dm' && !s.other(g).active) ? <div className="foot" hidden={joining}><p>{s.other(g).name} is no longer on the team. You can still read this chat.</p></div>
+        : joining || (g.kind === 'dm' && !s.other(g).active) ? <div className="foot" hidden={joining}><p>{s.other(g).name} is no longer in the workspace. You can still read this chat.</p></div>
           : <Composer key={g.id} g={g} label={`Message ${g.kind === 'dm' ? s.first(s.other(g).e) : g.name}`} focus={g.id} onSent={() => { stick.current = true; }} />}
     </>
   );
