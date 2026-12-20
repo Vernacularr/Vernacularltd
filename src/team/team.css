@@ -224,6 +224,60 @@ body.tm-body {
   display: none;
 }
 
+/* ── Initial boot loader (compositor-only 4-step Vernacular wave on Alabaster) ── */
+.tm-loader {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background-color: var(--alabaster);
+  background-image: var(--pat-alabaster);
+  background-size: 145px 209px;
+}
+.tm-loader-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  animation: tm-rise 200ms var(--ease-out) both;
+}
+.tm-step-mark {
+  display: block;
+  overflow: visible;
+}
+.tm-step {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tm-step-climb 960ms var(--ease-out) infinite both;
+}
+/* Non-uniform shrinking delays so the four blocks read as a wave, never a metronome */
+.tm-step.s1 { animation-delay: 0ms; }
+.tm-step.s2 { animation-delay: 80ms; }
+.tm-step.s3 { animation-delay: 145ms; }
+.tm-step.s4 { animation-delay: 195ms; }
+
+@keyframes tm-step-climb {
+  0%, 100% {
+    opacity: 0.22;
+    transform: translateY(3px) scale(0.95);
+  }
+  38%, 58% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes tm-step-breathe {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+.tm-loader-label {
+  margin: -6px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--mute);
+  letter-spacing: -0.01em;
+}
+
 /* ── Sign-in (Command two-zone card on Alabaster + official 16-piece pattern) ── */
 .tm-gate {
   min-height: 100dvh;
@@ -1641,5 +1695,9 @@ body.tm-body {
   .tm *, .tm *::before, .tm *::after {
     transition: none !important;
     animation: none !important;
+  }
+  .tm-step {
+    animation: tm-step-breathe 1600ms ease-in-out infinite !important;
+    animation-delay: 0ms !important;
   }
 }

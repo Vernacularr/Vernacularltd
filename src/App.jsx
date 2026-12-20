@@ -56,7 +56,7 @@ function useInternalLinks() {
 export default function App() {
   const location = useLocation();
   useInternalLinks();
-  if (location.pathname === '/team') return <Suspense fallback={null}><Team /></Suspense>;
+  if (location.pathname === '/team') return <Suspense fallback={<div style={{ minHeight: '100dvh', background: '#F2EEE3' }} />}><Team /></Suspense>;
   // the page in the social bios: always on, even while the rest of the site shows the holding page
   if (location.pathname.replace(/\/$/, '') === '/links') return <Links />;
   // the preview the form editor in /team shows in a frame

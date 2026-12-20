@@ -111,11 +111,13 @@ export default function Team() {
     api.myTeam().then(setTeam).catch(() => setTeam({ member: false, admin: false }));
   }, [api, session?.user?.email]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const previewLoader = import.meta.env.DEV && new URLSearchParams(window.location.search).has('loader');
+  if (previewLoader) return <TeamLoader label="Checking team access…" />;
   if (!api) return <Gate title="Not connected yet" text="The team database hasn't been set up for this site yet." />;
-  if (session === undefined) return <Gate title="Loading…" />;
+  if (session === undefined) return <TeamLoader label="Checking session…" />;
   if (!session) return <SignIn api={api} refused={refused} />;
   if (resetting) return <NewPassword api={api} email={session.user.email} onDone={() => setResetting(false)} />;
-  if (team === undefined) return <Gate title="Loading…" />;
+  if (team === undefined) return <TeamLoader label="Loading your workspace…" />;
   if (!team.member) {
     return (
       <Gate title="This account isn't on the team" text={`You're signed in as ${session.user.email}. Ask an admin to add this email under Team access, or sign in with the account you were given access with.`}>
@@ -250,6 +252,24 @@ function NewPassword({ api, email, onDone }) {
       </form>
       <p className="tm-signin-links"><button type="button" className="tm-link" onClick={onDone}>Skip for now</button></p>
     </Gate>
+  );
+}
+
+function TeamLoader({ label = 'Loading…' }) {
+  return (
+    <div className="tm tm-loader" role="status" aria-live="polite">
+      <div className="tm-loader-inner">
+        {/* Official 4-piece Vernacular step motif (pieces 6-9 of the 16-piece unit, exact 60x48 proportions) */}
+        <svg className="tm-step-mark" width="60" height="48" viewBox="0 0 60 48" aria-hidden="true">
+          <rect className="tm-step s1" x="0" y="36" width="10" height="12" fill="#171715" />
+          <rect className="tm-step s2" x="10" y="24" width="12" height="12" fill="#171715" />
+          <rect className="tm-step s3" x="22" y="12" width="24" height="12" fill="#171715" />
+          <rect className="tm-step s4" x="46" y="0" width="14" height="12" fill="#F75115" />
+        </svg>
+        <span className="tm-logo" role="img" aria-label="Vernacular" />
+        <p className="tm-loader-label">{label}</p>
+      </div>
+    </div>
   );
 }
 
