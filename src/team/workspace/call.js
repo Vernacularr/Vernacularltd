@@ -8,7 +8,7 @@ export class Call {
   constructor(store) { this.store = store; this.reset(); }
   reset() {
     this.group = null; this.peers = new Map(); this.mic = true; this.camOn = false; this.sharing = false; this.back = false;
-    this.talk = null; this.asked = []; this.full = false; this.list = true; this.sound = false; this.from = 0; this.by = null;
+    this.talk = null; this.asked = []; this.full = false; this.side = null; this.sound = false; this.from = 0; this.by = null;
     this.tracks = {}; this.missing = new Map(); this.tries = new Map(); this.sid = null; this.noMic = false; this.devices = { mic: '', speaker: '', cam: '' };
   }
   bump() { this.store.bump(); }
@@ -34,7 +34,7 @@ export class Call {
     const run = this.run = Symbol('call');
     this.group = g.id; this.sid = crypto.randomUUID(); this.local = {}; this.full = true; this.by = live[0]?.e || null;
     this.from = live[0] ? new Date(live[0].at).getTime() - this.store.skew : Date.now();
-    this.list = g.kind !== 'dm' && !matchMedia('(max-width:760px)').matches;
+    this.side = g.kind !== 'dm' && !matchMedia('(max-width:760px)').matches ? 'people' : null; // beside the call: people | chat
     this.store.ring = null; this.bump();
     try { await this.openMic(); } catch { this.noMic = true; this.mic = false; this.store.say('Your microphone is blocked or not connected. You can still listen.'); }
     if (this.run !== run) return;

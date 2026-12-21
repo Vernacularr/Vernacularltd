@@ -52,6 +52,7 @@ under Team access can open it; it starts off for everyone, admins included.
 - Alerts go out straight away, also to people who have not marked in. Only people who finished for today or are
   on leave wait for the email. Each person has to press Turn on once per device.
 - Files can be 50 MB each (`MAX_MB` in `files.js`), the most Supabase's free plan takes; it holds 1 GB in total.
+- Chat inside a Holler is the group's own chat, so what is sent there stays in the group.
 - Calls go straight between people, so up to 8 can join; 4 to 6 is comfortable with cameras on.
 
 To try it without touching live data: `node scripts/workspace-local.mjs`, `npm run dev`, then open

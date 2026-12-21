@@ -114,18 +114,19 @@ export class Store {
       const fresh = new Date(m.at) > new Date(g.last || 0);
       if (fresh) g.last = m.at;
       if (this.looking(m.g)) this.readSoon();
-      else if (fresh) { g.unread++; if (g.kind === 'dm' || m.urgent || m.x.includes(`@[${this.me}]`) || /(^|\s)@all\b/.test(m.x)) { g.tags++; this.note(m, g); } }
+      else if (fresh) { g.unread++; const here = m.g === this.call.group && this.call.full; if (here) this.note(m, g, true); if (g.kind === 'dm' || m.urgent || m.x.includes(`@[${this.me}]`) || /(^|\s)@all\b/.test(m.x)) { g.tags++; if (!here) this.note(m, g); } }
     } else if (this.looking(m.g) && m.u !== this.me && m.event) this.readSoon();
     this.bump(); this.reActivity();
     return undefined;
   }
   // a message for me while I am looking at something else: a notice in the app, with a sound
-  note(m, g) {
+  // for the chat of the Holler I am in: the same notice, without the sound
+  note(m, g, quiet) {
     const id = Math.random();
-    if (this.open !== m.g) this.notice = { id, g: m.g, m: m.id, p: m.p, from: m.u, where: g.kind === 'dm' ? '' : g.name, text: m.x.replace(/@\[([^\]\s]+)\]/g, (_, e) => `@${this.first(e)}`) || (m.files?.length > 1 ? `${m.files.length} files` : m.files?.[0]?.name || '') };
+    if (!this.onScreen(m.g)) this.notice = { id, g: m.g, m: m.id, p: m.p, from: m.u, where: g.kind === 'dm' ? '' : g.name, text: m.x.replace(/@\[([^\]\s]+)\]/g, (_, e) => `@${this.first(e)}`) || (m.files?.length > 1 ? `${m.files.length} files` : m.files?.[0]?.name || '') };
     clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 8000);
     // the phone or computer's own alert already makes a sound when the app is in the background
-    if (document.hasFocus() || alertState() !== 'on') chime();
+    if (!quiet && (document.hasFocus() || alertState() !== 'on')) chime();
   }
   // adds or updates one message in what is loaded; true if it was already there
   put(m) {
@@ -146,7 +147,9 @@ export class Store {
   }
 
   // ── reading ──
-  looking(g) { return this.open === g && document.visibilityState === 'visible' && document.hasFocus(); }
+  // the full Holler screen covers the chat behind it, unless its own chat is open
+  onScreen(g) { return this.open === g && !(this.call.group && this.call.full && this.call.side !== 'chat'); }
+  looking(g) { return this.onScreen(g) && document.visibilityState === 'visible' && document.hasFocus(); }
   async load(g, at) {
     const box = this.msgs[g];
     const out = await this.rpc('ws_messages_in', { p_group: g, ...(at && { p_at: at }) });

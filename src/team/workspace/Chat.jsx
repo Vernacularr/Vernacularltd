@@ -161,13 +161,14 @@ function EventText({ x }) {
 }
 
 // ── the conversation ──
-export default function Chat({ g, at }) {
+// inCall: shown beside a Holler, on top of the conversation that was open before
+export default function Chat({ g, at, inCall }) {
   const s = useStore(), nav = useContext(Nav);
   const box = s.msgs[g.id], el = useRef(null), stick = useRef(true), keep = useRef(null), placed = useRef(false), top = useRef(0);
   const [far, setFar] = useState(false), [err, setErr] = useState('');
   const newAt = useRef(null);
   const load = () => { setErr(''); s.load(g.id, at).then(() => s.show(g.id), (e) => setErr(e.message)); };
-  useEffect(() => { s.show(g.id); newAt.current = s.newFrom[g.id] || null; load(); return () => { s.open = null; }; }, [g.id, at]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const under = inCall ? s.open : null; s.show(g.id); newAt.current = s.newFrom[g.id] || null; load(); return () => { s.open = under; }; }, [g.id, at]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const msgs = box?.list || [];
   const fresh = newAt.current && msgs.find((m) => !m.event && m.u !== s.me && new Date(m.at) > new Date(newAt.current));
@@ -185,7 +186,7 @@ export default function Chat({ g, at }) {
       return;
     }
     if (stick.current || (last?.u === s.me && last?.state === 'sending')) { e.scrollTop = e.scrollHeight; stick.current = true; }
-  }, [box, msgs.length, last?.id, last?.state]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [box, msgs, last?.id, last?.state]); // eslint-disable-line react-hooks/exhaustive-deps
   // pictures, the keyboard and the join form change the height: stay at the bottom if that is where we were
   useEffect(() => { const e = el.current; const o = new ResizeObserver(() => { if (stick.current && placed.current) e.scrollTop = e.scrollHeight; }); o.observe(e); return () => o.disconnect(); }, []);
   const scrolled = () => {
@@ -201,7 +202,7 @@ export default function Chat({ g, at }) {
   return (
     <>
       <div className={cx('log', g.closed && 'shut')} ref={el} tabIndex={-1} onScroll={scrolled} onLoadCapture={settle} onLoadedMetadataCapture={settle}>
-        {box && !box.more && (g.kind === 'dm' ? <p className="sysl first">This is the start of your chat with {s.first(s.other(g).e)}.</p> : <section className="start"><h2>{g.name}</h2><p>{subOf(g, s)}.</p><Steps /></section>)}
+        {box && !box.more && (g.kind === 'dm' ? <p className="sysl first">This is the start of your chat with {s.first(s.other(g).e)}.</p> : !inCall && <section className="start"><h2>{g.name}</h2><p>{subOf(g, s)}.</p><Steps /></section>)}
         {!box && <p className="sysl first">{err || 'Loading messages…'} {err && <button type="button" className="btn" onClick={load}>Try again</button>}</p>}
         {box?.more && <p className="sysl first">Loading earlier messages…</p>}
         {msgs.map((m, i) => {

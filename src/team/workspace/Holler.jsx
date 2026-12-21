@@ -1,6 +1,8 @@
 // The full Holler screen: who is talking, your controls, and who you can still call in. Also the strip above a chat, and an incoming call.
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Av, Dialog, Faces, Icon, colors, cx, list, secs, some, statusText, useAway, useStore } from './kit.jsx';
+import Chat, { ThreadPanel } from './Chat.jsx';
+import { Nav } from './nav.js';
 
 function Video({ stream, mirror, className }) {
   const ref = useRef(null);
@@ -30,23 +32,40 @@ function Settings({ onClose }) {
 }
 export function CallClock() { const s = useStore(), [, t] = useState(0); useEffect(() => { const i = setInterval(() => t((x) => x + 1), 1000); return () => clearInterval(i); }, []); return <span className="num">{secs((Date.now() - s.call.from) / 1000)}</span>; }
 
+// the group's own chat beside the call. Everything sent here stays in the group afterwards
+function Beside({ g, onLeave, onClose }) {
+  const nav = useContext(Nav), [thread, setThread] = useState(null);
+  // threads open in here; anything else leads out of the call screen, and the call goes on
+  const mine = useMemo(() => ({ ...nav, setPanel: (p) => setThread(p?.thread || null), ...Object.fromEntries(['go', 'home', 'person', 'message', 'reopen'].map((k) => [k, (...a) => { onLeave(); nav[k](...a); }])) }), [nav]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <Nav.Provider value={mine}>
+      <aside className="panel main hchat" aria-label="Chat">
+        {thread ? <ThreadPanel key={thread} g={g} id={thread} /> : <><div className="phead"><h2>Chat</h2><button type="button" className="x" aria-label="Close chat" onClick={onClose}><Icon n="x" /></button></div><Chat g={g} inCall /></>}
+      </aside>
+    </Nav.Provider>
+  );
+}
+
 export default function Holler() {
   const s = useStore(), c = s.call, g = s.groups[c.group], box = useRef(null), [set, setSet] = useState(false);
-  const close = () => { c.full = false; s.bump(); };
-  useEffect(() => { box.current?.querySelector('.mic')?.focus({ preventScroll: true }); const k = (e) => { if (e.key === 'Escape' && !e.defaultPrevented) close(); }; document.addEventListener('keydown', k); return () => document.removeEventListener('keydown', k); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const close = () => { c.full = false; s.bump(); s.readSoon(); };
+  const beside = (x) => { c.side = c.side === x ? null : x; if (c.side === 'chat' && s.notice?.g === c.group) s.notice = null; s.bump(); };
+  const hide = () => { c.side = null; s.bump(); box.current?.querySelector('.cht')?.focus(); };
+  useEffect(() => { box.current?.querySelector('.mic')?.focus({ preventScroll: true }); const k = (e) => { if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return; if (c.side === 'chat') hide(); else close(); }; document.addEventListener('keydown', k); return () => document.removeEventListener('keydown', k); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (!g) return null;
   const here = c.here, rest = g.who.map((x) => s.person(x.e)).filter((p) => p.active && !here.includes(p.e)), alone = here.length < 2, dm = g.kind === 'dm', sharer = c.sharer, screen = sharer && sharer !== s.me && c.stream(sharer, 'screen');
   const ctl = (f, ic, t, on, cls) => <button type="button" className={cx('hc', cls)} aria-pressed={on ?? undefined} onClick={f}><Icon n={ic} /><span>{t}</span></button>;
   return (
     <section className="hscr" role="dialog" aria-modal="true" aria-labelledby="holT" ref={box}>
-      <header><div className="t"><h1 className="trunc" id="holT">{dm ? `Holler with ${s.first(s.other(g).e)}` : `Holler in ${g.name}`}</h1><p><CallClock />{c.by && <span>Started by {s.first(c.by)}</span>}</p></div><button type="button" className="btn" onClick={close}><Icon n="chat-teardrop-text" /><span>Back to chat</span></button></header>
-      <div className={cx('hb', c.list && 'with')}>
+      <header><div className="t"><h1 className="trunc" id="holT">{dm ? `Holler with ${s.first(s.other(g).e)}` : `Holler in ${g.name}`}</h1><p><CallClock />{c.by && <span>Started by {s.first(c.by)}</span>}</p></div><button type="button" className="btn" onClick={close}><Icon n="caret-left" /><span>Back to workspace</span></button></header>
+      <div className={cx('hb', c.side === 'people' && 'with', c.side === 'chat' && 'chat')}>
         <div className={cx('stage', sharer && 'sharing', here.some((e) => c.stream(e, 'cam')) && 'cams')} data-n={Math.min(here.length + (alone && !sharer ? 1 : 0), 9)}>
           {sharer && (screen ? <div className="scr on"><Video stream={screen} className="fit" /><p className="scrn">{s.first(sharer)} is sharing</p></div> : <div className="scr"><div><Icon n="monitor-arrow-up" /><strong>{sharer === s.me ? 'You are sharing your screen' : `${s.first(sharer)} is starting to share`}</strong><p>{sharer === s.me ? 'Everyone in this Holler can see it.' : 'It will show here in a moment.'}</p></div></div>)}
           <div className="tiles">{here.map((e) => <Tile key={e} e={e} g={g} />)}{alone && !sharer && <div className="tile wait"><p>{c.asked.length || dm ? `${c.asked.length ? `Calling ${list(c.asked.map((e) => s.first(e)))}` : `Calling ${s.first(s.other(g).e)}`}` : 'Nobody else is here yet. Call someone in.'}</p></div>}</div></div>
-        {c.list && <aside aria-label="Call someone in"><div className="ah"><h2>Call someone in</h2><button type="button" className="x" aria-label="Close list" onClick={() => { c.list = false; s.bump(); }}><Icon n="x" /></button></div>{rest.length ? rest.map((p) => <div className="cp" key={p.e}><Av p={p} /><div><strong className="trunc">{p.name}</strong><small className="trunc">{statusText(p)}</small></div>{p.status !== 'off' && (c.asked.includes(p.e) ? <span className="cal">Calling</span> : <button type="button" className="btn" aria-label={`Call ${p.name}`} onClick={() => c.ask(p.e)}>Call</button>)}</div>) : <p>Everyone in this group is here.</p>}</aside>}
+        {c.side === 'chat' && <Beside g={g} onLeave={close} onClose={hide} />}
+        {c.side === 'people' && <aside className="who-in" aria-label="Call someone in"><div className="ah"><h2>Call someone in</h2><button type="button" className="x" aria-label="Close list" onClick={() => beside('people')}><Icon n="x" /></button></div>{rest.length ? rest.map((p) => <div className="cp" key={p.e}><Av p={p} /><div><strong className="trunc">{p.name}</strong><small className="trunc">{statusText(p)}</small></div>{p.status !== 'off' && (c.asked.includes(p.e) ? <span className="cal">Calling</span> : <button type="button" className="btn" aria-label={`Call ${p.name}`} onClick={() => c.ask(p.e)}>Call</button>)}</div>) : <p>Everyone in this group is here.</p>}</aside>}
       </div>
-      <footer>{ctl(() => c.toggleMic(), c.mic ? 'microphone' : 'microphone-slash', c.mic ? 'Mute' : 'Unmute', !c.mic, 'mic')}{ctl(() => c.toggleCam(), c.camOn ? 'video-camera' : 'video-camera-slash', c.camOn ? 'Stop camera' : 'Camera', c.camOn, 'cam')}{ctl(() => c.toggleShare(), 'monitor-arrow-up', c.sharing ? 'Stop sharing' : 'Share screen', c.sharing, 'shr')}{!dm && ctl(() => { c.list = !c.list; s.bump(); }, 'users-three', 'People', c.list)}{ctl(() => setSet(!set), 'gear-six', 'Settings', set, 'set')}{ctl(() => c.leave(), 'phone-disconnect', 'Leave', null, 'lv')}
+      <footer>{ctl(() => c.toggleMic(), c.mic ? 'microphone' : 'microphone-slash', c.mic ? 'Mute' : 'Unmute', !c.mic, 'mic')}{ctl(() => c.toggleCam(), c.camOn ? 'video-camera' : 'video-camera-slash', c.camOn ? 'Stop camera' : 'Camera', c.camOn, 'cam')}{navigator.mediaDevices?.getDisplayMedia && ctl(() => c.toggleShare(), 'monitor-arrow-up', c.sharing ? 'Stop sharing' : 'Share screen', c.sharing, 'shr')}{ctl(() => beside('chat'), 'chat-teardrop-text', <>Chat{g.unread > 0 && c.side !== 'chat' && <b className="num" aria-label={`, ${g.unread} new`}>{g.unread}</b>}</>, c.side === 'chat', 'cht')}{!dm && ctl(() => beside('people'), 'users-three', 'People', c.side === 'people')}{ctl(() => setSet(!set), 'gear-six', 'Settings', set, 'set')}{ctl(() => c.leave(), 'phone-disconnect', 'Leave', null, 'lv')}
         {set && <Settings onClose={() => setTimeout(() => setSet(false))} />}</footer>
     </section>
   );
