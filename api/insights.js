@@ -28,7 +28,9 @@ function db() {
   const call = async (path, init = {}) => {
     const r = await fetch(`${url}/rest/v1/${path}`, { ...init, headers: { ...headers, ...(init.headers || {}) } });
     if (!r.ok) throw new Error(`Supabase ${r.status}: ${await r.text().catch(() => '')}`);
-    return r.status === 204 ? null : r.json();
+    // a write that asks for nothing back gets an empty reply
+    const text = await r.text();
+    return text ? JSON.parse(text) : null;
   };
   return {
     url,
@@ -103,6 +105,9 @@ async function rebuild() {
   return r.ok;
 }
 
+// the history line. The piece is already changed by now, so a failure here must not stop the rebuild
+const record = (store, event) => store.post('article_events', event).catch((e) => console.error('Article history not saved', e));
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return res.status(405).json({ ok: false }); }
   const store = db();
@@ -166,7 +171,7 @@ export default async function handler(req, res) {
       const date = (news ? doc.date || a.live?.date : a.live?.date || doc.date) || today();
       const live = { ...doc, date, ...(a.live ? { updated: today() } : {}) };
       const [next] = await store.patch(`articles?id=eq.${id}`, { live, doc: { ...doc, date }, published_at: a.published_at || new Date().toISOString() });
-      await store.post('article_events', { article_id: id, actor: me, action: a.live ? 'updated' : 'published' });
+      await record(store, { article_id: id, actor: me, action: a.live ? 'updated' : 'published' });
       const rebuilt = await rebuild();
       return res.status(200).json({ ok: true, rebuilt, article: next });
     }
@@ -174,7 +179,7 @@ export default async function handler(req, res) {
     // unpublish
     if (!a.live) return res.status(409).json({ ok: false, error: "It isn't on the site." });
     const [next] = await store.patch(`articles?id=eq.${id}`, { live: null });
-    await store.post('article_events', { article_id: id, actor: me, action: 'unpublished' });
+    await record(store, { article_id: id, actor: me, action: 'unpublished' });
     const rebuilt = await rebuild();
     return res.status(200).json({ ok: true, rebuilt, article: next });
   } catch (e) {
