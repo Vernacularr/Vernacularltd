@@ -24,12 +24,19 @@ export const longDate = (iso) => at(iso).toLocaleDateString('en-GB', { day: 'num
 export const dayOf = (iso) => String(Number(iso.slice(8, 10)));
 export const monthYear = (iso) => at(iso).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 
-const pic = (p, first = false) => `<img src="${esc(p.src)}"${p.w ? ` width="${Number(p.w)}" height="${Number(p.h)}"` : ''} alt="${esc(p.alt)}" ${first ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async">`;
+const pic = (p, first = false, style = '') => `<img src="${esc(p.src)}"${style && ` style="${style}"`}${p.w ? ` width="${Number(p.w)}" height="${Number(p.h)}"` : ''} alt="${esc(p.alt)}" ${first ? 'fetchpriority="high"' : 'loading="lazy"'} decoding="async">`;
 const initials = (name) => String(name || 'V').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 
 function block(b, ids) {
   if (b.type === 'photos') {
     const ps = (b.items || []).filter((p) => p.src);
+    // two pictures are shown whole at one height, never cropped: they are often graphics with words on them.
+    // When one is much wider than the other (mix), phones stack them
+    const shape = ps.map((p) => Number(p.w) / Number(p.h));
+    if (ps.length === 2 && shape.every((r) => r > 0 && Number.isFinite(r))) {
+      const mix = Math.max(...shape) / Math.min(...shape) > 1.3;
+      return `<div class="nw-gal n2 fit${mix ? ' mix' : ''}">${ps.map((p, i) => pic(p, false, `--r:${shape[i].toFixed(4)}`)).join('')}</div>`;
+    }
     return ps.length ? `<div class="nw-gal n${ps.length}">${ps.map((p) => pic(p)).join('')}</div>` : '';
   }
   if (b.type === 'quote') {

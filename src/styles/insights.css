@@ -255,6 +255,9 @@ a:hover .ni-tk i:nth-child(4),.ni-art:hover .ni-tk i:nth-child(4){transform:tran
 .nw-gal img{display:block;width:100%;height:100%;aspect-ratio:4/5;object-fit:cover;border-radius:10px;background:#E7E2D6}
 .nw-gal.n1{grid-template-columns:1fr}.nw-gal.n1 img{aspect-ratio:3/2}
 .nw-gal.n2{grid-template-columns:1fr 1fr}
+.nw-gal.fit{display:flex;align-items:flex-start}
+.nw-gal.fit img{flex:var(--r) 1 0;min-width:0;width:auto;height:auto;aspect-ratio:var(--r)}
+@media (max-width:640px){.nw-gal.fit.mix{flex-direction:column}.nw-gal.fit.mix img{flex:none;width:100%}}
 @media (min-width:1100px){.nw-gal{margin-left:-80px!important}}
 @media (max-width:640px){.nw-gal.n3{grid-template-columns:1fr 1fr}.nw-gal.n3 img:first-child{grid-column:1/-1;aspect-ratio:16/10}}
 .ni-lead .ni-art{background:#171715}
