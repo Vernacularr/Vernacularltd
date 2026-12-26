@@ -1,14 +1,14 @@
 // Payment requests: anyone on the team asks for a payment (vendor, influencer, other) or a refund of
 // money they spent, with receipts or invoices as evidence. Their line manager approves it first
 // (a line manager's own requests skip that step), then an approver approves or rejects it, then
-// finance pays it. Everything is logged on the request.
+// finance pays it, or declines to and says why. Everything is logged on the request.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { CURRENCIES, money, fmtDate, fmtDay, ago, who, useUrlId, onlyAmount, onlyDigits, withCommas, noDigits } from './shared.js';
 import { SearchIcon } from './Filters.jsx';
 import { ChromeEmblem, EmptyState, HoldButton, SlidingTabs } from './BrandArt.jsx';
 
-const STATUS = { manager: 'With line manager', pending: 'With finance', approved: 'Approved', rejected: 'Rejected', paid: 'Paid', cancelled: 'Cancelled' };
+const STATUS = { manager: 'With line manager', pending: 'With finance', approved: 'Approved', rejected: 'Rejected', paid: 'Paid', cancelled: 'Cancelled', declined: 'Declined by finance' };
 const PAYEE = { vendor: 'Vendor', influencer: 'Influencer', other: 'Other' };
 const typeLabel = (r) => (r.type === 'refund' ? 'Refund' : `${PAYEE[r.payee_type] || 'Other'} payment`);
 const refLabel = (r) => `R-${String(r.ref).padStart(4, '0')}`;
@@ -22,8 +22,8 @@ const accountsOf = (r) => (r.accounts?.length ? r.accounts
   : r.bank_name || r.account_number ? [{ bank_name: r.bank_name, account_name: r.account_name, account_number: r.account_number, amount: r.amount }] : []);
 const ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf';
 
-const FINANCE_FILTERS = [['review', 'Needs approval'], ['topay', 'To pay'], ['withmanager', 'With line managers'], ['paid', 'Paid'], ['rejected', 'Rejected'], ['mine', 'My requests'], ['all', 'All']];
-const STAFF_FILTERS = [['open', 'Open'], ['paid', 'Paid'], ['rejected', 'Rejected'], ['all', 'All']];
+const FINANCE_FILTERS = [['review', 'Needs approval'], ['topay', 'To pay'], ['withmanager', 'With line managers'], ['paid', 'Paid'], ['rejected', 'Rejected or declined'], ['mine', 'My requests'], ['all', 'All']];
+const STAFF_FILTERS = [['open', 'Open'], ['paid', 'Paid'], ['rejected', 'Rejected or declined'], ['all', 'All']];
 const MANAGER_FILTER = ['team', 'To approve'];
 const OPEN = ['manager', 'pending', 'approved'];
 
@@ -56,7 +56,7 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
   const setCreating = (on) => { if (on) sessionStorage.setItem('tm-creating', '1'); else sessionStorage.removeItem('tm-creating'); setCreatingState(on); };
 
   const matchFilter = (r, k) => ({
-    review: r.status === 'pending', topay: r.status === 'approved', withmanager: r.status === 'manager', paid: r.status === 'paid', rejected: r.status === 'rejected',
+    review: r.status === 'pending', topay: r.status === 'approved', withmanager: r.status === 'manager', paid: r.status === 'paid', rejected: ['rejected', 'declined'].includes(r.status),
     mine: r.requested_by === me.email, open: r.requested_by === me.email && OPEN.includes(r.status), team: waitsOnMe(r, me.email), all: true,
   }[k]);
 
@@ -86,7 +86,7 @@ export default function Requests({ api, me, access, onCount, menuButton }) {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     return (rows || []).filter((r) => {
       const ok = {
-        review: r.status === 'pending', topay: r.status === 'approved', withmanager: r.status === 'manager', paid: r.status === 'paid', rejected: r.status === 'rejected',
+        review: r.status === 'pending', topay: r.status === 'approved', withmanager: r.status === 'manager', paid: r.status === 'paid', rejected: ['rejected', 'declined'].includes(r.status),
         mine: r.requested_by === me.email, open: r.requested_by === me.email && OPEN.includes(r.status), team: waitsOnMe(r, me.email), all: true,
       }[filter];
       if (!ok) return false;
@@ -490,6 +490,7 @@ function approvalSteps(row) {
 
   if (row.status === 'cancelled') return steps.map((s) => ({ ...s, state: 'muted' }));
   if (row.status === 'paid') return steps.map((s) => ({ ...s, state: 'paid' }));
+  if (row.status === 'declined') return steps.map((s) => ({ ...s, state: s.id === 'paid' ? 'rejected' : 'done', label: s.id === 'paid' ? 'Not paid' : s.label }));
   if (row.status === 'rejected') {
     const failedAt = hasManager && !row.manager_at ? 'manager' : 'pending';
     return steps.map((s) => (
@@ -511,7 +512,7 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
   const [files, setFiles] = useState(null);
   const [draft, setDraft] = useState('');
   const [reason, setReason] = useState('');
-  const [decisionMode, setDecisionMode] = useState('idle'); // 'idle' | 'note' | 'reject'
+  const [decisionMode, setDecisionMode] = useState('idle'); // 'idle' | 'note' | 'reject' | 'decline'
   const [payRef, setPayRef] = useState('');
   const [receipts, setReceipts] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -539,6 +540,7 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
     : mine && (row.status === 'manager' || (row.status === 'pending' && !row.manager_at)) ? 'submitted'
     : (row.status === 'pending' && row.line_manager === me.email && row.manager_at)
       || (['approved', 'rejected'].includes(row.status) && row.reviewed_by === me.email)
+      || (row.status === 'declined' && row.declined_by === me.email)
       || (row.status === 'paid' && row.paid_by === me.email) ? 'decided' : null;
   const [resent, setResent] = useState('');
   const resend = async () => {
@@ -764,30 +766,55 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
       {!access.pay && row.status === 'approved' && <p className="fx-callout">Approved by {who(row.reviewed_by)}. Waiting for finance to pay it and upload the receipt.</p>}
 
       {canPay && (
-        <section className="fx-decision" aria-label="Mark as paid">
-          <p className="fx-decision-prompt">Paid it? Attach the transfer receipt and mark it paid. {who(row.requested_by)} gets an email with the receipt, copied to the finance inbox.</p>
-          <div className="fx-group">
-            <span className="tm-label">Payment receipt</span>
-            {(receipts.length > 0 || proof.length > 0) && (
-              <ul className="fx-picked">
-                {proof.map((f) => <li key={f.id}><span>{f.name}</span><small>uploaded</small></li>)}
-                {receipts.map((file, i) => (
-                  <li key={i}><span>{file.name}</span><small>{Math.max(1, Math.round(file.size / 1024))} KB</small>
-                    <button type="button" aria-label={`Remove ${file.name}`} onClick={() => setReceipts((rs) => rs.filter((_, j) => j !== i))}>×</button></li>
-                ))}
-              </ul>
-            )}
-            <label className="fx-drop fx-drop-sm">
-              <input type="file" accept={ACCEPT} multiple onChange={pickReceipts} disabled={busy || receipts.length >= MAX_FILES} />
-              <b>{receipts.length || proof.length ? 'Add more receipts' : 'Add the receipts'}</b><small>{accts.length > 1 ? `One for each transfer, up to ${MAX_FILES}` : `Screenshots or PDFs of the transfer, up to ${MAX_FILES}`}</small>
-            </label>
-          </div>
-          <label className="fx-field"><span>Transfer reference <i>optional</i></span>
-            <input value={payRef} onChange={(e) => setPayRef(e.target.value)} maxLength={120} className="fx-money" autoComplete="off" /></label>
-          <div className="fx-decision-bar">
-            <button type="button" className="tm-btn tm-btn-dark" disabled={busy || (!receipts.length && !proof.length)} onClick={markPaid}>{busy ? 'Saving…' : 'Mark as paid'}</button>
-          </div>
+        <section className="fx-decision" aria-label={decisionMode === 'decline' ? 'Decline to pay' : 'Mark as paid'}>
+          {decisionMode === 'decline' ? (
+            <>
+              <p className="fx-decision-prompt">Don't want to pay it? It leaves the To pay list and can't be paid after this. The request and its approval stay on record.</p>
+              <div className="fx-decision-reveal">
+                <label className="fx-field">
+                  <span>Why finance won't pay it</span>
+                  <textarea ref={reasonRef} value={reason} onChange={(e) => { setReason(e.target.value); if (err) setErr(''); }} rows={2} maxLength={1000}
+                    placeholder={`${who(row.requested_by)} and ${who(row.reviewed_by)} get this by email…`} />
+                </label>
+              </div>
+              <div className="fx-decision-bar">
+                <button type="button" className="tm-btn fx-btn-danger" disabled={busy || !reason.trim()}
+                  onClick={() => act({ status: 'declined', decline_note: reason.trim() }, true, 'Request declined')}>{busy ? 'Saving…' : 'Decline to pay'}</button>
+                <button type="button" className="tm-btn" disabled={busy} onClick={() => { setDecisionMode('idle'); setReason(''); setErr(''); }}>Go back</button>
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="fx-decision-prompt">Paid it? Attach the transfer receipt and mark it paid. {who(row.requested_by)} gets an email with the receipt, copied to the finance inbox.</p>
+              <div className="fx-group">
+                <span className="tm-label">Payment receipt</span>
+                {(receipts.length > 0 || proof.length > 0) && (
+                  <ul className="fx-picked">
+                    {proof.map((f) => <li key={f.id}><span>{f.name}</span><small>uploaded</small></li>)}
+                    {receipts.map((file, i) => (
+                      <li key={i}><span>{file.name}</span><small>{Math.max(1, Math.round(file.size / 1024))} KB</small>
+                        <button type="button" aria-label={`Remove ${file.name}`} onClick={() => setReceipts((rs) => rs.filter((_, j) => j !== i))}>×</button></li>
+                    ))}
+                  </ul>
+                )}
+                <label className="fx-drop fx-drop-sm">
+                  <input type="file" accept={ACCEPT} multiple onChange={pickReceipts} disabled={busy || receipts.length >= MAX_FILES} />
+                  <b>{receipts.length || proof.length ? 'Add more receipts' : 'Add the receipts'}</b><small>{accts.length > 1 ? `One for each transfer, up to ${MAX_FILES}` : `Screenshots or PDFs of the transfer, up to ${MAX_FILES}`}</small>
+                </label>
+              </div>
+              <label className="fx-field"><span>Transfer reference <i>optional</i></span>
+                <input value={payRef} onChange={(e) => setPayRef(e.target.value)} maxLength={120} className="fx-money" autoComplete="off" /></label>
+              <div className="fx-decision-bar">
+                <button type="button" className="tm-btn tm-btn-dark" disabled={busy || (!receipts.length && !proof.length)} onClick={markPaid}>{busy ? 'Saving…' : 'Mark as paid'}</button>
+                <button type="button" className="tm-btn" disabled={busy} onClick={() => { setDecisionMode('decline'); setErr(''); }}>Don't pay this</button>
+              </div>
+            </>
+          )}
         </section>
+      )}
+
+      {row.status === 'declined' && (
+        <p className="fx-callout">Finance declined to pay this, so it's closed.{mine ? ' If you still need it, send a new request.' : ''}</p>
       )}
 
       {err && <p className="tm-error" role="alert">{err}</p>}
@@ -849,6 +876,7 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
           {row.line_manager && <div><dt>Line manager</dt><dd>{who(row.line_manager)}{row.manager_at ? `, approved ${fmtDate(row.manager_at)}` : row.status === 'manager' ? ', not approved yet' : ''}{row.manager_note ? <><br />“{row.manager_note}”</> : ''}</dd></div>}
           {row.reviewed_by && <div><dt>{row.status === 'rejected' ? 'Rejected by' : 'Approved by'}</dt><dd>{who(row.reviewed_by)}, {fmtDate(row.reviewed_at)}{row.review_note ? <><br />“{row.review_note}”</> : ''}</dd></div>}
           {row.reopened_at && <div><dt>Review asked again</dt><dd>{fmtDate(row.reopened_at)}, after {who(row.reopened_from)} rejected it</dd></div>}
+          {row.declined_at && <div><dt>Declined by</dt><dd>{who(row.declined_by)}, {fmtDate(row.declined_at)}<br />“{row.decline_note}”</dd></div>}
           {row.paid_at && <div><dt>Paid</dt><dd>{fmtDate(row.paid_at)} by {who(row.paid_by)}{row.payment_ref ? `, ref ${row.payment_ref}` : ''}</dd></div>}
         </dl>
       </section>
@@ -861,7 +889,7 @@ function RequestPanel({ api, row, me, access, onChange, onClose }) {
         {files === null ? <p className="tm-meta">Loading…</p> : (
           <>
             {evidence.length ? <FileGrid files={evidence} /> : <p className="tm-meta">No files attached.</p>}
-            {canAddEvidence && row.status !== 'paid' && (
+            {canAddEvidence && !['paid', 'declined'].includes(row.status) && (
               <label className="tm-btn fx-file-btn fx-add">Add a file<input type="file" accept={ACCEPT} multiple onChange={(e) => upload(e, 'evidence')} disabled={busy} /></label>
             )}
           </>

@@ -75,6 +75,7 @@ const TAGS = {
   ready: ['Ready to pay', C.yellow, 'Open to pay'],
   paid: ['Paid', C.green, 'Open request'],
   rejected: ['Not approved', null, 'Open request'],
+  declined: ['Declined by finance', null, 'Open request'],
   reopened: ['Review again', C.orange, 'Review & approve'],
 };
 const day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -104,6 +105,7 @@ function progressBar(r, tag) {
 
   const states = steps.map((s, i) => {
     if (tag === 'paid' || r.status === 'paid') return { ...s, bar: C.green, text: C.black, weight: 600 };
+    if (r.status === 'declined') return s.id === 'paid' ? { ...s, label: 'Not paid', bar: C.red, text: C.red, weight: 600 } : { ...s, bar: C.black, text: C.ink, weight: 500 };
     if (tag === 'rejected' || r.status === 'rejected') {
       const failedAt = hasManager && !r.manager_at ? 'manager' : 'pending';
       if (s.id === failedAt) return { ...s, bar: C.red, text: C.red, weight: 600 };
@@ -286,6 +288,15 @@ export default async function handler(req, res) {
       if (r.line_manager !== me || !r.manager_at) return res.status(403).json({ ok: false });
       await toFinance(`${name(r.requested_by)} has requested ${money(r.amount, r.currency)}. Their line manager, ${name(me)}, approved it. It needs finance approval.`,
         [['Line manager', `${me}${r.manager_note ? `: ${r.manager_note}` : ''}`]]);
+    } else if (r.status === 'declined') {
+      // finance won't pay an approved request: tell the person who asked and whoever approved it
+      if (r.declined_by !== me || !payers.includes(me)) return res.status(403).json({ ok: false });
+      const amount = money(r.amount, r.currency);
+      const extra = [['Reason', r.decline_note], ...(r.reviewed_by ? [['Approved by', r.reviewed_by]] : []), ['Declined by', me]];
+      if (r.requested_by !== me) mails.push({ to: [r.requested_by], subject: `Your payment request ${ref(r)} won't be paid`, tag: 'declined', extra,
+        headline: `Your request for ${amount} to ${r.payee_name} was approved, but finance has declined to pay it. If you still need it, reply to this email or send a new request.` });
+      if (r.reviewed_by && r.reviewed_by !== me && r.reviewed_by !== r.requested_by) mails.push({ to: [r.reviewed_by], subject: `Finance declined a request you approved: ${ref(r)}, ${amount} to ${r.payee_name}`, tag: 'declined', extra,
+        headline: `You approved ${name(r.requested_by)}'s request for ${amount} to ${r.payee_name}. Finance has declined to pay it.` });
     } else {
       // line managers and approvers reject, approvers approve; only finance marks paid
       const allowed = r.status === 'paid' ? payers.includes(me)

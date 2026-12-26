@@ -157,12 +157,18 @@ function financeDemo(me, wait) {
         if (patch.status === 'paid' && r.status !== 'approved') throw new Error('It has to be approved before finance can pay it');
         if (['approved', 'rejected'].includes(patch.status) && r.requested_by === me) throw new Error('Someone else has to approve your own request');
         if (patch.status === 'rejected' && !patch.review_note?.trim()) throw new Error('Give a reason when rejecting a request');
+        if (patch.status === 'declined') {
+          if (!a.pay) throw new Error('Only finance can decline to pay a request');
+          if (r.status !== 'approved') throw new Error('Only an approved request that has not been paid can be declined');
+          if (!patch.decline_note?.trim()) throw new Error('Give a reason for not paying it');
+          Object.assign(r, { declined_by: me, declined_at: now });
+        }
         if (['approved', 'rejected'].includes(patch.status)) Object.assign(r, { reviewed_by: me, reviewed_at: now });
         if (patch.status === 'paid') {
           if (!(files[id] || []).some((f) => f.kind === 'proof')) throw new Error('Attach the payment receipt before marking it paid');
           Object.assign(r, { paid_by: me, paid_at: now });
         }
-        log(id, { approved: 'Approved' + (patch.review_note ? ': ' + patch.review_note : ''), rejected: 'Rejected: ' + patch.review_note, paid: 'Marked as paid' + (patch.payment_ref ? ` (ref ${patch.payment_ref})` : ''), cancelled: 'Cancelled by the requester' }[patch.status]);
+        log(id, { approved: 'Approved' + (patch.review_note ? ': ' + patch.review_note : ''), rejected: 'Rejected: ' + patch.review_note, paid: 'Marked as paid' + (patch.payment_ref ? ` (ref ${patch.payment_ref})` : ''), declined: 'Finance declined to pay it: ' + patch.decline_note, cancelled: 'Cancelled by the requester' }[patch.status]);
       }
       Object.assign(r, patch, { updated_at: now });
       return wait({ ...r });

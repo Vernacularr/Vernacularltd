@@ -71,7 +71,9 @@ private `finance` file bucket and the approval rules.
 - **Money requests**: anyone on the team asks to pay a vendor, influencer or other payee, or to be refunded,
   with photos or PDFs as evidence (10 MB each). Finance approves or rejects (a reason is required to
   reject), then marks it paid with an optional transfer reference and payment receipt. Nobody can approve
-  their own request, and requests are cancelled rather than deleted.
+  their own request, and requests are cancelled rather than deleted. Finance can also decline to pay an
+  approved request (`supabase/decline-to-pay.sql`): a reason is required, the approval stays on record, and
+  the requester and the approver are emailed. It is closed after that; the requester can send a new one.
 - **Who sees Finance** (`finance_access`, managed from the Finance access button by approvers): people not
   listed see no Finance section. Each listed person has three boxes: *Ask for money* (their own requests
   only), *See all and approve* (every request, approvals, payments, access), *Invoices*. It starts with
