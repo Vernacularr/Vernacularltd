@@ -14,7 +14,7 @@ export class Store {
     this.ready = false; this.error = ''; this.online = true;
     this.people = {}; this.groups = {}; this.msgs = {}; this.hollers = {}; this.reach = []; this.activity = null;
     this.tasks = null; this.taskDetails = {}; this.taskRules = null; this.deliverables = null;
-    this.pages = null; this.pageDetails = {}; this.hq = null;
+    this.pages = null; this.pageDetails = {}; this.dbs = {}; this.hq = null;
     this.spaces = []; this.myRequests = []; this.accessRequests = []; this.teamSpaces = [];
     this.drafts = {}; this.newFrom = {}; this.toast = null; this.ring = null; this.skew = 0;
     this.open = null; // the group on screen
@@ -117,6 +117,8 @@ export class Store {
       this.putDeliverable(d);
     } else if (event === 'page') {
       this.putPage(d);
+    } else if (event === 'db_row') {
+      this.putDbRow(d);
     } else if (event === 'page_comment') {
       const det = this.pageDetails[d.page];
       if (det) {
@@ -427,6 +429,7 @@ export class Store {
         this.pages = this.pages.filter((x) => !drop.has(x.id));
       }
       if (this.pageDetails[p.id]) { const { [p.id]: _, ...rest } = this.pageDetails; this.pageDetails = rest; }
+      if (this.dbs[p.id]) { const { [p.id]: _, ...rest } = this.dbs; this.dbs = rest; }
       this.bump();
       return;
     }
@@ -436,9 +439,84 @@ export class Store {
     delete meta.html; delete meta.ydoc;
     this.pages = idx >= 0 ? base.map((x, i) => (i === idx ? { ...x, ...meta } : x)) : [meta, ...base];
     if (this.pageDetails[p.id]) this.pageDetails = { ...this.pageDetails, [p.id]: { ...this.pageDetails[p.id], page: { ...this.pageDetails[p.id].page, ...p } } };
+    // Keep cached parent page children cards & crumbs in sync when a child page/database is renamed
+    let detChanged = false;
+    const nextDet = { ...this.pageDetails };
+    for (const [pid, det] of Object.entries(this.pageDetails)) {
+      let changed = false;
+      let kids = det.children;
+      if (Array.isArray(kids) && kids.some((k) => k.id === p.id)) {
+        kids = kids.map((k) => (k.id === p.id ? { ...k, ...meta } : k));
+        changed = true;
+      }
+      let crumbs = det.crumbs;
+      if (Array.isArray(crumbs) && crumbs.some((c) => c.id === p.id && p.title && c.title !== p.title)) {
+        crumbs = crumbs.map((c) => (c.id === p.id ? { ...c, title: p.title } : c));
+        changed = true;
+      }
+      if (changed) { nextDet[pid] = { ...det, children: kids, crumbs }; detChanged = true; }
+    }
+    if (detChanged) this.pageDetails = nextDet;
+    if (p.kind === 'database' && this.dbs[p.id]) this.dbs = { ...this.dbs, [p.id]: { ...this.dbs[p.id], db: { ...this.dbs[p.id].db, ...meta } } };
     this.bump();
   }
+  savePageBody(id, html, ydoc) {
+    if (!id) return Promise.resolve();
+    if (!this._savingPage) this._savingPage = {};
+    if (this.pageDetails[id]) {
+      this.pageDetails = {
+        ...this.pageDetails,
+        [id]: { ...this.pageDetails[id], page: { ...this.pageDetails[id].page, html, ydoc } },
+      };
+    }
+    const p = this.rpc('ws_page_save', { p_id: id, p: { html, ydoc } })
+      .catch(() => null)
+      .finally(() => { if (this._savingPage[id] === p) delete this._savingPage[id]; });
+    this._savingPage[id] = p;
+    return p;
+  }
+  putDbRow(r) {
+    if (!r?.id || !r.db) return;
+    const patchList = (list) => {
+      if (r.archived) return list.filter((x) => x.id !== r.id);
+      const i = list.findIndex((x) => x.id === r.id);
+      return i >= 0 ? list.map((x, k) => (k === i ? { ...x, ...r } : x)) : [...list, r];
+    };
+    if (this.dbs[r.db]) this.dbs = { ...this.dbs, [r.db]: { ...this.dbs[r.db], rows: patchList(this.dbs[r.db].rows || []) } };
+    if (this.pageDetails[r.db]) this.pageDetails = { ...this.pageDetails, [r.db]: { ...this.pageDetails[r.db], rows: patchList(this.pageDetails[r.db].rows || []) } };
+    if (this.pageDetails[r.id]) {
+      this.pageDetails = {
+        ...this.pageDetails,
+        [r.id]: { ...this.pageDetails[r.id], page: { ...this.pageDetails[r.id].page, title: r.title ?? this.pageDetails[r.id].page.title, props: r.props ?? this.pageDetails[r.id].page.props } },
+      };
+    }
+    this.bump();
+  }
+  async loadDb(id) {
+    const d = await this.rpc('ws_db_get', { p_id: id }).catch(() => null);
+    if (d) { this.dbs = { ...this.dbs, [id]: d }; this.putPage(d.db); }
+    return d;
+  }
+  async saveDbMeta(id, patch) {
+    const out = await this.savePage(id, patch);
+    if (out && this.dbs[id]) {
+      this.dbs = { ...this.dbs, [id]: { ...this.dbs[id], db: { ...this.dbs[id].db, ...out } } };
+      this.bump();
+    }
+    return out;
+  }
+  async saveDbRow(dbId, rowId, patch) {
+    const out = await this.run(this.rpc('ws_db_row_save', { p_db: dbId, p_row: rowId || null, p: patch }));
+    if (out) this.putDbRow(out);
+    return out;
+  }
+  async deleteDbRow(dbId, rowId) {
+    const ok = await this.deletePage(rowId);
+    if (ok) this.putDbRow({ id: rowId, db: dbId, archived: true });
+    return ok;
+  }
   async loadPage(id) {
+    if (this._savingPage?.[id]) await this._savingPage[id];
     const d = await this.run(this.rpc('ws_page_get', { p_id: id }));
     if (d) { this.pageDetails = { ...this.pageDetails, [id]: d }; this.putPage(d.page); }
     return d;

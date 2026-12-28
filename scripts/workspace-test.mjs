@@ -372,6 +372,34 @@ await as(chris, 'ws_space_access_set', { p_email: ada, p_space: 'hr_legal', p_al
 ok('admin can revoke space access live via ws_space_access_set', !(await boot(ada)).spaces.includes('hr_legal') && !(await as(ada, 'ws_pages_list', { p_scope: 'hr_legal' })).some((x) => x.id === hrPg.id));
 await as(chris, 'ws_page_delete', { p_id: hrPg.id });
 
+// ── Custom Databases (Inline & Full-Page) + Row-as-Page Engine
+const dbHost = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'playbook', title: 'Q4 Campaign Hub', html: '<p>Hub</p>' } });
+const cdb = await as(chris, 'ws_page_save', { p_id: null, p: { p: dbHost.id, scope: 'playbook', kind: 'database', title: 'Creator Roster' } });
+ok('new database auto-seeds default 4-column schema & 2 views', cdb.kind === 'database' && Array.isArray(cdb.schema) && cdb.schema.length === 4 && Array.isArray(cdb.views) && cdb.views.length === 2, cdb);
+await no('teammate without playbook access cannot read database via ws_db_get', as(ada, 'ws_db_get', { p_id: cdb.id }), /Database not found/);
+await no('teammate without playbook access cannot add rows to database', as(ada, 'ws_db_row_save', { p_db: cdb.id, p_row: null, p: { title: 'Sneaky row' } }), /Database not found/);
+const dbR1 = await as(chris, 'ws_db_row_save', { p_db: cdb.id, p_row: null, p: { title: 'Tunde Creator Reel', props: { status: 'in_progress', owner: [chris] } } });
+const rowMeta = (await as(chris, 'ws_pages_list', { p_scope: 'playbook' })).find((x) => x.id === dbR1.id);
+ok('ws_db_row_save creates real row page with is_row=true and props', dbR1.db === cdb.id && rowMeta?.is_row === true && dbR1.props.status === 'in_progress' && dbR1.props.owner[0] === chris, { dbR1, rowMeta });
+const dbR1Upd = await as(chris, 'ws_db_row_save', { p_db: cdb.id, p_row: dbR1.id, p: { props: { date: '2026-12-30' } } });
+ok('partial db_props update merges without erasing sibling columns', dbR1Upd.props.status === 'in_progress' && dbR1Upd.props.date === '2026-12-30' && dbR1Upd.props.owner[0] === chris, dbR1Upd);
+const dbBox = await as(chris, 'ws_db_get', { p_id: cdb.id });
+ok('ws_db_get returns database metadata and active rows', dbBox.db.id === cdb.id && dbBox.rows.length === 1 && dbBox.rows[0].id === dbR1.id, dbBox);
+const rowPage = await as(chris, 'ws_page_get', { p_id: dbR1.id });
+ok('opening a database row as a page returns parent_db schema and full breadcrumbs', rowPage.parent_db?.id === cdb.id && rowPage.parent_db.schema.length === 4 && rowPage.crumbs.length === 3, rowPage);
+const cdb2 = await as(chris, 'ws_page_save', {
+  p_id: cdb.id,
+  p: {
+    schema: [...cdb.schema, { id: 'fee', name: 'Fee', type: 'number', format: 'ngn' }],
+    views: [...cdb.views, { id: 'v_gal', name: 'Gallery', layout: 'gallery', filters: [], sorts: [], hiddenCols: [] }],
+  },
+});
+ok('updating database schema and adding views persists cleanly', cdb2.schema.length === 5 && cdb2.views.length === 3, cdb2);
+await as(chris, 'ws_page_delete', { p_id: dbR1.id });
+ok('deleting database row removes it from ws_db_get rows', (await as(chris, 'ws_db_get', { p_id: cdb.id })).rows.length === 0);
+await as(chris, 'ws_page_delete', { p_id: cdb.id });
+await as(chris, 'ws_page_delete', { p_id: dbHost.id });
+
 // ── switched off and on under Team access
 const set = (e, on) => q('update team_access set can_workspace=$2 where email=$1', [e, on]);
 const asPerson = (who, sql, topic) => db.transaction(async (t) => {

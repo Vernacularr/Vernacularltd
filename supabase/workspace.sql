@@ -285,6 +285,10 @@ create table if not exists public.ws_pages (
 alter table public.ws_pages drop constraint if exists ws_pages_scope_check;
 alter table public.ws_pages add constraint ws_pages_scope_check
   check (scope in ('hq','playbook','project','meeting','news','hr_legal','ideas','trends','resources','shared','private'));
+alter table public.ws_pages add column if not exists kind text not null default 'page' check (kind in ('page','database'));
+alter table public.ws_pages add column if not exists db_schema jsonb not null default '[]'::jsonb;
+alter table public.ws_pages add column if not exists db_views jsonb not null default '[]'::jsonb;
+alter table public.ws_pages add column if not exists db_props jsonb not null default '{}'::jsonb;
 create index if not exists ws_pages_scope_idx on public.ws_pages (scope, parent_id) where not archived;
 create index if not exists ws_pages_group_idx on public.ws_pages (group_id) where not archived;
 alter table public.ws_tasks add column if not exists meeting_id uuid references public.ws_pages (id) on delete set null;
@@ -1660,10 +1664,22 @@ $$;
 create or replace function public.ws_page_meta(p public.ws_pages) returns jsonb
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object(
-    'id', p.id, 'p', p.parent_id, 'g', p.group_id, 'scope', p.scope, 'title', p.title, 'icon', p.icon,
+    'id', p.id, 'p', p.parent_id, 'g', p.group_id, 'scope', p.scope, 'kind', p.kind, 'title', p.title, 'icon', p.icon,
     'mdate', p.meeting_date, 'att', to_jsonb(p.attendees), 'pin', p.pinned, 'pos', p.position,
+    'schema', p.db_schema, 'views', p.db_views, 'props', p.db_props,
+    'is_row', exists (select 1 from ws_pages par where par.id = p.parent_id and par.kind = 'database' and not par.archived),
     'subs', (select count(*)::int from ws_pages c where c.parent_id = p.id and not c.archived),
     'coms', (select count(*)::int from ws_page_comments c where c.page_id = p.id and not c.deleted),
+    'by', p.created_by, 'at', p.created_at, 'upd', p.updated_at, 'upd_by', p.updated_by, 'archived', p.archived)
+$$;
+create or replace function public.ws_db_row_json(p public.ws_pages) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'id', p.id, 'db', p.parent_id, 'g', p.group_id, 'scope', p.scope, 'title', p.title, 'icon', p.icon,
+    'props', p.db_props, 'pos', p.position,
+    'subs', (select count(*)::int from ws_pages c where c.parent_id = p.id and not c.archived),
+    'coms', (select count(*)::int from ws_page_comments c where c.page_id = p.id and not c.deleted),
+    'has_body', length(trim(coalesce(p.content_html, ''))) > 12 or length(coalesce(p.ydoc_b64, '')) > 0,
     'by', p.created_by, 'at', p.created_at, 'upd', p.updated_at, 'upd_by', p.updated_by, 'archived', p.archived)
 $$;
 create or replace function public.ws_pages_list(p_scope text default null, p_group uuid default null) returns jsonb
@@ -1679,29 +1695,79 @@ begin
 end $$;
 create or replace function public.ws_page_get(p_id uuid) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
-declare me text := ws_me(); p ws_pages;
+declare me text := ws_me(); p ws_pages; par ws_pages;
 begin
   select * into p from ws_pages where id = p_id and not archived;
   if not found or not ws_page_ok(p, me) then raise exception 'That page is not here any more'; end if;
+  if p.parent_id is not null then select * into par from ws_pages where id = p.parent_id and not archived; end if;
   return jsonb_build_object(
     'page', ws_page_meta(p) || jsonb_build_object('html', p.content_html, 'ydoc', p.ydoc_b64),
+    'parent_db', case when par.id is not null and par.kind = 'database' then jsonb_build_object('id', par.id, 'title', par.title, 'schema', par.db_schema) else null end,
+    'rows', case when p.kind = 'database' then (
+      select coalesce(jsonb_agg(ws_db_row_json(c) order by c.position, c.created_at), '[]')
+      from ws_pages c where c.parent_id = p_id and not c.archived and ws_page_ok(c, me)
+    ) else '[]'::jsonb end,
     'crumbs', (
       with recursive up as (
-        select id, parent_id, title, icon, 0 as d from ws_pages where id = p_id
+        select id, parent_id, title, icon, kind, 0 as d from ws_pages where id = p_id
         union all
-        select x.id, x.parent_id, x.title, x.icon, up.d + 1 from ws_pages x join up on x.id = up.parent_id where up.d < 12
+        select x.id, x.parent_id, x.title, x.icon, x.kind, up.d + 1 from ws_pages x join up on x.id = up.parent_id where up.d < 12
       )
-      select coalesce(jsonb_agg(jsonb_build_object('id', id, 'title', title, 'icon', icon) order by d desc), '[]') from up
+      select coalesce(jsonb_agg(jsonb_build_object('id', id, 'title', title, 'icon', icon, 'kind', kind) order by d desc), '[]') from up
     ),
     'children', (select coalesce(jsonb_agg(ws_page_meta(c) order by c.pinned desc, c.position, c.updated_at desc), '[]') from ws_pages c where c.parent_id = p_id and not c.archived and ws_page_ok(c, me)),
     'comments', (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'u', c.author, 'x', c.body, 'at', c.created_at) order by c.created_at), '[]') from ws_page_comments c where c.page_id = p_id and not c.deleted),
     'tasks', (select coalesce(jsonb_agg(ws_task_json(t) order by (t.status = 'done'), t.created_at), '[]') from ws_tasks t where t.meeting_id = p_id and not t.archived and ws_task_ok(t, me)));
 end $$;
+create or replace function public.ws_db_get(p_id uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me(); p ws_pages;
+begin
+  select * into p from ws_pages where id = p_id and kind = 'database' and not archived;
+  if not found or not ws_page_ok(p, me) then raise exception 'Database not found'; end if;
+  return jsonb_build_object(
+    'db', ws_page_meta(p),
+    'rows', (select coalesce(jsonb_agg(ws_db_row_json(c) order by c.position, c.created_at), '[]')
+      from ws_pages c where c.parent_id = p_id and not c.archived and ws_page_ok(c, me)));
+end $$;
+create or replace function public.ws_db_row_save(p_db uuid, p_row uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); dbp ws_pages; r ws_pages; had ws_pages;
+  v_title text; v_props jsonb; v_pos double precision; v_plain text; j jsonb;
+begin
+  select * into dbp from ws_pages where id = p_db and kind = 'database' and not archived;
+  if not found or not ws_page_ok(dbp, me) then raise exception 'Database not found'; end if;
+  if p_row is not null then
+    select * into had from ws_pages where id = p_row and parent_id = p_db and not archived;
+    if not found or not ws_page_ok(had, me) then raise exception 'Row not found'; end if;
+  end if;
+  v_title := coalesce(nullif(trim(coalesce(p ->> 'title', had.title, '')), ''), 'Untitled');
+  if length(v_title) > 200 then v_title := left(v_title, 200); end if;
+  v_props := case when p ? 'props' and jsonb_typeof(p -> 'props') = 'object'
+    then coalesce(had.db_props, '{}'::jsonb) || (p -> 'props')
+    else coalesce(had.db_props, '{}'::jsonb) end;
+  v_pos := case when p ? 'pos' then (p ->> 'pos')::double precision
+    else coalesce(had.position, (select coalesce(max(position), 0) + 1 from ws_pages where parent_id = p_db and not archived)) end;
+  v_plain := ws_plain(v_title || ' ' || coalesce(v_props::text, ''));
+  if p_row is null then
+    insert into ws_pages (parent_id, group_id, scope, kind, title, db_props, plain, position, created_by, updated_by)
+    values (p_db, dbp.group_id, dbp.scope, 'page', v_title, v_props, v_plain, v_pos, me, me)
+    returning * into r;
+  else
+    update ws_pages set title = v_title, db_props = v_props, plain = v_plain, position = v_pos,
+      updated_at = clock_timestamp(), updated_by = me
+    where id = p_row returning * into r;
+  end if;
+  j := ws_db_row_json(r);
+  perform ws_tell(ws_page_watchers(dbp), 'db_row', j);
+  perform ws_tell(ws_page_watchers(r), 'page', ws_page_meta(r));
+  return j;
+end $$;
 create or replace function public.ws_page_save(p_id uuid, p jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare me text := ws_me(); r ws_pages; had ws_pages;
-  v_parent uuid; v_group uuid; v_scope text; v_title text; v_icon text; v_html text; v_ydoc text; v_plain text;
-  v_mdate date; v_att text[]; v_pin boolean; v_pos double precision; j jsonb;
+  v_parent uuid; v_group uuid; v_scope text; v_kind text; v_title text; v_icon text; v_html text; v_ydoc text; v_plain text;
+  v_mdate date; v_att text[]; v_pin boolean; v_pos double precision; v_schema jsonb; v_views jsonb; v_props jsonb; j jsonb;
 begin
   if p_id is not null then
     select * into had from ws_pages where id = p_id and not archived;
@@ -1714,6 +1780,8 @@ begin
       raise exception 'You do not have access to this space. Request access from Vernacular HQ.';
     end if;
   end if;
+  v_kind := coalesce(nullif(trim(coalesce(p ->> 'kind', '')), ''), had.kind, 'page');
+  if v_kind not in ('page','database') then raise exception 'Invalid page kind'; end if;
   v_parent := case when p ? 'p' then nullif(p ->> 'p', '')::uuid else had.parent_id end;
   if v_parent is not null then
     if v_parent = p_id then raise exception 'A page cannot be inside itself'; end if;
@@ -1725,28 +1793,49 @@ begin
   v_group := case when p ? 'g' then nullif(p ->> 'g', '')::uuid else had.group_id end;
   if v_group is not null and not exists (select 1 from ws_groups where id = v_group and kind = 'project') then raise exception 'Project not found'; end if;
   if v_group is not null and not ws_in(v_group, me) and not ws_can_all_tasks(me) then raise exception 'You are not in that project'; end if;
-  v_title := coalesce(nullif(trim(coalesce(p ->> 'title', had.title, '')), ''), 'Untitled');
+  v_title := coalesce(nullif(trim(coalesce(p ->> 'title', had.title, '')), ''), case when v_kind = 'database' then 'Untitled database' else 'Untitled' end);
   if length(v_title) > 200 then v_title := left(v_title, 200); end if;
   v_icon := left(coalesce(p ->> 'icon', had.icon, ''), 24);
   v_html := coalesce(p ->> 'html', had.content_html, '');
   v_ydoc := coalesce(p ->> 'ydoc', had.ydoc_b64, '');
-  v_plain := ws_plain(v_title || ' ' || regexp_replace(v_html, '<[^>]+>', ' ', 'g'));
   v_mdate := case when p ? 'mdate' then nullif(p ->> 'mdate', '')::date else coalesce(had.meeting_date, case when v_scope = 'meeting' then ws_today() end) end;
   v_att := case when p ? 'att' then coalesce((select array_agg(distinct e) from jsonb_array_elements_text(coalesce(p -> 'att', '[]')) e where exists (select 1 from ws_team x where x.email = e)), '{}') else coalesce(had.attendees, '{}') end;
   v_pin := case when p ? 'pin' then coalesce((p ->> 'pin')::boolean, false) else coalesce(had.pinned, false) end;
   v_pos := case when p ? 'pos' then (p ->> 'pos')::double precision else coalesce(had.position, 0) end;
+  v_schema := case when p ? 'schema' and jsonb_typeof(p -> 'schema') = 'array' then p -> 'schema'
+    when had.id is not null then had.db_schema
+    when v_kind = 'database' then '[
+      {"id":"status","name":"Status","type":"status"},
+      {"id":"tags","name":"Tags","type":"multi","options":[{"id":"priority","label":"Priority","color":"#F75115"},{"id":"client","label":"Client","color":"#025BE0"},{"id":"internal","label":"Internal","color":"#925CF8"}]},
+      {"id":"owner","name":"Owner","type":"person"},
+      {"id":"date","name":"Date","type":"date"}
+    ]'::jsonb
+    else '[]'::jsonb end;
+  v_views := case when p ? 'views' and jsonb_typeof(p -> 'views') = 'array' then p -> 'views'
+    when had.id is not null then had.db_views
+    when v_kind = 'database' then '[
+      {"id":"v_table","name":"Table","layout":"table","filters":[],"sorts":[],"hiddenCols":[]},
+      {"id":"v_board","name":"Board","layout":"board","groupBy":"status","filters":[],"sorts":[],"hiddenCols":[]}
+    ]'::jsonb
+    else '[]'::jsonb end;
+  v_props := case when p ? 'props' and jsonb_typeof(p -> 'props') = 'object' then coalesce(had.db_props, '{}'::jsonb) || (p -> 'props') else coalesce(had.db_props, '{}'::jsonb) end;
+  v_plain := ws_plain(v_title || ' ' || regexp_replace(v_html, '<[^>]+>', ' ', 'g') || ' ' || coalesce(v_props::text, ''));
   if p_id is null then
-    insert into ws_pages (parent_id, group_id, scope, title, icon, content_html, ydoc_b64, plain, meeting_date, attendees, pinned, position, created_by, updated_by)
-    values (v_parent, v_group, v_scope, v_title, v_icon, v_html, v_ydoc, v_plain, v_mdate, v_att, v_pin, v_pos, me, me)
+    insert into ws_pages (parent_id, group_id, scope, kind, title, icon, content_html, ydoc_b64, plain, meeting_date, attendees, pinned, position, db_schema, db_views, db_props, created_by, updated_by)
+    values (v_parent, v_group, v_scope, v_kind, v_title, v_icon, v_html, v_ydoc, v_plain, v_mdate, v_att, v_pin, v_pos, v_schema, v_views, v_props, me, me)
     returning * into r;
   else
-    update ws_pages set parent_id = v_parent, group_id = v_group, scope = v_scope, title = v_title, icon = v_icon,
+    update ws_pages set parent_id = v_parent, group_id = v_group, scope = v_scope, kind = v_kind, title = v_title, icon = v_icon,
       content_html = v_html, ydoc_b64 = v_ydoc, plain = v_plain, meeting_date = v_mdate, attendees = v_att,
-      pinned = v_pin, position = v_pos, updated_at = clock_timestamp(), updated_by = me
+      pinned = v_pin, position = v_pos, db_schema = v_schema, db_views = v_views, db_props = v_props,
+      updated_at = clock_timestamp(), updated_by = me
     where id = p_id returning * into r;
   end if;
   j := ws_page_meta(r);
   perform ws_tell(ws_page_watchers(r), 'page', j);
+  if r.parent_id is not null and exists (select 1 from ws_pages par where par.id = r.parent_id and par.kind = 'database') then
+    perform ws_tell(ws_page_watchers(r), 'db_row', ws_db_row_json(r));
+  end if;
   return j || jsonb_build_object('html', r.content_html, 'ydoc', r.ydoc_b64);
 end $$;
 create or replace function public.ws_page_delete(p_id uuid) returns void
@@ -1759,6 +1848,9 @@ begin
   with recursive tree as (select id from ws_pages where id = p_id union all select x.id from ws_pages x join tree on x.parent_id = tree.id)
   update ws_pages set archived = true, updated_at = now(), updated_by = me where id in (select id from tree);
   perform ws_tell(w, 'page', jsonb_build_object('id', p_id, 'archived', true));
+  if r.parent_id is not null and exists (select 1 from ws_pages par where par.id = r.parent_id and par.kind = 'database') then
+    perform ws_tell(w, 'db_row', jsonb_build_object('id', p_id, 'db', r.parent_id, 'archived', true));
+  end if;
 end $$;
 create or replace function public.ws_page_comment(p_page uuid, p_body text) returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -2143,6 +2235,7 @@ do $$ declare f record; begin
                      'ws_reminder_delete', 'ws_task_rules_list', 'ws_task_rule_save', 'ws_task_rule_delete',
                      'ws_project_meta', 'ws_project_page_save', 'ws_deliverables_list', 'ws_deliverable_save', 'ws_deliverable_delete',
                      'ws_pages_list', 'ws_page_get', 'ws_page_save', 'ws_page_delete', 'ws_page_comment', 'ws_page_comment_delete',
+                     'ws_db_get', 'ws_db_row_save',
                      'ws_hq_get', 'ws_hq_announce', 'ws_hq_announce_delete', 'ws_hq_profile_save',
                      'ws_access_my_status', 'ws_access_request', 'ws_access_resolve', 'ws_space_access_set', 'ws_space_access_bulk',
                      'ws_page_in_text', 'ws_in', 'ws_in_text', 'ws_ok') then

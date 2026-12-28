@@ -99,6 +99,13 @@ export function createPageCollab({ api, pageId, initialYdoc, user, onDirty, onPe
     doc,
     awareness,
     encodeState: () => toB64(Y.encodeStateAsUpdate(doc)),
+    applyExternalYdoc: (b64) => {
+      if (destroyed || !b64) return;
+      const bytes = fromB64(b64);
+      if (bytes && bytes.length) {
+        try { Y.applyUpdate(doc, bytes, 'init'); } catch { /* ignore malformed */ }
+      }
+    },
     destroy() {
       if (destroyed) return;
       destroyed = true;

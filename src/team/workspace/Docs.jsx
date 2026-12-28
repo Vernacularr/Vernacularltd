@@ -386,7 +386,7 @@ export function VernacularHQ({ onOpenTask }) {
     if (out) s.say(approve ? `Approved ${s.first(req.who)} for ${req.label}` : `Declined request from ${s.first(req.who)}`);
   };
 
-  const pageCount = (sc) => (s.pages || []).filter((p) => p.scope === sc).length;
+  const pageCount = (sc) => (s.pages || []).filter((p) => !p.is_row && p.scope === sc).length;
 
   const spaceTiles = [
     { ...SPACE_META.projects, count: projects.length, unit: 'active', go: () => nav.go({ v: 'projects' }) },
@@ -820,7 +820,7 @@ function PageTreeNode({ page, allPages, activeId, depth = 0, onSelect, onAddChil
           </button>
         ) : <span className="vp-texp-sp" />}
         <button type="button" className="vp-tbtn" onClick={() => onSelect(page.id)}>
-          <Icon n="file-text" />
+          <Icon n={page.kind === 'database' ? 'table' : 'file-text'} />
           <span className="trunc">{page.title}</span>
         </button>
         <button type="button" className="vp-tadd" title="Add nested subpage" aria-label={`Add subpage in ${page.title}`} onClick={() => onAddChild(page)}>
@@ -843,7 +843,7 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
   useEffect(() => { if (s.pages === null) s.loadPages(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (initScope && initScope !== scope) setScope(initScope); }, [initScope]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const allPages = s.pages || [];
+  const allPages = useMemo(() => (s.pages || []).filter((p) => !p.is_row), [s.pages]);
   const curScope = DOC_SCOPES.find((x) => x.id === scope) || DOC_SCOPES[0];
   const hasCurAccess = !curScope.space || s.hasSpace(curScope.space);
 
@@ -858,7 +858,7 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
 
   const roots = scopePages.filter((p) => !p.p || !scopePages.some((x) => x.id === p.p));
 
-  const createInScope = async (targetScope = scope, parent = null) => {
+  const createInScope = async (targetScope = scope, parent = null, kind = 'page') => {
     const sc = DOC_SCOPES.find((x) => x.id === targetScope);
     if (sc?.space && !s.hasSpace(sc.space)) {
       setScope(targetScope);
@@ -868,9 +868,10 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
     const today = iso();
     const created = await s.savePage(null, {
       scope: targetScope,
+      kind,
       ...(parent && { p: parent.id, g: parent.g || null }),
-      title: targetScope === 'meeting' ? `Meeting · ${shortDate(today)}` : 'Untitled',
-      ...(targetScope === 'meeting' && { mdate: today, att: [s.me] }),
+      title: kind === 'database' ? 'Untitled database' : targetScope === 'meeting' ? `Meeting · ${shortDate(today)}` : 'Untitled',
+      ...(kind === 'page' && targetScope === 'meeting' && { mdate: today, att: [s.me] }),
     });
     if (created) onNav({ v: 'docs', scope: targetScope, pg: created.id });
   };
@@ -939,6 +940,9 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
                 <span className="trunc vp-scope-desc">{curScope.desc}</span>
               </div>
               <div className="vt-ctls">
+                <button type="button" className="vt-ctl pick" onClick={() => createInScope(scope, null, 'database')}>
+                  <Icon n="table" /><span>New database</span>
+                </button>
                 <button type="button" className="btn orange vt-sm-cta" onClick={() => createInScope(scope)}>
                   <Icon n="plus" /><span>New {scope === 'meeting' ? 'meeting note' : 'page'}</span>
                 </button>
@@ -974,9 +978,10 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
                     {roots.map((p) => (
                       <div key={p.id} className="vt-row" role="row" onClick={() => onNav({ v: 'docs', scope, pg: p.id })}>
                         <div className="vt-c vt-c-task" role="cell">
-                          <Icon n="file-text" className="vp-row-ic" />
+                          <Icon n={p.kind === 'database' ? 'table' : 'file-text'} className="vp-row-ic" />
                           <div className="vt-title-wrap">
                             <span className="vt-title trunc">{p.title}</span>
+                            {p.kind === 'database' && <span className="vdb-sub-tag">DATABASE</span>}
                             {p.pin && <span className="vt-dtag">PINNED</span>}
                             {p.coms > 0 && <span className="vt-chip num"><Icon n="chat-teardrop-text" />{p.coms}</span>}
                           </div>
@@ -1021,7 +1026,7 @@ export function ProjectPagesTab({ g, mode = 'project', pageId, onOpenPage, onOpe
 
   const isMtg = mode === 'meeting';
   const list = useMemo(
-    () => (s.pages || []).filter((p) => p.g === g.id && (isMtg ? p.scope === 'meeting' : p.scope !== 'meeting')),
+    () => (s.pages || []).filter((p) => !p.is_row && p.g === g.id && (isMtg ? p.scope === 'meeting' : p.scope !== 'meeting')),
     [s.pages, g.id, isMtg],
   );
   const roots = list.filter((p) => !p.p || !list.some((x) => x.id === p.p));
@@ -1081,8 +1086,9 @@ export function ProjectPagesTab({ g, mode = 'project', pageId, onOpenPage, onOpe
               {roots.map((p) => (
                 <div key={p.id} className="vt-row" role="row" onClick={() => onOpenPage(p.id)}>
                   <div className="vt-c vt-c-task" role="cell">
-                    <Icon n="file-text" className="vp-row-ic" />
+                    <Icon n={p.kind === 'database' ? 'table' : 'file-text'} className="vp-row-ic" />
                     <span className="vt-title trunc">{p.title}</span>
+                    {p.kind === 'database' && <span className="vdb-sub-tag">DB</span>}
                     <button type="button" className="vt-open-cue">Open</button>
                   </div>
                   <div className="vt-c num" role="cell">
