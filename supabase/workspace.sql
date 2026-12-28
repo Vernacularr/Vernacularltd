@@ -257,6 +257,48 @@ create table if not exists public.ws_deliverables (
   updated_by     text not null
 );
 create index if not exists ws_deliverables_group_idx on public.ws_deliverables (group_id, position) where not archived;
+create table if not exists public.ws_pages (
+  id           uuid primary key default gen_random_uuid(),
+  parent_id    uuid references public.ws_pages (id) on delete cascade,
+  group_id     uuid references public.ws_groups (id) on delete set null,
+  scope        text not null default 'playbook' check (scope in ('hq','playbook','project','meeting','news','shared','private')),
+  title        text not null default 'Untitled' check (length(title) <= 200),
+  icon         text not null default '' check (length(icon) <= 24),
+  content_html text not null default '',
+  ydoc_b64     text not null default '',
+  plain        text not null default '',
+  meeting_date date,
+  attendees    text[] not null default '{}',
+  pinned       boolean not null default false,
+  position     double precision not null default 0,
+  archived     boolean not null default false,
+  created_by   text not null,
+  created_at   timestamptz not null default clock_timestamp(),
+  updated_at   timestamptz not null default clock_timestamp(),
+  updated_by   text not null
+);
+create index if not exists ws_pages_scope_idx on public.ws_pages (scope, parent_id) where not archived;
+create index if not exists ws_pages_group_idx on public.ws_pages (group_id) where not archived;
+alter table public.ws_tasks add column if not exists meeting_id uuid references public.ws_pages (id) on delete set null;
+create table if not exists public.ws_page_comments (
+  id         uuid primary key default gen_random_uuid(),
+  page_id    uuid not null references public.ws_pages (id) on delete cascade,
+  author     text not null,
+  body       text not null check (length(body) between 1 and 4000),
+  mentions   text[] not null default '{}',
+  deleted    boolean not null default false,
+  created_at timestamptz not null default clock_timestamp()
+);
+create index if not exists ws_page_comments_page_idx on public.ws_page_comments (page_id, created_at);
+create table if not exists public.ws_hq_announcements (
+  id         uuid primary key default gen_random_uuid(),
+  kind       text not null default 'announcement' check (kind in ('announcement','urgent')),
+  title      text not null check (length(trim(title)) between 1 and 200),
+  body       text not null default '' check (length(body) <= 2000),
+  active     boolean not null default true,
+  created_by text not null,
+  created_at timestamptz not null default clock_timestamp()
+);
 create table if not exists public.ws_secrets (key text primary key, value text not null); -- only the server reads this
 insert into public.ws_secrets values ('job_key', replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')) on conflict do nothing;
 insert into public.ws_secrets values ('api_url', 'https://www.vernacularltd.com/api/workspace') on conflict do nothing;
@@ -265,7 +307,8 @@ insert into public.ws_secrets values ('api_url', 'https://www.vernacularltd.com/
 do $$ declare t text; begin
   foreach t in array array['ws_people','ws_groups','ws_members','ws_messages','ws_reactions','ws_seen','ws_done','ws_alerts',
                            'ws_reach','ws_log','ws_leave','ws_history_access','ws_holler','ws_holler_rings','ws_push','ws_secrets',
-                           'ws_tasks','ws_task_due_log','ws_task_comments','ws_task_rules','ws_reminders','ws_deliverables'] loop
+                           'ws_tasks','ws_task_due_log','ws_task_comments','ws_task_rules','ws_reminders','ws_deliverables',
+                           'ws_pages','ws_page_comments','ws_hq_announcements'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select, insert, update, delete on public.%I to service_role', t);
@@ -1132,7 +1175,7 @@ end $$;
 create or replace function public.ws_task_json(t public.ws_tasks) returns jsonb
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object(
-    'id', t.id, 'g', t.group_id, 'p', t.parent_id, 'src', t.source_msg,
+    'id', t.id, 'g', t.group_id, 'p', t.parent_id, 'src', t.source_msg, 'mtg', t.meeting_id,
     'title', t.title, 'desc', t.description, 'status', t.status, 'priority', t.priority,
     'due', t.due_date, 'due_time', t.due_time, 'remind', t.remind, 'remind_at', ws_compute_remind_at(t.due_date, t.due_time, t.remind),
     'done_at', t.completed_at, 'who', to_jsonb(t.responsible), 'inf', to_jsonb(t.informed),
@@ -1175,7 +1218,7 @@ end $$;
 create or replace function public.ws_task_save(p_id uuid, p jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare me text := ws_me(); t ws_tasks; had ws_tasks;
-  v_title text; v_desc text; v_status text; v_pri text; v_due date; v_due_time text; v_remind text; v_group uuid; v_parent uuid; v_src uuid;
+  v_title text; v_desc text; v_status text; v_pri text; v_due date; v_due_time text; v_remind text; v_group uuid; v_parent uuid; v_src uuid; v_mtg uuid;
   v_who text[]; v_inf text[]; v_tags text[]; v_why text; v_pos double precision;
   added text[]; j jsonb;
 begin
@@ -1207,6 +1250,7 @@ begin
       select 1 from up where id = p_id) then raise exception 'Subtask loop is not allowed'; end if;
   end if;
   v_src := case when p_id is null and p ? 'src' then nullif(p ->> 'src', '')::uuid else had.source_msg end;
+  v_mtg := case when p ? 'mtg' then nullif(p ->> 'mtg', '')::uuid else had.meeting_id end;
   v_due := case when p ? 'due' then nullif(p ->> 'due', '')::date else had.due_date end;
   v_due_time := case when v_due is null then null when p ? 'due_time' then nullif(trim(coalesce(p ->> 'due_time', '')), '') else had.due_time end;
   if v_due_time is not null and v_due_time !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then raise exception 'Enter a valid time (HH:MM)'; end if;
@@ -1225,8 +1269,8 @@ begin
     elsif not ws_can_all_tasks(me) and cardinality(v_who) = 0 and cardinality(v_inf) = 0 then
       v_who := array[me];
     end if;
-    insert into ws_tasks (group_id, parent_id, source_msg, title, description, status, priority, due_date, due_time, remind, completed_at, responsible, informed, desk_tags, extension_reason, position, plain, created_by, updated_by)
-    values (v_group, v_parent, v_src, v_title, v_desc, v_status, v_pri, v_due, v_due_time, v_remind, case when v_status = 'done' then now() end, v_who, v_inf, v_tags, v_why, v_pos, ws_plain(v_title || ' ' || v_desc), me, me)
+    insert into ws_tasks (group_id, parent_id, source_msg, meeting_id, title, description, status, priority, due_date, due_time, remind, completed_at, responsible, informed, desk_tags, extension_reason, position, plain, created_by, updated_by)
+    values (v_group, v_parent, v_src, v_mtg, v_title, v_desc, v_status, v_pri, v_due, v_due_time, v_remind, case when v_status = 'done' then now() end, v_who, v_inf, v_tags, v_why, v_pos, ws_plain(v_title || ' ' || v_desc), me, me)
     returning * into t;
     added := array(select e from unnest(v_who) e where e <> me);
   else
@@ -1235,7 +1279,7 @@ begin
       insert into ws_task_due_log (task_id, old_due, new_due, reason, changed_by) values (p_id, had.due_date, v_due, v_why, me);
     end if;
     update ws_tasks set
-      group_id = v_group, parent_id = v_parent, title = v_title, description = v_desc,
+      group_id = v_group, parent_id = v_parent, meeting_id = v_mtg, title = v_title, description = v_desc,
       status = v_status, priority = v_pri, due_date = v_due, due_time = v_due_time, remind = v_remind,
       completed_at = case when v_status = 'done' and had.status <> 'done' then now() when v_status <> 'done' then null else had.completed_at end,
       responsible = v_who, informed = v_inf, desk_tags = v_tags, extension_reason = v_why,
@@ -1465,6 +1509,187 @@ begin
   perform ws_tell((select coalesce(array_agg(distinct e), '{}') from unnest(ws_members_of(d.group_id) || ws_all_tasks_users()) e where exists (select 1 from ws_team x where x.email = e)), 'deliverable', jsonb_build_object('id', p_id, 'archived', true));
 end $$;
 
+-- ── Phase 3: Collaborative Page-in-a-Page Docs, Playbook, Meeting Notes & Vernacular HQ ────
+create or replace function public.ws_page_ok(p public.ws_pages, p_email text default null) returns boolean
+language sql stable security definer set search_path = public as $$
+  select ws_ok() and case
+    when p.scope = 'private' then p.created_by = coalesce(p_email, public.current_email())
+    when p.scope = 'project' and p.group_id is not null then ws_in(p.group_id, coalesce(p_email, public.current_email())) or ws_can_all_tasks(coalesce(p_email, public.current_email()))
+    else true
+  end
+$$;
+create or replace function public.ws_page_in_text(p text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select case when p ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    then exists (select 1 from ws_pages x where x.id = p::uuid and not x.archived and ws_page_ok(x))
+    else false end
+$$;
+create or replace function public.ws_page_watchers(p public.ws_pages) returns text[]
+language sql stable security definer set search_path = public as $$
+  select case
+    when p.scope = 'private' then array[p.created_by]
+    when p.scope = 'project' and p.group_id is not null then (select coalesce(array_agg(distinct e), '{}') from unnest(ws_members_of(p.group_id) || ws_all_tasks_users()) e where exists (select 1 from ws_team x where x.email = e))
+    else ws_everyone()
+  end
+$$;
+create or replace function public.ws_page_meta(p public.ws_pages) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'id', p.id, 'p', p.parent_id, 'g', p.group_id, 'scope', p.scope, 'title', p.title, 'icon', p.icon,
+    'mdate', p.meeting_date, 'att', to_jsonb(p.attendees), 'pin', p.pinned, 'pos', p.position,
+    'subs', (select count(*)::int from ws_pages c where c.parent_id = p.id and not c.archived),
+    'coms', (select count(*)::int from ws_page_comments c where c.page_id = p.id and not c.deleted),
+    'by', p.created_by, 'at', p.created_at, 'upd', p.updated_at, 'upd_by', p.updated_by, 'archived', p.archived)
+$$;
+create or replace function public.ws_pages_list(p_scope text default null, p_group uuid default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if p_group is not null and not ws_in(p_group, me) and not ws_can_all_tasks(me) then raise exception 'You are not in this project'; end if;
+  return (select coalesce(jsonb_agg(ws_page_meta(p) order by p.pinned desc, p.meeting_date desc nulls last, p.position, p.updated_at desc), '[]')
+    from ws_pages p where not p.archived
+      and (p_scope is null or p.scope = p_scope)
+      and (p_group is null or p.group_id = p_group)
+      and ws_page_ok(p, me));
+end $$;
+create or replace function public.ws_page_get(p_id uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me(); p ws_pages;
+begin
+  select * into p from ws_pages where id = p_id and not archived;
+  if not found or not ws_page_ok(p, me) then raise exception 'That page is not here any more'; end if;
+  return jsonb_build_object(
+    'page', ws_page_meta(p) || jsonb_build_object('html', p.content_html, 'ydoc', p.ydoc_b64),
+    'crumbs', (
+      with recursive up as (
+        select id, parent_id, title, icon, 0 as d from ws_pages where id = p_id
+        union all
+        select x.id, x.parent_id, x.title, x.icon, up.d + 1 from ws_pages x join up on x.id = up.parent_id where up.d < 12
+      )
+      select coalesce(jsonb_agg(jsonb_build_object('id', id, 'title', title, 'icon', icon) order by d desc), '[]') from up
+    ),
+    'children', (select coalesce(jsonb_agg(ws_page_meta(c) order by c.pinned desc, c.position, c.updated_at desc), '[]') from ws_pages c where c.parent_id = p_id and not c.archived and ws_page_ok(c, me)),
+    'comments', (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'u', c.author, 'x', c.body, 'at', c.created_at) order by c.created_at), '[]') from ws_page_comments c where c.page_id = p_id and not c.deleted),
+    'tasks', (select coalesce(jsonb_agg(ws_task_json(t) order by (t.status = 'done'), t.created_at), '[]') from ws_tasks t where t.meeting_id = p_id and not t.archived and ws_task_ok(t, me)));
+end $$;
+create or replace function public.ws_page_save(p_id uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); r ws_pages; had ws_pages;
+  v_parent uuid; v_group uuid; v_scope text; v_title text; v_icon text; v_html text; v_ydoc text; v_plain text;
+  v_mdate date; v_att text[]; v_pin boolean; v_pos double precision; j jsonb;
+begin
+  if p_id is not null then
+    select * into had from ws_pages where id = p_id and not archived;
+    if not found or not ws_page_ok(had, me) then raise exception 'That page is not here any more'; end if;
+  end if;
+  v_scope := coalesce(nullif(trim(coalesce(p ->> 'scope', '')), ''), had.scope, 'playbook');
+  if v_scope not in ('hq','playbook','project','meeting','news','shared','private') then raise exception 'Choose a valid page scope'; end if;
+  v_parent := case when p ? 'p' then nullif(p ->> 'p', '')::uuid else had.parent_id end;
+  if v_parent is not null then
+    if v_parent = p_id then raise exception 'A page cannot be inside itself'; end if;
+    if not exists (select 1 from ws_pages x where x.id = v_parent and not x.archived and ws_page_ok(x, me)) then raise exception 'Parent page not found'; end if;
+    if p_id is not null and exists (
+      with recursive up as (select id, parent_id from ws_pages where id = v_parent union all select x.id, x.parent_id from ws_pages x join up on x.id = up.parent_id)
+      select 1 from up where id = p_id) then raise exception 'Page nesting loop is not allowed'; end if;
+  end if;
+  v_group := case when p ? 'g' then nullif(p ->> 'g', '')::uuid else had.group_id end;
+  if v_group is not null and not exists (select 1 from ws_groups where id = v_group and kind = 'project') then raise exception 'Project not found'; end if;
+  if v_group is not null and not ws_in(v_group, me) and not ws_can_all_tasks(me) then raise exception 'You are not in that project'; end if;
+  v_title := coalesce(nullif(trim(coalesce(p ->> 'title', had.title, '')), ''), 'Untitled');
+  if length(v_title) > 200 then v_title := left(v_title, 200); end if;
+  v_icon := left(coalesce(p ->> 'icon', had.icon, ''), 24);
+  v_html := coalesce(p ->> 'html', had.content_html, '');
+  v_ydoc := coalesce(p ->> 'ydoc', had.ydoc_b64, '');
+  v_plain := ws_plain(v_title || ' ' || regexp_replace(v_html, '<[^>]+>', ' ', 'g'));
+  v_mdate := case when p ? 'mdate' then nullif(p ->> 'mdate', '')::date else coalesce(had.meeting_date, case when v_scope = 'meeting' then ws_today() end) end;
+  v_att := case when p ? 'att' then coalesce((select array_agg(distinct e) from jsonb_array_elements_text(coalesce(p -> 'att', '[]')) e where exists (select 1 from ws_team x where x.email = e)), '{}') else coalesce(had.attendees, '{}') end;
+  v_pin := case when p ? 'pin' then coalesce((p ->> 'pin')::boolean, false) else coalesce(had.pinned, false) end;
+  v_pos := case when p ? 'pos' then (p ->> 'pos')::double precision else coalesce(had.position, 0) end;
+  if p_id is null then
+    insert into ws_pages (parent_id, group_id, scope, title, icon, content_html, ydoc_b64, plain, meeting_date, attendees, pinned, position, created_by, updated_by)
+    values (v_parent, v_group, v_scope, v_title, v_icon, v_html, v_ydoc, v_plain, v_mdate, v_att, v_pin, v_pos, me, me)
+    returning * into r;
+  else
+    update ws_pages set parent_id = v_parent, group_id = v_group, scope = v_scope, title = v_title, icon = v_icon,
+      content_html = v_html, ydoc_b64 = v_ydoc, plain = v_plain, meeting_date = v_mdate, attendees = v_att,
+      pinned = v_pin, position = v_pos, updated_at = clock_timestamp(), updated_by = me
+    where id = p_id returning * into r;
+  end if;
+  j := ws_page_meta(r);
+  perform ws_tell(ws_page_watchers(r), 'page', j);
+  return j || jsonb_build_object('html', r.content_html, 'ydoc', r.ydoc_b64);
+end $$;
+create or replace function public.ws_page_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); r ws_pages; w text[];
+begin
+  select * into r from ws_pages where id = p_id and not archived;
+  if not found or not ws_page_ok(r, me) then raise exception 'That page is not here any more'; end if;
+  w := ws_page_watchers(r);
+  with recursive tree as (select id from ws_pages where id = p_id union all select x.id from ws_pages x join tree on x.parent_id = tree.id)
+  update ws_pages set archived = true, updated_at = now(), updated_by = me where id in (select id from tree);
+  perform ws_tell(w, 'page', jsonb_build_object('id', p_id, 'archived', true));
+end $$;
+create or replace function public.ws_page_comment(p_page uuid, p_body text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); r ws_pages; c ws_page_comments; m text[]; j jsonb;
+begin
+  select * into r from ws_pages where id = p_page and not archived;
+  if not found or not ws_page_ok(r, me) then raise exception 'That page is not here any more'; end if;
+  p_body := trim(both E' \n\t' from coalesce(p_body, ''));
+  if p_body = '' then raise exception 'Write something first'; end if;
+  select coalesce(array_agg(distinct x[1]), '{}') into m from regexp_matches(p_body, '@\[([^\]\s]+)\]', 'g') x where exists (select 1 from ws_team z where z.email = x[1]) and x[1] <> me;
+  insert into ws_page_comments (page_id, author, body, mentions) values (p_page, me, p_body, m) returning * into c;
+  j := jsonb_build_object('id', c.id, 'page', p_page, 'u', c.author, 'x', c.body, 'at', c.created_at);
+  perform ws_tell(ws_page_watchers(r), 'page_comment', j);
+  if cardinality(m) > 0 then
+    perform ws_tell(m, 'page_ping', jsonb_build_object('id', r.id, 'title', r.title, 'by', me, 'text', left(ws_words(p_body), 160)));
+  end if;
+  return j;
+end $$;
+create or replace function public.ws_page_comment_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); c ws_page_comments; r ws_pages;
+begin
+  update ws_page_comments set deleted = true where id = p_id and author = me returning * into c;
+  if not found then raise exception 'You can only delete your own comments'; end if;
+  select * into r from ws_pages where id = c.page_id;
+  if found then perform ws_tell(ws_page_watchers(r), 'page_comment', jsonb_build_object('id', p_id, 'page', c.page_id, 'gone', true)); end if;
+end $$;
+create or replace function public.ws_hq_get() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  return jsonb_build_object(
+    'announcements', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'kind', a.kind, 'title', a.title, 'body', a.body, 'by', a.created_by, 'at', a.created_at) order by (a.kind = 'urgent') desc, a.created_at desc), '[]')
+      from ws_hq_announcements a where a.active),
+    'recent_pages', (select coalesce(jsonb_agg(ws_page_meta(p) order by p.updated_at desc), '[]')
+      from (select * from ws_pages p where not p.archived and ws_page_ok(p, me) order by p.updated_at desc limit 8) p));
+end $$;
+create or replace function public.ws_hq_announce(p_id uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); a ws_hq_announcements; v_kind text := coalesce(nullif(p ->> 'kind', ''), 'announcement'); v_title text := trim(coalesce(p ->> 'title', ''));
+begin
+  if not is_line_manager() and not is_team_admin() then raise exception 'Only managers or admins can post HQ announcements'; end if;
+  if v_kind not in ('announcement','urgent') then raise exception 'Invalid announcement type'; end if;
+  if v_title = '' then raise exception 'Give the announcement a headline'; end if;
+  if p_id is null then
+    insert into ws_hq_announcements (kind, title, body, created_by) values (v_kind, v_title, coalesce(p ->> 'body', ''), me) returning * into a;
+  else
+    update ws_hq_announcements set kind = v_kind, title = v_title, body = coalesce(p ->> 'body', ''), active = coalesce((p ->> 'active')::boolean, true) where id = p_id returning * into a;
+    if not found then raise exception 'Announcement not found'; end if;
+  end if;
+  perform ws_tell(ws_everyone(), 'hq', '{}');
+  return jsonb_build_object('id', a.id, 'kind', a.kind, 'title', a.title, 'body', a.body, 'by', a.created_by, 'at', a.created_at);
+end $$;
+create or replace function public.ws_hq_announce_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if ws_me() is null or (not is_line_manager() and not is_team_admin()) then raise exception 'Only managers or admins can remove HQ announcements'; end if;
+  update ws_hq_announcements set active = false where id = p_id;
+  perform ws_tell(ws_everyone(), 'hq', '{}');
+end $$;
+
 create or replace function public.ws_job_task_devices(p_to text[], p_by text) returns jsonb
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object('from', (select name from ws_people where email = p_by),
@@ -1653,7 +1878,9 @@ do $$ declare f record; begin
                      'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_push_save', 'ws_push_drop',
                      'ws_tasks_list', 'ws_task_detail', 'ws_task_save', 'ws_task_delete', 'ws_task_comment', 'ws_task_comment_delete',
                      'ws_reminder_delete', 'ws_task_rules_list', 'ws_task_rule_save', 'ws_task_rule_delete',
-                     'ws_project_meta', 'ws_deliverables_list', 'ws_deliverable_save', 'ws_deliverable_delete', 'ws_in', 'ws_in_text', 'ws_ok') then
+                     'ws_project_meta', 'ws_deliverables_list', 'ws_deliverable_save', 'ws_deliverable_delete',
+                     'ws_pages_list', 'ws_page_get', 'ws_page_save', 'ws_page_delete', 'ws_page_comment', 'ws_page_comment_delete',
+                     'ws_hq_get', 'ws_hq_announce', 'ws_hq_announce_delete', 'ws_page_in_text', 'ws_in', 'ws_in_text', 'ws_ok') then
       execute format('grant execute on function %s to authenticated', f.s);
     end if;
   end loop;
@@ -1677,9 +1904,11 @@ drop policy if exists "workspace: listen" on realtime.messages;
 drop policy if exists "workspace: holler" on realtime.messages;
 create policy "workspace: listen" on realtime.messages for select to authenticated using (
   ((select realtime.topic()) = 'ws:' || (select public.current_email()) and (select public.ws_ok()))
-  or ((select realtime.topic()) like 'holler:%' and public.ws_in_text(substr((select realtime.topic()), 8))));
+  or ((select realtime.topic()) like 'holler:%' and public.ws_in_text(substr((select realtime.topic()), 8)))
+  or ((select realtime.topic()) like 'page:%' and public.ws_page_in_text(substr((select realtime.topic()), 6))));
 create policy "workspace: holler" on realtime.messages for insert to authenticated with check (
-  (select realtime.topic()) like 'holler:%' and public.ws_in_text(substr((select realtime.topic()), 8)));
+  ((select realtime.topic()) like 'holler:%' and public.ws_in_text(substr((select realtime.topic()), 8)))
+  or ((select realtime.topic()) like 'page:%' and public.ws_page_in_text(substr((select realtime.topic()), 6))));
 
 -- ── The clock ───────────────────────────────────────────────────────────────────────────────
 create extension if not exists pg_net;

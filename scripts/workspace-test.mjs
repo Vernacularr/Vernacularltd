@@ -321,6 +321,30 @@ ok('deliverable marked live updates counts', dl1Live.live === true && dl1Live.ap
 await as(chris, 'ws_deliverable_delete', { p_id: dl1.id });
 ok('deliverable archived', !(await as(chris, 'ws_deliverables_list', { p_group: pTpl })).some((x) => x.id === dl1.id));
 
+// ── Phase 3: Page-in-a-Page hierarchy, Yjs snapshot save, comments, Meeting -> Task sync & HQ announcements
+const pgRoot = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'playbook', title: 'Vernacular SOPs', html: '<h2>Operating Manual</h2><p>Standard process</p>', ydoc: 'AQID' } });
+const pgChild = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'playbook', p: pgRoot.id, title: 'Creator Onboarding', html: '<p>Step 1</p>' } });
+const pgGrand = await as(zainab, 'ws_page_save', { p_id: null, p: { scope: 'playbook', p: pgChild.id, title: 'Contract Checklist', html: '<p>Sign NDA</p>' } });
+const pgDet = await as(zainab, 'ws_page_get', { p_id: pgGrand.id });
+ok('infinite page-in-a-page breadcrumbs & Yjs state saved', pgDet.crumbs.map((c) => c.title).join(' / ') === 'Vernacular SOPs / Creator Onboarding / Contract Checklist' && (await as(zainab, 'ws_page_get', { p_id: pgRoot.id })).page.ydoc === 'AQID', pgDet.crumbs);
+await no('no page nesting loops', as(chris, 'ws_page_save', { p_id: pgRoot.id, p: { p: pgGrand.id } }), /loop/);
+const pgPriv = await as(zainab, 'ws_page_save', { p_id: null, p: { scope: 'private', title: 'Zainab Scratchpad', html: '<p>Private notes</p>' } });
+ok('private page only visible to owner', (await as(zainab, 'ws_pages_list', { p_scope: 'private' })).some((x) => x.id === pgPriv.id) && !(await as(chris, 'ws_pages_list', { p_scope: 'private' })).some((x) => x.id === pgPriv.id));
+await no('others cannot open private page', as(chris, 'ws_page_get', { p_id: pgPriv.id }), /not here/);
+const pgMtg = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'meeting', g: pTpl, title: 'inDrive Weekly Sync', att: [chris, zainab], mdate: day, html: '<p>Reviewed Q2 deliverables</p>' } });
+const tFromMtg = await as(chris, 'ws_task_save', { p_id: null, p: { title: 'Send revised creator list', g: pTpl, mtg: pgMtg.id, who: [zainab] } });
+ok('meeting note links synced action tasks two-way', tFromMtg.mtg === pgMtg.id && (await as(zainab, 'ws_page_get', { p_id: pgMtg.id })).tasks.some((t) => t.id === tFromMtg.id));
+const pc1 = await as(zainab, 'ws_page_comment', { p_page: pgMtg.id, p_body: `Notes updated @[${chris}]` });
+ok('page comment saved & listed', pc1.u === zainab && (await as(chris, 'ws_page_get', { p_id: pgMtg.id })).comments.length === 1);
+await as(zainab, 'ws_page_comment_delete', { p_id: pc1.id });
+ok('page comment deleted', (await as(chris, 'ws_page_get', { p_id: pgMtg.id })).comments.length === 0);
+const ann = await as(chris, 'ws_hq_announce', { p_id: null, p: { kind: 'urgent', title: 'Client pitch at 2pm WAT', body: 'All leads in General 10 mins before.' } });
+ok('HQ announcements saved & readable by everyone', (await as(ada, 'ws_hq_get')).announcements.some((a) => a.id === ann.id && a.kind === 'urgent'));
+await no('non-managers cannot post HQ announcements', as(ada, 'ws_hq_announce', { p_id: null, p: { kind: 'announcement', title: 'Test' } }), /Only managers/);
+await as(chris, 'ws_hq_announce_delete', { p_id: ann.id });
+await as(chris, 'ws_page_delete', { p_id: pgRoot.id });
+ok('deleting parent page archives nested subpages too', !(await as(chris, 'ws_pages_list')).some((x) => [pgRoot.id, pgChild.id, pgGrand.id].includes(x.id)));
+
 // ── switched off and on under Team access
 const set = (e, on) => q('update team_access set can_workspace=$2 where email=$1', [e, on]);
 const asPerson = (who, sql, topic) => db.transaction(async (t) => {

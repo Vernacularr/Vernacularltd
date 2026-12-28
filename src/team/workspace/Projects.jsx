@@ -335,11 +335,15 @@ export function ProjectHubBar({ g, tab, onTab }) {
   const canEdit = (s.manager || s.admin || g.lead === s.me) && !g.closed;
   const openTasks = s.tasks ? s.tasks.filter((t) => !t.p && t.g === g.id && t.status !== 'done').length : (g.open_tasks || 0);
   const openDelivs = s.deliverables ? s.deliverables.filter((d) => d.g === g.id && !d.live).length : (g.deliv_open || 0);
+  const docsCount = s.pages ? s.pages.filter((p) => p.g === g.id && p.scope !== 'meeting' && !p.p).length : 0;
+  const mtgCount = s.pages ? s.pages.filter((p) => p.g === g.id && p.scope === 'meeting').length : 0;
 
   const items = [
     { id: 'chat', label: 'Chat', count: g.unread > 0 ? g.unread : 0 },
     { id: 'tasks', label: 'Tasks', count: openTasks },
     { id: 'deliverables', label: 'Deliverables', count: openDelivs },
+    { id: 'docs', label: 'Docs', count: docsCount },
+    { id: 'meetings', label: 'Meetings', count: mtgCount },
     { id: 'files', label: 'Files' },
   ];
 

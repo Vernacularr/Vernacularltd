@@ -12,6 +12,7 @@ import Todo from './Todo.jsx';
 import { AllTasks, Office, TaskPeek } from './Tasks.jsx';
 import { ProjectHubBar, ProjectTasksTab, ProjectsDirectory } from './Projects.jsx';
 import DeliverablesTracker from './Deliverables.jsx';
+import { DocsHub, ProjectPagesTab, VernacularHQ } from './Docs.jsx';
 import Find, { Closed, Info, Jump } from './Find.jsx';
 import Holler, { CallBar, Ringing } from './Holler.jsx';
 import Ask from './Reach.jsx';
@@ -94,8 +95,8 @@ function Shell({ onDashboard, onSignOut }) {
     );
   }
   const ask = s.reach.find((r) => r.to === s.me && r.state === 'asked');
-  const ok = { chat: !!g, info: !!g && g.kind !== 'dm', edit: !!g && s.manager && !g.closed, new: s.manager, me: true, act: true, office: true, tasks: !!s.allTasks, projects: true, closed: true, find: true }[view] ? view : view === 'tasks' ? 'office' : phone ? 'list' : 'lost';
-  const hubTab = ok === 'chat' && g?.kind === 'project' && ['chat', 'tasks', 'deliverables', 'files'].includes(route.tab) ? route.tab : 'chat';
+  const ok = { chat: !!g, info: !!g && g.kind !== 'dm', edit: !!g && s.manager && !g.closed, new: s.manager, me: true, act: true, hq: true, docs: true, office: true, tasks: !!s.allTasks, projects: true, closed: true, find: true }[view] ? view : view === 'tasks' ? 'office' : phone ? 'list' : 'lost';
+  const hubTab = ok === 'chat' && g?.kind === 'project' && ['chat', 'tasks', 'deliverables', 'docs', 'meetings', 'files'].includes(route.tab) ? route.tab : 'chat';
   const openTaskId = panel?.task || null;
   const show = (['chat', 'info'].includes(ok) && hubTab === 'chat') || panel?.person ? panel : null;
   const aside = !show || show.task ? null : show.person ? <PersonPanel key={show.person} e={show.person} g={ok === 'chat' || ok === 'info' ? g : null} /> : ok !== 'chat' || hubTab !== 'chat' ? null : show.thread ? <ThreadPanel key={show.thread} g={g} id={show.thread} at={show.at} /> : g.kind !== 'dm' && show.people ? <PeoplePanel g={g} /> : null;
@@ -103,10 +104,12 @@ function Shell({ onDashboard, onSignOut }) {
   const projectBody = () => {
     if (hubTab === 'tasks') return <ProjectTasksTab key={`pt-${g.id}`} g={g} openTaskId={openTaskId} onOpenTask={(tid) => nav.task(tid)} />;
     if (hubTab === 'deliverables') return <DeliverablesTracker key={`pd-${g.id}`} groupId={g.id} />;
+    if (hubTab === 'docs') return <ProjectPagesTab key={`pdoc-${g.id}`} g={g} mode="project" pageId={route.pg || null} onOpenPage={(pg) => nav.go({ g: g.id, tab: 'docs', ...(pg ? { pg } : {}) })} onOpenTask={(tid) => nav.task(tid)} />;
+    if (hubTab === 'meetings') return <ProjectPagesTab key={`pmtg-${g.id}`} g={g} mode="meeting" pageId={route.pg || null} onOpenPage={(pg) => nav.go({ g: g.id, tab: 'meetings', ...(pg ? { pg } : {}) })} onOpenTask={(tid) => nav.task(tid)} />;
     if (hubTab === 'files') return <Info key={`pf-${g.id}`} g={g} />;
     return <Chat key={g.id + (route.m || '')} g={g} at={route.m} />;
   };
-  const body = { chat: () => (g.kind === 'project' ? projectBody() : <Chat key={g.id + (route.m || '')} g={g} at={route.m} />), info: () => <Info key={g.id} g={g} />, edit: () => <GroupForm key={g.id} g={g} />, new: () => <GroupForm />, me: () => <Me />, act: () => <Todo />, office: () => <Office openTaskId={openTaskId} onOpenTask={(tid) => nav.task(tid)} triggerNew={taskCmd.n} onClearTriggers={clearTaskCmd} />, tasks: () => <AllTasks openTaskId={openTaskId} onOpenTask={(tid) => nav.task(tid)} triggerNew={taskCmd.n} triggerAuto={taskCmd.a} onClearTriggers={clearTaskCmd} />, projects: () => <ProjectsDirectory />, closed: () => <Closed />, find: () => <Find start={route.q} />,
+  const body = { chat: () => (g.kind === 'project' ? projectBody() : <Chat key={g.id + (route.m || '')} g={g} at={route.m} />), info: () => <Info key={g.id} g={g} />, edit: () => <GroupForm key={g.id} g={g} />, new: () => <GroupForm />, me: () => <Me />, act: () => <Todo />, hq: () => <VernacularHQ onOpenTask={(tid) => nav.task(tid)} />, docs: () => <DocsHub scope={route.scope} pageId={route.pg || null} onNav={(r) => nav.go(r)} onOpenTask={(tid) => nav.task(tid)} />, office: () => <Office openTaskId={openTaskId} onOpenTask={(tid) => nav.task(tid)} triggerNew={taskCmd.n} onClearTriggers={clearTaskCmd} />, tasks: () => <AllTasks openTaskId={openTaskId} onOpenTask={(tid) => nav.task(tid)} triggerNew={taskCmd.n} triggerAuto={taskCmd.a} onClearTriggers={clearTaskCmd} />, projects: () => <ProjectsDirectory />, closed: () => <Closed />, find: () => <Find start={route.q} />,
     lost: () => <div className="log"><p className="sysl first">You can’t open that, or it is not here any more.</p></div> }[ok];
   const toast = <div className={cx('toast', s.toast && 'show')} role="status">{s.toast?.text}</div>;
   return (
@@ -141,6 +144,8 @@ function Shell({ onDashboard, onSignOut }) {
 function Head({ view, g, panel, onNewTask, onAuto }) {
   const s = useStore(), nav = useNavIn();
   if (view === 'act') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Activity</h1><p className="trunc">What needs you, from every group</p></div></>;
+  if (view === 'hq') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Vernacular HQ</h1><p className="trunc">Company home, announcements, and daily pulse</p></div></>;
+  if (view === 'docs') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Playbook &amp; Docs</h1><p className="trunc">Live collaborative pages, SOPs, meeting notes &amp; private scratchpads</p></div></>;
   if (view === 'office') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Office</h1><p className="trunc">Your personal desk — tasks tagged to you</p></div><button type="button" className="btn orange" aria-label="New task" onClick={onNewTask}><Icon n="plus" /><span className="lab">New task</span></button></>;
   if (view === 'tasks') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>All Tasks</h1><p className="trunc">Company sheet, subtasks, and deadline accountability</p></div><button type="button" className="btn" aria-label="Automations" onClick={onAuto}><Icon n="arrow-clockwise" /><span className="lab">Automations</span></button><button type="button" className="btn orange" aria-label="New task" onClick={onNewTask}><Icon n="plus" /><span className="lab">New task</span></button></>;
   if (view === 'projects') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Projects</h1><p className="trunc">Client hubs, leads, timelines, and deliverables</p></div>{s.manager && <button type="button" className="btn orange" aria-label="New project" onClick={() => nav.go({ v: 'new' })}><Icon n="plus" /><span className="lab">New project</span></button>}</>;
@@ -168,7 +173,7 @@ const useNavIn = () => useContext(Nav);
 function Notice({ n }) {
   const s = useStore(), nav = useNavIn();
   const shut = () => { s.notice = null; s.bump(); };
-  return <div className="notice" role="status"><button type="button" className="nt" onClick={() => { if (n.task) { shut(); nav.go({ v: s.allTasks ? 'tasks' : 'office', t: n.task }); return; } const here = s.call.full && n.g === s.call.group; if (here) s.call.side = 'chat'; else s.call.full = false; shut(); if (!here) nav.message({ g: n.g, id: n.m, p: n.p }); }}><Av p={s.person(n.from)} size={36} status={false} /><span><strong className="trunc">{s.person(n.from).name}{n.where && ` in ${n.where}`}</strong><span className="trunc">{n.text}</span></span></button><button type="button" className="x" aria-label="Close" onClick={shut}><Icon n="x" /></button></div>;
+  return <div className="notice" role="status"><button type="button" className="nt" onClick={() => { if (n.task) { shut(); nav.go({ v: s.allTasks ? 'tasks' : 'office', t: n.task }); return; } if (n.page) { shut(); nav.go({ v: 'docs', pg: n.page }); return; } const here = s.call.full && n.g === s.call.group; if (here) s.call.side = 'chat'; else s.call.full = false; shut(); if (!here) nav.message({ g: n.g, id: n.m, p: n.p }); }}><Av p={s.person(n.from)} size={36} status={false} /><span><strong className="trunc">{s.person(n.from).name}{n.where && ` in ${n.where}`}</strong><span className="trunc">{n.text}</span></span></button><button type="button" className="x" aria-label="Close" onClick={shut}><Icon n="x" /></button></div>;
 }
 function Strip() {
   const s = useStore(), [st, setSt] = useState(alertState), [hid, setHid] = useState(false), p = s.mine, now = mins(Date.now());
@@ -200,10 +205,12 @@ function Side({ view, g, onJump, onDashboard, onSignOut }) {
       {home && <button type="button" className="home" onClick={home}><Icon n="caret-left" />Team dashboard</button>}
       <button type="button" className="find" onClick={onJump}><Icon n="magnifying-glass" /><span>Search</span><kbd>Ctrl K</kbd></button>
       <nav className="lists" aria-label="Groups and people">
+        <button type="button" className={cx('row act-row', view === 'hq' && 'on')} aria-current={view === 'hq' ? 'page' : undefined} onClick={() => nav.go({ v: 'hq' })}><Icon n="house" className="nav-ic" /><span className="trunc">Vernacular HQ</span></button>
         <button type="button" className={cx('row act-row', waiting > 0 && 'unread', view === 'act' && 'on')} aria-current={view === 'act' ? 'page' : undefined} onClick={() => nav.go({ v: 'act' })}><span className="trunc">Activity</span>{waiting > 0 && <b className="num" aria-label={`${waiting} waiting for you`}>{waiting}</b>}</button>
         <button type="button" className={cx('row act-row', view === 'office' && 'on')} aria-current={view === 'office' ? 'page' : undefined} onClick={() => nav.go({ v: 'office' })}><Icon n="briefcase" className="nav-ic" /><span className="trunc">Office</span>{myTasks > 0 && <b className="num" aria-label={`${myTasks} open on your desk`}>{myTasks}</b>}</button>
         {s.allTasks && <button type="button" className={cx('row act-row', view === 'tasks' && 'on')} aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => nav.go({ v: 'tasks' })}><Icon n="check-square" className="nav-ic" /><span className="trunc">All Tasks</span></button>}
         <button type="button" className={cx('row act-row', view === 'projects' && 'on')} aria-current={view === 'projects' ? 'page' : undefined} onClick={() => nav.go({ v: 'projects' })}><Icon n="squares-four" className="nav-ic" /><span className="trunc">Projects</span></button>
+        <button type="button" className={cx('row act-row', view === 'docs' && 'on')} aria-current={view === 'docs' ? 'page' : undefined} onClick={() => nav.go({ v: 'docs' })}><Icon n="file-text" className="nav-ic" /><span className="trunc">Playbook &amp; Docs</span></button>
         {(s.manager || closed > 0 || groups.some((x) => x.kind === 'project')) && <div className="sec">Projects{s.manager && <button type="button" aria-label="New group" title="New group" onClick={() => nav.go({ v: 'new' })}><Icon n="plus" /></button>}</div>}
         {groups.filter((x) => x.kind === 'project').sort(order).map(row)}
         {closed > 0 && <button type="button" className={cx('row shutr', view === 'closed' && 'on')} aria-current={view === 'closed' ? 'page' : undefined} onClick={() => nav.go({ v: 'closed' })}><span className="trunc">Closed projects</span><b className="num">{closed}</b></button>}

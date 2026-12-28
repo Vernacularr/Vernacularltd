@@ -14,6 +14,7 @@ export class Store {
     this.ready = false; this.error = ''; this.online = true;
     this.people = {}; this.groups = {}; this.msgs = {}; this.hollers = {}; this.reach = []; this.activity = null;
     this.tasks = null; this.taskDetails = {}; this.taskRules = null; this.deliverables = null;
+    this.pages = null; this.pageDetails = {}; this.hq = null;
     this.drafts = {}; this.newFrom = {}; this.toast = null; this.ring = null; this.skew = 0;
     this.open = null; // the group on screen
     this.v = 0; this.subs = new Set();
@@ -75,7 +76,7 @@ export class Store {
     for (const k in this.msgs) if (!this.groups[k]) delete this.msgs[k];
     if (this.call.group && !this.groups[this.call.group]) this.call.leave();
     this.ready = true; this.denied = false; this.error = ''; this.bump();
-    this.reActivity(); this.loadPhotos(); this.loadTasks(); this.loadDeliverables();
+    this.reActivity(); this.loadPhotos(); this.loadTasks(); this.loadDeliverables(); this.loadPages();
   }
   async loadPhotos() {
     const need = Object.values(this.people).filter((p) => p.ph && this.photos[p.e]?.ph !== p.ph);
@@ -109,6 +110,25 @@ export class Store {
       this.putTask(d);
     } else if (event === 'deliverable') {
       this.putDeliverable(d);
+    } else if (event === 'page') {
+      this.putPage(d);
+    } else if (event === 'page_comment') {
+      const det = this.pageDetails[d.page];
+      if (det) {
+        const list = d.gone ? det.comments.filter((c) => c.id !== d.id) : [...det.comments.filter((c) => c.id !== d.id), d];
+        this.pageDetails = { ...this.pageDetails, [d.page]: { ...det, comments: list } };
+        this.bump();
+      }
+    } else if (event === 'page_ping') {
+      if (d.by && d.by !== this.me) {
+        const id = Math.random();
+        this.notice = { id, page: d.id, from: d.by, where: d.title || 'Page comment', text: d.text };
+        clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 9000);
+        if (document.hasFocus() || alertState() !== 'on') chime();
+        this.bump();
+      }
+    } else if (event === 'hq') {
+      this.loadHq();
     } else if (event === 'task_comment') {
       const det = this.taskDetails[d.task];
       if (det) {
@@ -368,6 +388,89 @@ export class Store {
       this.bump();
     }
     return out;
+  }
+  async loadPages() {
+    const list = await this.rpc('ws_pages_list').catch(() => null);
+    if (list) { this.pages = list; this.bump(); }
+  }
+  putPage(p) {
+    if (!p?.id) return;
+    if (p.archived) {
+      if (this.pages) {
+        const drop = new Set([p.id]);
+        let grow = true;
+        while (grow) {
+          grow = false;
+          for (const x of this.pages) if (x.p && drop.has(x.p) && !drop.has(x.id)) { drop.add(x.id); grow = true; }
+        }
+        this.pages = this.pages.filter((x) => !drop.has(x.id));
+      }
+      if (this.pageDetails[p.id]) { const { [p.id]: _, ...rest } = this.pageDetails; this.pageDetails = rest; }
+      this.bump();
+      return;
+    }
+    const base = this.pages || [];
+    const idx = base.findIndex((x) => x.id === p.id);
+    const meta = { ...p };
+    delete meta.html; delete meta.ydoc;
+    this.pages = idx >= 0 ? base.map((x, i) => (i === idx ? { ...x, ...meta } : x)) : [meta, ...base];
+    if (this.pageDetails[p.id]) this.pageDetails = { ...this.pageDetails, [p.id]: { ...this.pageDetails[p.id], page: { ...this.pageDetails[p.id].page, ...p } } };
+    this.bump();
+  }
+  async loadPage(id) {
+    const d = await this.run(this.rpc('ws_page_get', { p_id: id }));
+    if (d) { this.pageDetails = { ...this.pageDetails, [id]: d }; this.putPage(d.page); }
+    return d;
+  }
+  async savePage(id, patch) {
+    const out = await this.run(this.rpc('ws_page_save', { p_id: id || null, p: patch }));
+    if (out) {
+      this.putPage(out);
+      if (id && this.pageDetails[id] && (patch.title !== undefined || patch.p !== undefined)) this.loadPage(id).catch(() => {});
+    }
+    return out;
+  }
+  async deletePage(id) {
+    const ok = await this.run(this.rpc('ws_page_delete', { p_id: id }).then(() => true));
+    if (ok) this.putPage({ id, archived: true });
+    return ok;
+  }
+  async commentPage(pageId, text) {
+    const encoded = (text || '').trim().replace(/@([A-Za-zÀ-ÿ]+(?: [A-Za-zÀ-ÿ]+)*)/g, (all, name) => {
+      const p = Object.values(this.people).find((x) => x.name.toLowerCase() === name.toLowerCase());
+      return p ? `@[${p.e}]` : all;
+    });
+    const out = await this.run(this.rpc('ws_page_comment', { p_page: pageId, p_body: encoded }));
+    if (out && this.pageDetails[pageId]) {
+      const det = this.pageDetails[pageId];
+      this.pageDetails = { ...this.pageDetails, [pageId]: { ...det, comments: [...det.comments.filter((c) => c.id !== out.id), out] } };
+      this.bump();
+    }
+    return out;
+  }
+  async deletePageComment(pageId, id) {
+    const ok = await this.run(this.rpc('ws_page_comment_delete', { p_id: id }).then(() => true));
+    if (ok && this.pageDetails[pageId]) {
+      const det = this.pageDetails[pageId];
+      this.pageDetails = { ...this.pageDetails, [pageId]: { ...det, comments: det.comments.filter((c) => c.id !== id) } };
+      this.bump();
+    }
+    return ok;
+  }
+  async loadHq() {
+    const d = await this.rpc('ws_hq_get').catch(() => null);
+    if (d) { this.hq = d; this.bump(); }
+    return d;
+  }
+  async saveAnnouncement(id, patch) {
+    const out = await this.run(this.rpc('ws_hq_announce', { p_id: id || null, p: patch }));
+    if (out) await this.loadHq();
+    return out;
+  }
+  async deleteAnnouncement(id) {
+    const ok = await this.run(this.rpc('ws_hq_announce_delete', { p_id: id }).then(() => true));
+    if (ok) await this.loadHq();
+    return ok;
   }
   get myOpenTasks() {
     return (this.tasks || []).filter((t) => !t.p && t.status !== 'done' && (t.who?.includes(this.me) || t.inf?.includes(this.me)));
