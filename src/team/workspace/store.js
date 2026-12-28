@@ -429,7 +429,7 @@ export class Store {
         this.pages = this.pages.filter((x) => !drop.has(x.id));
       }
       if (this.pageDetails[p.id]) { const { [p.id]: _, ...rest } = this.pageDetails; this.pageDetails = rest; }
-      if (this.dbs[p.id]) { const { [p.id]: _, ...rest } = this.dbs; this.dbs = rest; }
+      this.dbs = { ...this.dbs, [p.id]: { missing: true } };
       this.bump();
       return;
     }
@@ -495,6 +495,7 @@ export class Store {
   async loadDb(id) {
     const d = await this.rpc('ws_db_get', { p_id: id }).catch(() => null);
     if (d) { this.dbs = { ...this.dbs, [id]: d }; this.putPage(d.db); }
+    else { this.dbs = { ...this.dbs, [id]: { missing: true } }; this.bump(); }
     return d;
   }
   async saveDbMeta(id, patch) {

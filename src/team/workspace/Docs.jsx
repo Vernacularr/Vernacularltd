@@ -834,11 +834,20 @@ function PageTreeNode({ page, allPages, activeId, depth = 0, onSelect, onAddChil
   );
 }
 
+const DOC_TREE_KEY = 'vws-doc-tree';
+const readDocTree = () => { try { return localStorage.getItem(DOC_TREE_KEY) !== '0'; } catch { return true; } };
+
 // ── PLAYBOOK, MEETING NOTES, DAILY NEWS, HR & LEGAL, IDEAS, TRENDS, RESOURCES & SHARED DOCS HUB (v = 'docs') ──
 export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
   const s = useStore();
   const [scope, setScope] = useState(initScope || 'playbook');
   const [q, setQ] = useState('');
+  const [treeOpen, setTreeOpen] = useState(readDocTree);
+  const toggleTree = () => setTreeOpen((v) => {
+    const next = !v;
+    try { localStorage.setItem(DOC_TREE_KEY, next ? '1' : '0'); } catch { /* private */ }
+    return next;
+  });
 
   useEffect(() => { if (s.pages === null) s.loadPages(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (initScope && initScope !== scope) setScope(initScope); }, [initScope]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -877,49 +886,54 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
   };
 
   return (
-    <div className="vt-screen vp-hub">
-      <aside className="vp-tree" aria-label="Pages navigation">
-        <div className="vp-tree-search">
-          <Icon n="magnifying-glass" />
-          <input value={q} placeholder="Find page…" aria-label="Find page" onChange={(e) => setQ(e.target.value)} />
-          {q && <button type="button" aria-label="Clear" onClick={() => setQ('')}><Icon n="x" /></button>}
-        </div>
+    <div className={cx('vt-screen vp-hub', !treeOpen && 'tree-closed')}>
+      {treeOpen && (
+        <aside className="vp-tree" aria-label="Pages navigation">
+          <div className="vp-tree-search">
+            <Icon n="magnifying-glass" />
+            <input value={q} placeholder="Find page…" aria-label="Find page" onChange={(e) => setQ(e.target.value)} />
+            {q && <button type="button" aria-label="Clear" onClick={() => setQ('')}><Icon n="x" /></button>}
+            <button type="button" className="vp-tree-hide" title="Hide pages sidebar" aria-label="Hide pages sidebar" onClick={toggleTree}>
+              <Icon n="caret-left" />
+            </button>
+          </div>
 
-        <div className="vp-tree-secs">
-          {DOC_SCOPES.map((sc) => {
-            const allowed = !sc.space || s.hasSpace(sc.space);
-            const list = allowed ? allPages.filter((p) => p.scope === sc.id) : [];
-            const scRoots = list.filter((p) => !p.p || !list.some((x) => x.id === p.p));
-            const activeScope = scope === sc.id;
-            return (
-              <div key={sc.id} className="vp-tsec">
-                <div className={cx('vp-tsec-h', activeScope && 'on', !allowed && 'locked')}>
-                  <button type="button" className="vp-tsec-btn" onClick={() => { setScope(sc.id); onNav({ v: 'docs', scope: sc.id }); }}>
-                    {!allowed && <Icon n="lock-simple" className="vp-lock-sm" />}
-                    <span className="trunc">{sc.label}</span>
-                    {allowed && list.length > 0 && <em className="num">{list.length}</em>}
-                  </button>
-                  {allowed && (
-                    <button type="button" className="vp-tadd show" title={`New ${sc.label} page`} aria-label={`New ${sc.label} page`} onClick={() => createInScope(sc.id)}>
-                      <Icon n="plus" />
+          <div className="vp-tree-secs">
+            {DOC_SCOPES.map((sc) => {
+              const allowed = !sc.space || s.hasSpace(sc.space);
+              const list = allowed ? allPages.filter((p) => p.scope === sc.id) : [];
+              const scRoots = list.filter((p) => !p.p || !list.some((x) => x.id === p.p));
+              const activeScope = scope === sc.id;
+              return (
+                <div key={sc.id} className="vp-tsec">
+                  <div className={cx('vp-tsec-h', activeScope && 'on', !allowed && 'locked')}>
+                    <button type="button" className="vp-tsec-btn" onClick={() => { setScope(sc.id); onNav({ v: 'docs', scope: sc.id }); }}>
+                      {!allowed && <Icon n="lock-simple" className="vp-lock-sm" />}
+                      <span className="trunc">{sc.label}</span>
+                      {allowed && list.length > 0 && <em className="num">{list.length}</em>}
                     </button>
-                  )}
+                    {allowed && (
+                      <button type="button" className="vp-tadd show" title={`New ${sc.label} page`} aria-label={`New ${sc.label} page`} onClick={() => createInScope(sc.id)}>
+                        <Icon n="plus" />
+                      </button>
+                    )}
+                  </div>
+                  {allowed && activeScope && scRoots.map((p) => (
+                    <PageTreeNode
+                      key={p.id}
+                      page={p}
+                      allPages={list}
+                      activeId={pageId}
+                      onSelect={(id) => onNav({ v: 'docs', scope: sc.id, pg: id })}
+                      onAddChild={(parent) => createInScope(sc.id, parent)}
+                    />
+                  ))}
                 </div>
-                {allowed && activeScope && scRoots.map((p) => (
-                  <PageTreeNode
-                    key={p.id}
-                    page={p}
-                    allPages={list}
-                    activeId={pageId}
-                    onSelect={(id) => onNav({ v: 'docs', scope: sc.id, pg: id })}
-                    onAddChild={(parent) => createInScope(sc.id, parent)}
-                  />
-                ))}
-              </div>
-            );
-          })}
-        </div>
-      </aside>
+              );
+            })}
+          </div>
+        </aside>
+      )}
 
       <div className="vp-main">
         {!hasCurAccess ? (
@@ -928,6 +942,8 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
           <PageEditor
             key={pageId}
             pageId={pageId}
+            treeOpen={treeOpen}
+            onToggleTree={toggleTree}
             onOpenPage={(id) => onNav({ v: 'docs', scope, pg: id })}
             onOpenTask={onOpenTask}
             onDeleted={(parentId) => onNav({ v: 'docs', scope, ...(parentId ? { pg: parentId } : {}) })}
@@ -936,6 +952,11 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
           <div className="vt-screen">
             <div className="vt-vbar">
               <div className="vp-scope-bar">
+                {!treeOpen && (
+                  <button type="button" className="vp-tree-tog" title="Show pages sidebar" aria-label="Show pages sidebar" onClick={toggleTree}>
+                    <Icon n="caret-right" /><span>Pages</span>
+                  </button>
+                )}
                 <strong className="vp-tab-title">{curScope.label} <em className="num">{roots.length}</em></strong>
                 <span className="trunc vp-scope-desc">{curScope.desc}</span>
               </div>

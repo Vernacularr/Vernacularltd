@@ -924,6 +924,9 @@ export default function DatabaseView({
 
   useEffect(() => { if (dbId && !s.dbs[dbId]) s.loadDb(dbId); }, [dbId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (db) setEditingTitle(db.title || ''); }, [db?.id, db?.title]);
+  useEffect(() => {
+    if (box?.missing && mode === 'inline' && onRemoveBlock) onRemoveBlock();
+  }, [box?.missing, mode, onRemoveBlock]);
 
   const schema = useMemo(() => (Array.isArray(db?.schema) ? db.schema : []), [db?.schema]);
   const views = useMemo(
@@ -1022,6 +1025,18 @@ export default function DatabaseView({
     }
   };
 
+  if (box?.missing) {
+    return (
+      <div className={cx('vdb-shell vdb-missing', mode === 'inline' && 'inline')}>
+        <span>This database was deleted.</span>
+        {onRemoveBlock && (
+          <button type="button" className="vt-ctl" onClick={onRemoveBlock}>
+            <Icon n="x" /><span>Remove block</span>
+          </button>
+        )}
+      </div>
+    );
+  }
   if (!db) {
     return (
       <div className={cx('vdb-shell', mode === 'inline' && 'inline')}>

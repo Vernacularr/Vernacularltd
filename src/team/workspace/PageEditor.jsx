@@ -470,7 +470,10 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
 }
 
 // ── Full Page Studio (Breadcrumbs + Database Full-Page Mode + Row Properties + Subpages + Yjs Editor) ──
-export default function PageEditor({ pageId, embedded = false, onOpenPage, onOpenTask, onDeleted }) {
+const DOC_WIDE_KEY = 'vws-doc-wide';
+const readDocWide = () => { try { return localStorage.getItem(DOC_WIDE_KEY) === '1'; } catch { return false; } };
+
+export default function PageEditor({ pageId, embedded = false, treeOpen, onToggleTree, onOpenPage, onOpenTask, onDeleted }) {
   const s = useStore();
   const det = s.pageDetails[pageId];
   const page = det?.page;
@@ -482,6 +485,12 @@ export default function PageEditor({ pageId, embedded = false, onOpenPage, onOpe
 
   const [title, setTitle] = useState(page?.title || '');
   const [saveState, setSaveState] = useState('saved');
+  const [wide, setWide] = useState(readDocWide);
+  const toggleWide = () => setWide((v) => {
+    const next = !v;
+    try { localStorage.setItem(DOC_WIDE_KEY, next ? '1' : '0'); } catch { /* private */ }
+    return next;
+  });
   const [actTitle, setActTitle] = useState('');
   const [actWho, setActWho] = useState([s.me]);
   const [busyAct, setBusyAct] = useState(false);
@@ -548,6 +557,18 @@ export default function PageEditor({ pageId, embedded = false, onOpenPage, onOpe
         <div className="vp-shell">
           <header className="vp-top">
             <nav className="vp-crumbs" aria-label="Database hierarchy">
+              {onToggleTree && (
+                <button
+                  type="button"
+                  className={cx('vp-tree-tog', !treeOpen && 'closed')}
+                  title={treeOpen ? 'Hide pages sidebar' : 'Show pages sidebar'}
+                  aria-label={treeOpen ? 'Hide pages sidebar' : 'Show pages sidebar'}
+                  onClick={onToggleTree}
+                >
+                  <Icon n={treeOpen ? 'caret-left' : 'caret-right'} />
+                  {!treeOpen && <span>Pages</span>}
+                </button>
+              )}
               <span className="vp-scope-tag db">Database</span>
               {crumbs.map((c, i) => (
                 <Fragment key={c.id}>
@@ -692,6 +713,18 @@ export default function PageEditor({ pageId, embedded = false, onOpenPage, onOpe
         {/* Crisp Page Breadcrumb & Actions Bar */}
         <header className="vp-top">
           <nav className="vp-crumbs" aria-label="Page hierarchy">
+            {onToggleTree && (
+              <button
+                type="button"
+                className={cx('vp-tree-tog', !treeOpen && 'closed')}
+                title={treeOpen ? 'Hide pages sidebar' : 'Show pages sidebar'}
+                aria-label={treeOpen ? 'Hide pages sidebar' : 'Show pages sidebar'}
+                onClick={onToggleTree}
+              >
+                <Icon n={treeOpen ? 'caret-left' : 'caret-right'} />
+                {!treeOpen && <span>Pages</span>}
+              </button>
+            )}
             <span className="vp-scope-tag">
               {parentDb ? 'Row page' : page.scope === 'playbook' ? 'Playbook' : page.scope === 'meeting' ? 'Meeting' : page.scope === 'private' ? 'Private' : page.scope === 'news' ? 'Daily News' : 'Doc'}
             </span>
@@ -713,6 +746,14 @@ export default function PageEditor({ pageId, embedded = false, onOpenPage, onOpe
             </button>
             <button
               type="button"
+              className={cx('vt-ctl', wide && 'active')}
+              title={wide ? 'Standard reading width' : 'Expand page to full width'}
+              onClick={toggleWide}
+            >
+              <Icon n={wide ? 'arrows-in' : 'arrows-out'} /><span>{wide ? 'Standard' : 'Full width'}</span>
+            </button>
+            <button
+              type="button"
               className={cx('vt-ctl', page.pin && 'active')}
               title={page.pin ? 'Unpin page' : 'Pin to top'}
               onClick={() => s.savePage(page.id, { pin: !page.pin })}
@@ -723,7 +764,7 @@ export default function PageEditor({ pageId, embedded = false, onOpenPage, onOpe
         </header>
 
         <div className="vp-scroll">
-          <article className="vp-doc">
+          <article className={cx('vp-doc', wide && 'wide')}>
             {/* Editable Borderless Title */}
             <input
               className="vp-title"

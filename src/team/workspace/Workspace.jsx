@@ -18,7 +18,16 @@ import Ask from './Reach.jsx';
 import './workspace.css';
 
 const LAST = 'vws-last';
+const SIDE_OPEN = 'vws-side-open';
 const lastGroup = () => { try { return localStorage.getItem(LAST); } catch { return null; } };
+const readSideOpen = () => { try { return localStorage.getItem(SIDE_OPEN) !== '0'; } catch { return true; } };
+const SidebarGlyph = ({ collapsed }) => (
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
+    <line x1={collapsed ? '6.5' : '7.5'} y1="3.5" x2={collapsed ? '6.5' : '7.5'} y2="16.5" />
+    {!collapsed && <rect x="3.5" y="4.5" width="3" height="11" rx="0.5" fill="currentColor" stroke="none" opacity="0.32" />}
+  </svg>
+);
 
 export default function Workspace({ client, onDashboard, onSignOut }) {
   const store = useMemo(() => new Store(client), [client]);
@@ -35,6 +44,12 @@ export default function Workspace({ client, onDashboard, onSignOut }) {
 function Shell({ onDashboard, onSignOut }) {
   const s = useStore(), phone = useMedia(PHONE), narrow = useMedia(NARROW);
   const [route, setRoute] = useState(readRoute), [panel, setPanelNow] = useState(null), [jump, setJump] = useState(false), [taskCmd, setTaskCmd] = useState({ n: 0, a: 0 }), prev = useRef(null);
+  const [sideOpen, setSideOpen] = useState(readSideOpen);
+  const toggleSide = useCallback(() => setSideOpen((v) => {
+    const next = !v;
+    try { localStorage.setItem(SIDE_OPEN, next ? '1' : '0'); } catch { /* private */ }
+    return next;
+  }), []);
   const clearTaskCmd = useCallback(() => setTaskCmd({ n: 0, a: 0 }), []);
 
   const go = useCallback((r, replace) => {
@@ -46,7 +61,7 @@ function Shell({ onDashboard, onSignOut }) {
   useEffect(() => {
     const f = () => { const r = readRoute(); setRoute(r); setPanelNow(is(NARROW) || r.v || s.groups[r.g]?.kind === 'dm' ? null : { people: true }); };
     const tap = (e) => { if (e.data?.open) { const q = new URLSearchParams(e.data.open); nav.message({ g: q.get('g'), id: q.get('m') }); } };
-    const k = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setJump((x) => !x); } else if (e.key === 'Escape' && !document.querySelector('dialog[open],.hscr')) setPanelNow((p) => (p && !p.people ? null : p)); };
+    const k = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setJump((x) => !x); } else if ((e.ctrlKey || e.metaKey) && e.key === '\\') { e.preventDefault(); toggleSide(); } else if (e.key === 'Escape' && !document.querySelector('dialog[open],.hscr')) setPanelNow((p) => (p && !p.people ? null : p)); };
     window.addEventListener('popstate', f); document.addEventListener('keydown', k); navigator.serviceWorker?.addEventListener('message', tap);
     return () => { window.removeEventListener('popstate', f); document.removeEventListener('keydown', k); navigator.serviceWorker?.removeEventListener('message', tap); };
   }, [go]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -120,10 +135,22 @@ function Shell({ onDashboard, onSignOut }) {
   return (
     <Nav.Provider value={nav}>
       <div className="vws">
-        <div className={cx('app', aside && 'has-panel')} data-view={ok === 'list' ? 'list' : 'chat'} inert={inCall || undefined}>
-          <Side view={ok} g={g} activeProj={activeProj} onJump={() => setJump(true)} onDashboard={onDashboard} onSignOut={onSignOut} />
+        <div className={cx('app', aside && 'has-panel', !sideOpen && 'side-collapsed')} data-view={ok === 'list' ? 'list' : 'chat'} inert={inCall || undefined}>
+          <Side view={ok} g={g} activeProj={activeProj} onJump={() => setJump(true)} onDashboard={onDashboard} onSignOut={onSignOut} onCollapse={toggleSide} />
           <main className="main">
-            <header className="head"><Head view={ok} g={g} activeProj={activeProj} panel={panel} onNewTask={() => setTaskCmd((c) => ({ ...c, n: c.n + 1 }))} onAuto={() => setTaskCmd((c) => ({ ...c, a: c.a + 1 }))} /></header>
+            <header className="head">
+              <button
+                type="button"
+                className={cx('side-tog-btn', !sideOpen && 'is-closed')}
+                title={sideOpen ? 'Hide workspace sidebar (Ctrl+\\)' : 'Show workspace sidebar (Ctrl+\\)'}
+                aria-label={sideOpen ? 'Hide workspace sidebar' : 'Show workspace sidebar'}
+                aria-expanded={sideOpen}
+                onClick={toggleSide}
+              >
+                <SidebarGlyph collapsed={!sideOpen} />
+              </button>
+              <Head view={ok} g={g} activeProj={activeProj} panel={panel} onNewTask={() => setTaskCmd((c) => ({ ...c, n: c.n + 1 }))} onAuto={() => setTaskCmd((c) => ({ ...c, a: c.a + 1 }))} />
+            </header>
             {ok === 'chat' && g?.kind === 'project' && <ProjectHubBar g={g} />}
             <CallBar g={ok === 'chat' ? g : null} />
             {!s.online && <div className="strip" role="status"><p>You’re offline. New messages will show when you’re back.</p></div>}
@@ -199,7 +226,7 @@ const SIDE_PREF = 'vws-side-pref';
 function readSidePref() {
   try { return JSON.parse(localStorage.getItem(SIDE_PREF) || '{}'); } catch { return {}; }
 }
-function Side({ view, g, activeProj, onJump, onDashboard, onSignOut }) {
+function Side({ view, g, activeProj, onJump, onDashboard, onSignOut, onCollapse }) {
   const s = useStore(), nav = useNavIn(), [menu, setMenu] = useState(false), me = s.mine, ref = useAway(menu, () => setMenu(false));
   const [pref, setPref] = useState(() => ({ mode: 'all', ws: true, chat: true, projChat: true, dms: true, ...readSidePref() }));
   const patchPref = (next) => setPref((p) => {
@@ -229,9 +256,14 @@ function Side({ view, g, activeProj, onJump, onDashboard, onSignOut }) {
   const home = onDashboard && (() => (s.call.group ? window.open(import.meta.env.DEV ? '/team?demo' : '/team') : onDashboard()));
   return (
     <aside className="side" aria-label="Workspace">
-      <button type="button" className="logo-btn" aria-label="Vernacular HQ" onClick={() => nav.go({ v: 'hq' })}>
-        <div className="logo" role="img" aria-label="Vernacular" />
-      </button>
+      <div className="side-top-row">
+        <button type="button" className="logo-btn" aria-label="Vernacular HQ" onClick={() => nav.go({ v: 'hq' })}>
+          <div className="logo" role="img" aria-label="Vernacular" />
+        </button>
+        <button type="button" className="side-hide-btn" title="Hide sidebar (Ctrl+\)" aria-label="Hide workspace sidebar" onClick={onCollapse}>
+          <Icon n="caret-left" />
+        </button>
+      </div>
       {home && <button type="button" className="home" onClick={home}><Icon n="caret-left" />Team dashboard</button>}
       <button type="button" className="find" onClick={onJump}><Icon n="magnifying-glass" /><span>Search</span><kbd>Ctrl K</kbd></button>
 
