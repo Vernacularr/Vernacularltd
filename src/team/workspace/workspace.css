@@ -1108,6 +1108,39 @@ dialog:focus{outline:0}
 .vt-sw.sm{width:30px;height:17px}
 .vt-sw.sm i{width:13px;height:13px}
 .vt-sw.sm.on i{transform:translateX(13px)}
+.vt-sw.vt-sw-live.on{background:var(--green)}
+
+/* Phase 2: Project Hub Tab Bar, Projects Directory & Deliverables Tracker */
+.vt-hub-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 24px;min-height:42px;background:#FAF8F3;border-bottom:1px solid var(--line);flex:none}
+.vt-hub-meta{display:flex;align-items:center;gap:6px;flex:none}
+.vt-stage-ro{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:500;color:var(--ink2);white-space:nowrap}
+.vt-stage-ro.empty{color:#A09B90}
+.vt-proj-cell{display:flex;flex-direction:column;min-width:0;flex:1;line-height:1.25}
+.vt-proj-cell small{font-size:12px;color:var(--mute)}
+.vt-proj-tag{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:500;color:var(--ink2)}
+.vt-proj-tag i{width:6px;height:6px;background:var(--orange);flex:none}
+.vt-dlv-next{gap:8px}
+.vt-dlv-add{padding-left:20px}
+.vt-dlv-add-sub{max-width:220px;border-left:1px solid var(--line)!important;padding-left:10px!important}
+.vt-sm-cta{height:28px;padding:0 10px;font-size:12.5px;margin-left:4px}
+.vt-url-dd{display:flex;align-items:center;gap:6px;width:100%}
+.vt-inline-inp{flex:1;min-width:0;height:30px;padding:0 8px;border:0;border-radius:4px;background:transparent;font:inherit;font-size:13.5px;color:var(--ink);caret-color:var(--orange)}
+.vt-inline-inp:hover,.vt-inline-inp:focus{background:var(--well);outline:0}
+.vt-ext-a{display:grid;place-items:center;width:28px;height:28px;border-radius:4px;color:var(--orange);flex:none}
+.vt-ext-a:hover{background:var(--orange-05)}
+.vt-ext-a svg{width:14px;height:14px}
+.vt-tpl-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.vt-tpl-card{display:flex;flex-direction:column;gap:3px;padding:10px 12px;border:1px solid var(--line)!important;border-radius:5px;background:#fff!important;text-align:left;transition:border-color 140ms ease,background-color 140ms ease,transform 140ms var(--out)}
+.vt-tpl-card:active{transform:scale(.98)}
+.vt-tpl-card strong{font-size:13.5px;font-weight:600;color:var(--ink)}
+.vt-tpl-card small{font-size:12px;line-height:1.35;color:var(--mute)}
+.vt-tpl-card.on{border-color:var(--black)!important;background:var(--well)!important;box-shadow:inset 3px 0 0 var(--orange)}
+.vt-date-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.vt-form-box,.vt-form-pick{display:flex;align-items:center;height:38px;padding:0 10px;border:1px solid var(--field)!important;border-radius:4px;background:#fff!important;font-size:13.5px;color:var(--ink)}
+.vt-form-box .vt-cell-btn{margin-left:0;width:100%}
+.vt-form-pick{width:100%;justify-content:flex-start}
+.vt-form-pick.empty{color:#A09B90}
+.vt-form-pick:hover{border-color:var(--black)!important}
 
 .vt-peek-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:auto;padding-top:16px;border-top:1px solid #ECE8DE}
 .vt-foot-meta{font-size:12.5px;color:var(--mute)}
@@ -1163,6 +1196,9 @@ dialog:focus{outline:0}
 .vt-empty-inline{padding:20px;border:1px dashed var(--field);border-radius:6px;text-align:center;font-size:13.5px;color:var(--mute)}
 
 @media (max-width:760px){
+  .vt-hub-bar{padding:0 14px;flex-wrap:wrap;gap:4px}
+  .vt-hub-meta{display:none}
+  .vt-tpl-grid{grid-template-columns:1fr}
   .vt-desk-bar{padding:0 14px 10px;flex-direction:column;align-items:stretch;gap:6px}
   .vt-desk-metrics{font-size:12px}
   .vt-vbar{padding:0 14px;flex-direction:column;align-items:stretch;gap:0}
@@ -1250,6 +1286,9 @@ dialog:focus{outline:0}
 .vt-cal-rem{display:flex;flex-direction:column;gap:4px}
 .vt-cal-rem-h{display:flex;align-items:center;gap:6px;padding:2px 2px 4px;font-size:13px;font-weight:600;color:#171715;border-bottom:1px solid #ECE8DE}
 .vt-cal-tz{margin:4px 6px 2px;font-size:11.5px;color:#8C887F}
+.vt-tl-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:6px;padding:3px;border-radius:5px;background:#FAF8F3;border:1px solid #E4E0D5}
+.vt-tl-tabs button{height:26px;border-radius:4px;font-size:12px;font-weight:500;color:#6E6B64;text-align:center}
+.vt-tl-tabs button.on{background:#171715;color:#fff;font-weight:600}
 .vt-pop-card *{box-sizing:border-box}
 .vt-pop-card button{border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-align:left}
 .vt-pop-head{padding:6px 10px 4px;font-size:11.5px;font-weight:600;color:#8C887F}

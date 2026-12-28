@@ -302,6 +302,25 @@ await as(chris, 'ws_task_rule_delete', { p_id: rId });
 await as(chris, 'ws_task_delete', { p_id: t1.id });
 ok('deleting parent archives subtasks too', !(await as(chris, 'ws_tasks_list')).some((x) => [t1.id, sub1.id, sub2.id].includes(x.id)));
 
+// ── Phase 2: Project metadata, templates & Deliverables In Progress tracker
+const pTpl = await as(chris, 'ws_group_save', {
+  p_id: null,
+  p: { kind: 'project', name: 'inDrive Q2 Launch', client: 'inDrive', services: ['Influencer marketing'], about: 'Creator wave', who: [zainab, samuel], role: 'Producer', stage: 'planning', lead: zainab, mgr: chris, start: day, end: nextDay, tpl: 'chorus' },
+});
+const bTpl = await boot(zainab);
+const pObj = bTpl.groups.find((g) => g.id === pTpl);
+ok('project template stores metadata & seeds starter tasks and deliverables', pObj && pObj.stage === 'planning' && pObj.lead === zainab && pObj.mgr === chris && pObj.tpl === 'chorus' && pObj.open_tasks === 5 && pObj.deliv_open === 3, pObj);
+const metaUpd = await as(zainab, 'ws_project_meta', { p_id: pTpl, p: { stage: 'in_progress' } });
+ok('project lead can update project stage inline', metaUpd.stage === 'in_progress', metaUpd);
+await no('non-lead staff cannot update project meta', as(samuel, 'ws_project_meta', { p_id: pTpl, p: { stage: 'completed' } }), /Only line managers/);
+const dl1 = await as(zainab, 'ws_deliverable_save', { p_id: null, p: { g: pTpl, subject: 'KieKie launch reel', deliv: '1x IG Reel + 2x Stories', who: [zainab], status: 'in_production', approval: 'internal_review', next: 'Send cut 1 to client', due: nextDay } });
+ok('deliverable saved & listed in project', dl1.subject === 'KieKie launch reel' && (await as(samuel, 'ws_deliverables_list', { p_group: pTpl })).some((x) => x.id === dl1.id), dl1);
+ok('outsiders cannot see project deliverables', !(await as(ada, 'ws_deliverables_list')).some((x) => x.id === dl1.id));
+const dl1Live = await as(zainab, 'ws_deliverable_save', { p_id: dl1.id, p: { status: 'posted', approval: 'approved', live: true, url: 'https://instagram.com/reel/abc' } });
+ok('deliverable marked live updates counts', dl1Live.live === true && dl1Live.approval === 'approved' && (await boot(zainab)).groups.find((g) => g.id === pTpl).deliv_live === 1, dl1Live);
+await as(chris, 'ws_deliverable_delete', { p_id: dl1.id });
+ok('deliverable archived', !(await as(chris, 'ws_deliverables_list', { p_group: pTpl })).some((x) => x.id === dl1.id));
+
 // ── switched off and on under Team access
 const set = (e, on) => q('update team_access set can_workspace=$2 where email=$1', [e, on]);
 const asPerson = (who, sql, topic) => db.transaction(async (t) => {

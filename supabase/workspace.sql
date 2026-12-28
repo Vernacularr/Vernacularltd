@@ -51,6 +51,12 @@ create table if not exists public.ws_groups (
   closed_by  text,
   closed_at  timestamptz
 );
+alter table public.ws_groups add column if not exists stage text not null default 'in_progress' check (stage in ('idea','planning','in_progress','pending','completed','archived'));
+alter table public.ws_groups add column if not exists project_lead text;
+alter table public.ws_groups add column if not exists manager_assigned text;
+alter table public.ws_groups add column if not exists timeline_start date;
+alter table public.ws_groups add column if not exists timeline_end date;
+alter table public.ws_groups add column if not exists template text check (template is null or template in ('chorus','smm','brand'));
 
 create table if not exists public.ws_members (
   group_id  uuid not null references public.ws_groups (id) on delete cascade,
@@ -230,6 +236,27 @@ create table if not exists public.ws_reminders (
 );
 create index if not exists ws_reminders_due_idx on public.ws_reminders (remind_at) where sent_at is null;
 create index if not exists ws_reminders_task_idx on public.ws_reminders (task_id, remind_at);
+create table if not exists public.ws_deliverables (
+  id             uuid primary key default gen_random_uuid(),
+  group_id       uuid not null references public.ws_groups (id) on delete cascade,
+  assigned       text[] not null default '{}',
+  subject        text not null check (length(trim(subject)) between 1 and 200),
+  deliverable    text not null default '' check (length(deliverable) <= 500),
+  latest_update  text not null default '' check (length(latest_update) <= 1000),
+  next_steps     text not null default '' check (length(next_steps) <= 500),
+  deadline       date,
+  content_status text not null default 'not_started' check (content_status in ('not_started','briefed','in_production','editing','ready','posted','on_hold')),
+  approval_stage text not null default 'not_submitted' check (approval_stage in ('not_submitted','internal_review','client_review','revisions','approved')),
+  live           boolean not null default false,
+  live_url       text not null default '' check (length(live_url) <= 500),
+  position       double precision not null default 0,
+  archived       boolean not null default false,
+  created_by     text not null,
+  created_at     timestamptz not null default clock_timestamp(),
+  updated_at     timestamptz not null default clock_timestamp(),
+  updated_by     text not null
+);
+create index if not exists ws_deliverables_group_idx on public.ws_deliverables (group_id, position) where not archived;
 create table if not exists public.ws_secrets (key text primary key, value text not null); -- only the server reads this
 insert into public.ws_secrets values ('job_key', replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')) on conflict do nothing;
 insert into public.ws_secrets values ('api_url', 'https://www.vernacularltd.com/api/workspace') on conflict do nothing;
@@ -238,7 +265,7 @@ insert into public.ws_secrets values ('api_url', 'https://www.vernacularltd.com/
 do $$ declare t text; begin
   foreach t in array array['ws_people','ws_groups','ws_members','ws_messages','ws_reactions','ws_seen','ws_done','ws_alerts',
                            'ws_reach','ws_log','ws_leave','ws_history_access','ws_holler','ws_holler_rings','ws_push','ws_secrets',
-                           'ws_tasks','ws_task_due_log','ws_task_comments','ws_task_rules','ws_reminders'] loop
+                           'ws_tasks','ws_task_due_log','ws_task_comments','ws_task_rules','ws_reminders','ws_deliverables'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select, insert, update, delete on public.%I to service_role', t);
@@ -341,6 +368,10 @@ create or replace function public.ws_group_json(g public.ws_groups, p_me text) r
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', g.id, 'kind', g.kind, 'auto', g.auto, 'name', g.name, 'client', g.client, 'services', to_jsonb(g.services),
     'about', g.about, 'by', g.created_by, 'at', g.created_at,
+    'stage', g.stage, 'lead', g.project_lead, 'mgr', g.manager_assigned, 'start', g.timeline_start, 'end', g.timeline_end, 'tpl', g.template,
+    'open_tasks', case when g.kind = 'project' then (select count(*)::int from ws_tasks t where t.group_id = g.id and t.parent_id is null and not t.archived and t.status <> 'done') else 0 end,
+    'deliv_open', case when g.kind = 'project' then (select count(*)::int from ws_deliverables d where d.group_id = g.id and not d.archived and not d.live) else 0 end,
+    'deliv_live', case when g.kind = 'project' then (select count(*)::int from ws_deliverables d where d.group_id = g.id and not d.archived and d.live) else 0 end,
     'closed', case when g.closed_at is not null then jsonb_build_object('by', g.closed_by, 'at', g.closed_at) end,
     'who', (select jsonb_agg(jsonb_build_object('e', m.email, 'role', m.role) order by m.added_at, m.email) from ws_members m
             where m.group_id = g.id and (g.kind = 'dm' or exists (select 1 from ws_team t where t.email = m.email))),
@@ -603,29 +634,86 @@ $$;
 create or replace function public.ws_group_save(p_id uuid, p jsonb) returns uuid
 language plpgsql security definer set search_path = public as $$
 declare me text := ws_me(); g ws_groups; who text[]; was text[]; plus text[]; minus text[]; nm text := trim(p ->> 'name'); k text; sv text[];
+  v_stage text; v_lead text; v_mgr text; v_start date; v_end date; v_tpl text;
 begin
   if not is_line_manager() then raise exception 'Only line managers can create or change groups'; end if;
   select coalesce(array_agg(distinct e), '{}') into who from jsonb_array_elements_text(coalesce(p -> 'who', '[]')) e where e <> me and exists (select 1 from ws_team t where t.email = e);
   select coalesce(array_agg(x), '{}') into sv from jsonb_array_elements_text(coalesce(p -> 'services', '[]')) x where length(x) < 60;
   if coalesce(nm, '') = '' then raise exception 'Give the group a name'; end if;
   if exists (select 1 from ws_groups where kind <> 'dm' and lower(name) = lower(nm) and id is distinct from p_id) then raise exception 'There is already a group with this name'; end if;
+  v_stage := coalesce(nullif(trim(coalesce(p ->> 'stage', '')), ''), 'in_progress');
+  if v_stage not in ('idea','planning','in_progress','pending','completed','archived') then raise exception 'Choose a valid project stage'; end if;
+  v_lead := nullif(trim(coalesce(p ->> 'lead', '')), '');
+  if v_lead is not null and not exists (select 1 from ws_team t where t.email = v_lead) then v_lead := null; end if;
+  v_mgr := nullif(trim(coalesce(p ->> 'mgr', '')), '');
+  if v_mgr is not null and not exists (select 1 from ws_team t where t.email = v_mgr) then v_mgr := null; end if;
+  v_start := nullif(trim(coalesce(p ->> 'start', '')), '')::date;
+  v_end := nullif(trim(coalesce(p ->> 'end', '')), '')::date;
+  v_tpl := nullif(trim(coalesce(p ->> 'tpl', '')), '');
+  if v_tpl is not null and v_tpl not in ('chorus','smm','brand') then v_tpl := null; end if;
   if p_id is null then
     k := case when p ->> 'kind' = 'team' then 'team' else 'project' end;
     if k = 'project' and sv = '{}' then raise exception 'Choose at least one service'; end if;
     if who = '{}' then raise exception 'Add at least one person'; end if;
     if coalesce(trim(p ->> 'role'), '') = '' then raise exception 'Choose your role'; end if;
-    insert into ws_groups (kind, name, client, services, about, created_by)
-    values (k, nm, case when k = 'project' then trim(coalesce(p ->> 'client', '')) else '' end, case when k = 'project' then sv else '{}' end, trim(coalesce(p ->> 'about', '')), me) returning * into g;
+    insert into ws_groups (kind, name, client, services, about, stage, project_lead, manager_assigned, timeline_start, timeline_end, template, created_by)
+    values (k, nm, case when k = 'project' then trim(coalesce(p ->> 'client', '')) else '' end, case when k = 'project' then sv else '{}' end, trim(coalesce(p ->> 'about', '')),
+      case when k = 'project' then v_stage else 'in_progress' end,
+      case when k = 'project' then coalesce(v_lead, me) end,
+      case when k = 'project' then coalesce(v_mgr, me) end,
+      case when k = 'project' then v_start end,
+      case when k = 'project' then v_end end,
+      case when k = 'project' then v_tpl end, me) returning * into g;
     insert into ws_members (group_id, email, role, added_by, opened) values (g.id, me, trim(p ->> 'role'), me, true);
     insert into ws_members (group_id, email, added_by) select g.id, e, me from unnest(who) e;
     perform ws_event(g.id, me, '@[' || me || '] created this group and added ' || ws_names(who) || '.');
+    -- Seed starter tasks & deliverables when a Project Template is chosen
+    if k = 'project' and v_tpl = 'chorus' then
+      insert into ws_tasks (group_id, title, status, priority, responsible, plain, created_by, updated_by, position) values
+        (g.id, 'Campaign brief & creator criteria', 'not_started', 'high', array[coalesce(v_lead, me)], ws_plain('Campaign brief & creator criteria'), me, me, 1),
+        (g.id, 'Creator shortlist & vetting', 'not_started', 'high', array[coalesce(v_lead, me)], ws_plain('Creator shortlist & vetting'), me, me, 2),
+        (g.id, 'Contracts & fee approvals', 'not_started', 'medium', array[coalesce(v_mgr, me)], ws_plain('Contracts & fee approvals'), me, me, 3),
+        (g.id, 'Content review & client sign-off', 'not_started', 'medium', array[coalesce(v_lead, me)], ws_plain('Content review & client sign-off'), me, me, 4),
+        (g.id, 'Post-campaign performance report', 'not_started', 'medium', array[coalesce(v_lead, me)], ws_plain('Post-campaign performance report'), me, me, 5);
+      insert into ws_deliverables (group_id, assigned, subject, deliverable, content_status, approval_stage, position, created_by, updated_by) values
+        (g.id, array[coalesce(v_lead, me)], 'Hero creator batch', 'Shortlist, scripts & launch reels', 'not_started', 'not_submitted', 1, me, me),
+        (g.id, array[coalesce(v_lead, me)], 'Paid amplification assets', 'Whitelisting codes & cutdowns', 'not_started', 'not_submitted', 2, me, me),
+        (g.id, array[coalesce(v_lead, me)], 'Weekly campaign report', 'Reach, engagement & creator tracker', 'not_started', 'not_submitted', 3, me, me);
+    elsif k = 'project' and v_tpl = 'smm' then
+      insert into ws_tasks (group_id, title, status, priority, responsible, plain, created_by, updated_by, position) values
+        (g.id, 'Monthly content calendar', 'not_started', 'high', array[coalesce(v_lead, me)], ws_plain('Monthly content calendar'), me, me, 1),
+        (g.id, 'Shoot & creative production', 'not_started', 'high', array[coalesce(v_lead, me)], ws_plain('Shoot & creative production'), me, me, 2),
+        (g.id, 'Community management & daily engagement', 'not_started', 'medium', array[coalesce(v_lead, me)], ws_plain('Community management & daily engagement'), me, me, 3),
+        (g.id, 'Monthly analytics report', 'not_started', 'medium', array[coalesce(v_mgr, me)], ws_plain('Monthly analytics report'), me, me, 4);
+      insert into ws_deliverables (group_id, assigned, subject, deliverable, content_status, approval_stage, position, created_by, updated_by) values
+        (g.id, array[coalesce(v_lead, me)], 'Monthly content grid', '16 static & carousel posts', 'not_started', 'not_submitted', 1, me, me),
+        (g.id, array[coalesce(v_lead, me)], 'Reels & TikTok batch', '8 short-form video edits', 'not_started', 'not_submitted', 2, me, me),
+        (g.id, array[coalesce(v_lead, me)], 'Monthly SMM report', 'Follower growth & top posts deck', 'not_started', 'not_submitted', 3, me, me);
+    elsif k = 'project' and v_tpl = 'brand' then
+      insert into ws_tasks (group_id, title, status, priority, responsible, plain, created_by, updated_by, position) values
+        (g.id, 'Discovery & brand audit', 'not_started', 'high', array[coalesce(v_lead, me)], ws_plain('Discovery & brand audit'), me, me, 1),
+        (g.id, 'Moodboards & visual direction', 'not_started', 'high', array[coalesce(v_lead, me)], ws_plain('Moodboards & visual direction'), me, me, 2),
+        (g.id, 'Primary identity & typography system', 'not_started', 'high', array[coalesce(v_lead, me)], ws_plain('Primary identity & typography system'), me, me, 3),
+        (g.id, 'Brand guidelines handoff', 'not_started', 'medium', array[coalesce(v_mgr, me)], ws_plain('Brand guidelines handoff'), me, me, 4);
+      insert into ws_deliverables (group_id, assigned, subject, deliverable, content_status, approval_stage, position, created_by, updated_by) values
+        (g.id, array[coalesce(v_lead, me)], 'Brand strategy deck', 'Positioning, audience & tone of voice', 'not_started', 'not_submitted', 1, me, me),
+        (g.id, array[coalesce(v_lead, me)], 'Logo & visual identity suite', 'Primary marks, palette & mockups', 'not_started', 'not_submitted', 2, me, me),
+        (g.id, array[coalesce(v_lead, me)], 'Brand guidelines PDF', 'Final usage manual & asset kit', 'not_started', 'not_submitted', 3, me, me);
+    end if;
     plus := who;
   else
     select * into g from ws_groups where id = p_id and kind <> 'dm';
     if not found or not ws_in(p_id) then raise exception 'You are not in this group'; end if;
     if g.kind = 'project' and sv = '{}' then raise exception 'Choose at least one service'; end if;
     update ws_groups set name = case when auto is null then nm else name end, about = trim(coalesce(p ->> 'about', '')),
-      client = case when kind = 'project' then trim(coalesce(p ->> 'client', '')) else '' end, services = case when kind = 'project' then sv else '{}' end where id = p_id;
+      client = case when kind = 'project' then trim(coalesce(p ->> 'client', '')) else '' end,
+      services = case when kind = 'project' then sv else '{}' end,
+      stage = case when kind = 'project' and p ? 'stage' then v_stage else stage end,
+      project_lead = case when kind = 'project' and p ? 'lead' then v_lead else project_lead end,
+      manager_assigned = case when kind = 'project' and p ? 'mgr' then v_mgr else manager_assigned end,
+      timeline_start = case when kind = 'project' and p ? 'start' then v_start else timeline_start end,
+      timeline_end = case when kind = 'project' and p ? 'end' then v_end else timeline_end end
+    where id = p_id;
     if g.auto is null then
       was := ws_members_of(p_id);
       select coalesce(array_agg(e), '{}') into plus from unnest(who) e where e <> all (was);
@@ -1283,6 +1371,100 @@ begin
   if not ws_can_all_tasks(me) then raise exception 'Only admins or people with All Tasks access can manage automations'; end if;
   delete from ws_task_rules where id = p_id;
 end $$;
+-- ── Phase 2: Project inline metadata & Deliverables tracker ─────────────────────────────────
+create or replace function public.ws_project_meta(p_id uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); g ws_groups; v_stage text; v_lead text; v_mgr text; v_start date; v_end date;
+begin
+  select * into g from ws_groups where id = p_id and kind = 'project';
+  if not found or (not ws_in(p_id) and not ws_can_all_tasks(me)) then raise exception 'Project not found'; end if;
+  if not is_line_manager() and not is_team_admin() and g.project_lead is distinct from me then
+    raise exception 'Only line managers or the project lead can update project details';
+  end if;
+  v_stage := case when p ? 'stage' then coalesce(nullif(trim(coalesce(p ->> 'stage', '')), ''), 'in_progress') else g.stage end;
+  if v_stage not in ('idea','planning','in_progress','pending','completed','archived') then raise exception 'Choose a valid project stage'; end if;
+  v_lead := case when p ? 'lead' then nullif(trim(coalesce(p ->> 'lead', '')), '') else g.project_lead end;
+  if v_lead is not null and not exists (select 1 from ws_team t where t.email = v_lead) then v_lead := null; end if;
+  v_mgr := case when p ? 'mgr' then nullif(trim(coalesce(p ->> 'mgr', '')), '') else g.manager_assigned end;
+  if v_mgr is not null and not exists (select 1 from ws_team t where t.email = v_mgr) then v_mgr := null; end if;
+  v_start := case when p ? 'start' then nullif(trim(coalesce(p ->> 'start', '')), '')::date else g.timeline_start end;
+  v_end := case when p ? 'end' then nullif(trim(coalesce(p ->> 'end', '')), '')::date else g.timeline_end end;
+  update ws_groups set stage = v_stage, project_lead = v_lead, manager_assigned = v_mgr, timeline_start = v_start, timeline_end = v_end
+  where id = p_id returning * into g;
+  perform ws_tell(ws_members_of(p_id), 'boot', '{}');
+  return ws_group_json(g, me);
+end $$;
+create or replace function public.ws_deliverable_json(d public.ws_deliverables) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'id', d.id, 'g', d.group_id, 'who', to_jsonb(d.assigned), 'subject', d.subject, 'deliv', d.deliverable,
+    'update', d.latest_update, 'next', d.next_steps, 'due', d.deadline,
+    'status', d.content_status, 'approval', d.approval_stage, 'live', d.live, 'url', d.live_url,
+    'pos', d.position, 'archived', d.archived, 'by', d.created_by, 'at', d.created_at, 'upd', d.updated_at, 'upd_by', d.updated_by)
+$$;
+create or replace function public.ws_deliverables_list(p_group uuid default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if p_group is not null and not ws_in(p_group) and not ws_can_all_tasks(me) then raise exception 'You are not in this project'; end if;
+  return (select coalesce(jsonb_agg(ws_deliverable_json(d) order by d.live, d.deadline nulls last, d.position, d.created_at desc), '[]')
+    from ws_deliverables d join ws_groups g on g.id = d.group_id and g.kind = 'project'
+    where not d.archived and (p_group is null or d.group_id = p_group) and (ws_in(d.group_id, me) or ws_can_all_tasks(me)));
+end $$;
+create or replace function public.ws_deliverable_save(p_id uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); d ws_deliverables; had ws_deliverables;
+  v_group uuid; v_who text[]; v_subject text; v_deliv text; v_upd text; v_next text; v_due date;
+  v_status text; v_appr text; v_live boolean; v_url text; v_pos double precision; j jsonb;
+begin
+  if p_id is not null then
+    select * into had from ws_deliverables where id = p_id and not archived;
+    if not found or (not ws_in(had.group_id, me) and not ws_can_all_tasks(me)) then raise exception 'Deliverable not found'; end if;
+  end if;
+  v_group := case when p ? 'g' then nullif(p ->> 'g', '')::uuid else had.group_id end;
+  if v_group is null or not exists (select 1 from ws_groups where id = v_group and kind = 'project' and closed_at is null) then
+    raise exception 'Attach the deliverable to an ongoing project';
+  end if;
+  if not ws_in(v_group, me) and not ws_can_all_tasks(me) then raise exception 'You are not in this project'; end if;
+  v_subject := trim(coalesce(p ->> 'subject', had.subject, ''));
+  if v_subject = '' then raise exception 'Enter an influencer, contractor, or action point'; end if;
+  if length(v_subject) > 200 then raise exception 'Name is too long'; end if;
+  v_deliv := coalesce(p ->> 'deliv', had.deliverable, '');
+  v_upd := coalesce(p ->> 'update', had.latest_update, '');
+  v_next := coalesce(p ->> 'next', had.next_steps, '');
+  v_due := case when p ? 'due' then nullif(p ->> 'due', '')::date else had.deadline end;
+  v_status := coalesce(p ->> 'status', had.content_status, 'not_started');
+  if v_status not in ('not_started','briefed','in_production','editing','ready','posted','on_hold') then raise exception 'Choose a valid content status'; end if;
+  v_appr := coalesce(p ->> 'approval', had.approval_stage, 'not_submitted');
+  if v_appr not in ('not_submitted','internal_review','client_review','revisions','approved') then raise exception 'Choose a valid approval stage'; end if;
+  v_live := case when p ? 'live' then coalesce((p ->> 'live')::boolean, false) else coalesce(had.live, false) end;
+  v_url := trim(coalesce(p ->> 'url', had.live_url, ''));
+  v_pos := case when p ? 'pos' then (p ->> 'pos')::double precision else coalesce(had.position, 0) end;
+  v_who := case when p ? 'who' then coalesce((select array_agg(distinct e) from jsonb_array_elements_text(coalesce(p -> 'who', '[]')) e where exists (select 1 from ws_team x where x.email = e)), '{}') else coalesce(had.assigned, '{}') end;
+  if p_id is null then
+    insert into ws_deliverables (group_id, assigned, subject, deliverable, latest_update, next_steps, deadline, content_status, approval_stage, live, live_url, position, created_by, updated_by)
+    values (v_group, v_who, v_subject, v_deliv, v_upd, v_next, v_due, v_status, v_appr, v_live, v_url, v_pos, me, me)
+    returning * into d;
+  else
+    update ws_deliverables set group_id = v_group, assigned = v_who, subject = v_subject, deliverable = v_deliv,
+      latest_update = v_upd, next_steps = v_next, deadline = v_due, content_status = v_status, approval_stage = v_appr,
+      live = v_live, live_url = v_url, position = v_pos, updated_at = clock_timestamp(), updated_by = me
+    where id = p_id returning * into d;
+  end if;
+  j := ws_deliverable_json(d);
+  perform ws_tell((select coalesce(array_agg(distinct e), '{}') from unnest(ws_members_of(v_group) || ws_all_tasks_users()) e where exists (select 1 from ws_team x where x.email = e)), 'deliverable', j);
+  return j;
+end $$;
+create or replace function public.ws_deliverable_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); d ws_deliverables;
+begin
+  select * into d from ws_deliverables where id = p_id and not archived;
+  if not found or (not ws_in(d.group_id, me) and not ws_can_all_tasks(me)) then raise exception 'Deliverable not found'; end if;
+  update ws_deliverables set archived = true, updated_at = now(), updated_by = me where id = p_id;
+  perform ws_tell((select coalesce(array_agg(distinct e), '{}') from unnest(ws_members_of(d.group_id) || ws_all_tasks_users()) e where exists (select 1 from ws_team x where x.email = e)), 'deliverable', jsonb_build_object('id', p_id, 'archived', true));
+end $$;
+
 create or replace function public.ws_job_task_devices(p_to text[], p_by text) returns jsonb
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object('from', (select name from ws_people where email = p_by),
@@ -1470,7 +1652,8 @@ do $$ declare f record; begin
                      'ws_profile', 'ws_status', 'ws_go_on_leave', 'ws_history', 'ws_history_allow', 'ws_activity', 'ws_mark_done', 'ws_search', 'ws_files', 'ws_answer',
                      'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_push_save', 'ws_push_drop',
                      'ws_tasks_list', 'ws_task_detail', 'ws_task_save', 'ws_task_delete', 'ws_task_comment', 'ws_task_comment_delete',
-                     'ws_reminder_delete', 'ws_task_rules_list', 'ws_task_rule_save', 'ws_task_rule_delete', 'ws_in', 'ws_in_text', 'ws_ok') then
+                     'ws_reminder_delete', 'ws_task_rules_list', 'ws_task_rule_save', 'ws_task_rule_delete',
+                     'ws_project_meta', 'ws_deliverables_list', 'ws_deliverable_save', 'ws_deliverable_delete', 'ws_in', 'ws_in_text', 'ws_ok') then
       execute format('grant execute on function %s to authenticated', f.s);
     end if;
   end loop;

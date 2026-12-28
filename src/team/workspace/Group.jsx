@@ -2,6 +2,33 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { Av, Icon, ROLES, SERVICES, Steps, cx, list, some, useStore, is, PHONE } from './kit.jsx';
 import { Nav } from './nav.js';
+import { PROJECT_STAGES, PROJECT_TEMPLATES, SinglePersonPopover, StagePopover } from './Projects.jsx';
+import { DateRemindPanel, shortDate } from './TaskCells.jsx';
+import { Popover } from '@base-ui/react/popover';
+
+function InlineDateBtn({ value, placeholder, onChange }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger className={cx('vt-form-pick num', !value && 'empty')}>
+        <span>{value ? shortDate(value) : placeholder}</span>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner sideOffset={5} align="start" className="vt-pop-pos">
+          <Popover.Popup className="vt-pop-card vt-pop-cal">
+            <DateRemindPanel
+              initialDate={value}
+              initialRemind="none"
+              submitLabel="Set date"
+              onSubmit={({ due }) => { onChange(due); setOpen(false); }}
+              onClear={() => { onChange(''); setOpen(false); }}
+            />
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
 
 export function RoleField({ value, own, onChange, name }) {
   return (
@@ -23,8 +50,8 @@ export const FormHead = ({ title, sub, onBack }) => <><button type="button" clas
 
 export default function GroupForm({ g }) {
   const s = useStore(), nav = useContext(Nav);
-  const [f, set] = useState(() => (g ? { kind: g.kind, name: g.name, client: g.client, svc: g.services, about: g.about, who: g.who.map((x) => x.e).filter((e) => e !== s.me), role: '', own: '' }
-    : { kind: 'project', name: '', client: '', svc: [], about: '', who: [], role: '', own: '' }));
+  const [f, set] = useState(() => (g ? { kind: g.kind, name: g.name, client: g.client, svc: g.services, about: g.about, who: g.who.map((x) => x.e).filter((e) => e !== s.me), role: '', own: '', stage: g.stage || 'in_progress', lead: g.lead || s.me, mgr: g.mgr || s.me, start: g.start || '', end: g.end || '', tpl: g.tpl || '' }
+    : { kind: 'project', name: '', client: '', svc: [], about: '', who: [], role: '', own: '', stage: 'in_progress', lead: s.me, mgr: s.me, start: '', end: '', tpl: '' }));
   const [busy, setBusy] = useState(false);
   const { bad, form, clear, check } = useProblems();
   const name = useRef(null);
@@ -44,7 +71,7 @@ export default function GroupForm({ g }) {
     if (!check({ name: !nm ? 'Give the group a name.' : twin ? 'There is already a group with this name.' : '', svc: project && !f.svc.length ? 'Choose at least one service.' : '', role: !g && !role ? 'Choose your role, or write your own.' : '', who: !auto && !f.who.length ? 'Add at least one person.' : '' })) return;
     setBusy(true);
     try {
-      const id = await s.rpc('ws_group_save', { p_id: g?.id || null, p: { kind: f.kind, name: nm, client: f.client, services: f.svc, about: f.about, who: f.who, role } });
+      const id = await s.rpc('ws_group_save', { p_id: g?.id || null, p: { kind: f.kind, name: nm, client: f.client, services: f.svc, about: f.about, who: f.who, role, stage: f.stage, lead: f.lead || null, mgr: f.mgr || null, start: f.start || null, end: f.end || null, tpl: f.tpl || null } });
       await s.boot();
       if (g) { s.say('Details saved'); nav.go({ g: g.id, v: 'info' }, true); } else nav.go({ g: id }, true);
     } catch (x) { setBusy(false); if (/already a group/.test(x.message)) check({ name: x.message }); else s.say(x.message); }
@@ -63,6 +90,51 @@ export default function GroupForm({ g }) {
               {project && <div className="fld"><label htmlFor="nClient">Client <em>optional</em></label><input className="inp" id="nClient" value={f.client} maxLength={40} autoComplete="off" onChange={(e) => put({ client: e.target.value })} /></div>}
             </div>
             <div className="fld"><label htmlFor="nAbout">About <em>optional</em></label><textarea className="inp area" id="nAbout" value={f.about} maxLength={500} rows={3} onChange={(e) => put({ about: e.target.value })} /></div>
+            {project && (
+              <>
+                {!g && (
+                  <fieldset>
+                    <legend>Starter template <em>optional</em></legend>
+                    <div className="vt-tpl-grid">
+                      {PROJECT_TEMPLATES.map((tp) => (
+                        <button
+                          key={tp.id || 'blank'}
+                          type="button"
+                          className={cx('vt-tpl-card', f.tpl === tp.id && 'on')}
+                          onClick={() => put({ tpl: tp.id })}
+                        >
+                          <strong>{tp.label}</strong>
+                          <small>{tp.desc}</small>
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+                )}
+                <div className="two">
+                  <div className="fld">
+                    <label>Stage</label>
+                    <div className="vt-form-box"><StagePopover value={f.stage} canEdit onChange={(stage) => put({ stage })} /></div>
+                  </div>
+                  <div className="fld">
+                    <label>Project lead</label>
+                    <div className="vt-form-box"><SinglePersonPopover value={f.lead} canEdit label="Project lead" onChange={(lead) => put({ lead: lead || '' })} /></div>
+                  </div>
+                </div>
+                <div className="two">
+                  <div className="fld">
+                    <label>Manager assigned</label>
+                    <div className="vt-form-box"><SinglePersonPopover value={f.mgr} canEdit label="Manager" onChange={(mgr) => put({ mgr: mgr || '' })} /></div>
+                  </div>
+                  <div className="fld">
+                    <label>Timeline <em>optional</em></label>
+                    <div className="vt-date-pair">
+                      <InlineDateBtn value={f.start} placeholder="Start date" onChange={(start) => put({ start })} />
+                      <InlineDateBtn value={f.end} placeholder="End date" onChange={(end) => put({ end })} />
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
             {project && <fieldset><legend>Services</legend><Err>{bad.svc}</Err><div className="svcs">{SERVICES.map(([h, a]) => <div key={h}><h3>{h}</h3>{a.map((x) => <label className="ck" key={x}><input type="checkbox" checked={f.svc.includes(x)} onChange={() => flip('svc', x)} /><span>{x}</span></label>)}</div>)}</div></fieldset>}
             {!g && <fieldset><legend>Your role in this group</legend><Err>{bad.role}</Err><RoleField name="nRole" value={f.role} own={f.own} onChange={(o) => put(o, 'role')} /></fieldset>}
           </div>

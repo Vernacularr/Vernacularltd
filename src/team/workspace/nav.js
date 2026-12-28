@@ -3,7 +3,7 @@
 import { createContext } from 'react';
 
 export const Nav = createContext(null);
-const KEYS = ['v', 'g', 'm', 'p', 'q', 't', 'desk'];
+const KEYS = ['v', 'g', 'm', 'p', 'q', 't', 'tab'];
 export function readRoute() { const q = new URLSearchParams(window.location.search); return Object.fromEntries(KEYS.map((k) => [k, q.get(k)]).filter((x) => x[1])); }
 export function routeUrl(r) {
   const now = new URLSearchParams(window.location.search), q = new URLSearchParams({ view: 'workspace' });

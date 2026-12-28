@@ -13,7 +13,7 @@ export class Store {
     this.api = api; this.me = api.me;
     this.ready = false; this.error = ''; this.online = true;
     this.people = {}; this.groups = {}; this.msgs = {}; this.hollers = {}; this.reach = []; this.activity = null;
-    this.tasks = null; this.taskDetails = {}; this.taskRules = null;
+    this.tasks = null; this.taskDetails = {}; this.taskRules = null; this.deliverables = null;
     this.drafts = {}; this.newFrom = {}; this.toast = null; this.ring = null; this.skew = 0;
     this.open = null; // the group on screen
     this.v = 0; this.subs = new Set();
@@ -75,7 +75,7 @@ export class Store {
     for (const k in this.msgs) if (!this.groups[k]) delete this.msgs[k];
     if (this.call.group && !this.groups[this.call.group]) this.call.leave();
     this.ready = true; this.denied = false; this.error = ''; this.bump();
-    this.reActivity(); this.loadPhotos(); this.loadTasks();
+    this.reActivity(); this.loadPhotos(); this.loadTasks(); this.loadDeliverables();
   }
   async loadPhotos() {
     const need = Object.values(this.people).filter((p) => p.ph && this.photos[p.e]?.ph !== p.ph);
@@ -107,6 +107,8 @@ export class Store {
       const id = this.ring.id; setTimeout(() => { if (this.ring?.id === id) { this.ring = null; this.bump(); } }, 40e3);
     } else if (event === 'task') {
       this.putTask(d);
+    } else if (event === 'deliverable') {
+      this.putDeliverable(d);
     } else if (event === 'task_comment') {
       const det = this.taskDetails[d.task];
       if (det) {
@@ -332,6 +334,40 @@ export class Store {
     const ok = await this.run(this.rpc('ws_task_rule_delete', { p_id: id }).then(() => true));
     if (ok) await this.loadTaskRules();
     return ok;
+  }
+  async loadDeliverables() {
+    const list = await this.rpc('ws_deliverables_list').catch(() => null);
+    if (list) { this.deliverables = list; this.bump(); }
+  }
+  putDeliverable(d) {
+    if (!d?.id) return;
+    if (d.archived) {
+      if (this.deliverables) this.deliverables = this.deliverables.filter((x) => x.id !== d.id);
+      this.bump();
+      return;
+    }
+    const base = this.deliverables || [];
+    const idx = base.findIndex((x) => x.id === d.id);
+    this.deliverables = idx >= 0 ? base.map((x, i) => (i === idx ? d : x)) : [d, ...base];
+    this.bump();
+  }
+  async saveDeliverable(id, patch) {
+    const out = await this.run(this.rpc('ws_deliverable_save', { p_id: id || null, p: patch }));
+    if (out) this.putDeliverable(out);
+    return out;
+  }
+  async deleteDeliverable(id) {
+    const ok = await this.run(this.rpc('ws_deliverable_delete', { p_id: id }).then(() => true));
+    if (ok) this.putDeliverable({ id, archived: true });
+    return ok;
+  }
+  async updateProjectMeta(id, patch) {
+    const out = await this.run(this.rpc('ws_project_meta', { p_id: id, p: patch }));
+    if (out && this.groups[id]) {
+      this.groups = { ...this.groups, [id]: { ...this.groups[id], ...out } };
+      this.bump();
+    }
+    return out;
   }
   get myOpenTasks() {
     return (this.tasks || []).filter((t) => !t.p && t.status !== 'done' && (t.who?.includes(this.me) || t.inf?.includes(this.me)));

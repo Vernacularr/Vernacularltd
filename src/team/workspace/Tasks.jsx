@@ -211,7 +211,7 @@ function SheetRow({ t, selected, focused, expanded, onToggleExpand, onOpen, dept
 }
 
 // ── Full-bleed Airtable/Notion Sheet Grid (with Group By + Inline Subtasks + Keyboard J/K) ──
-function TaskGrid({ tasks, allTasks, groupBy, sortBy, onSort, density, openTaskId, focusIdx, defaults, onOpen, showProject = true, fields = [] }) {
+export function TaskGrid({ tasks, allTasks, groupBy, sortBy, onSort, density, openTaskId, focusIdx, defaults, onOpen, showProject = true, fields = [] }) {
   const s = useStore();
   const [collapsed, setCollapsed] = useState({});
   const [expanded, setExpanded] = useState({});
@@ -336,7 +336,7 @@ function TaskGrid({ tasks, allTasks, groupBy, sortBy, onSort, density, openTaskI
 }
 
 // ── Tactile Airtable/Linear Kanban Board ──
-function TaskBoard({ tasks, defaults, openTaskId, onOpen }) {
+export function TaskBoard({ tasks, defaults, openTaskId, onOpen }) {
   const s = useStore(), today = iso();
   const [dragId, setDragId] = useState(null), [overCol, setOverCol] = useState(null);
   const dropOn = (status) => {
@@ -1064,7 +1064,7 @@ export function AutomationsSheet({ onClose }) {
 }
 
 // ── Gliding Underlined View Tabs (powered by BrandArt.useSlideIndicator) ──
-function GlidingTabs({ items, value, onChange, label }) {
+export function GlidingTabs({ items, value, onChange, label }) {
   const ref = useRef(null);
   const ind = useSlideIndicator(ref, value);
   return (
@@ -1347,7 +1347,7 @@ export function Office({ openTaskId, onOpenTask, triggerNew, onClearTriggers }) 
   );
 }
 
-function EmptyTasks({ title = 'No tasks yet', text = 'Create a task or turn any chat message into one.' }) {
+export function EmptyTasks({ title = 'No tasks yet', text = 'Create a task or turn any chat message into one.' }) {
   return (
     <div className="vt-empty">
       <div className="ws-empty-stage" aria-hidden="true">
