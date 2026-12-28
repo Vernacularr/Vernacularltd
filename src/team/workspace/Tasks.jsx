@@ -10,6 +10,7 @@ import {
   PriorityBars, PriorityPopover, ProjectPopover, STATUSES, STATUS_MAP, StatusMark, StatusPopover,
   ViewControlPopover, computeLagosRemindIso, formatDue, remindLabel, shortDate,
 } from './TaskCells.jsx';
+import AutomationsDrawer from './Automations.jsx';
 
 const FIELDS_KEY = 'vws-task-fields';
 function useTaskFields() {
@@ -1229,7 +1230,7 @@ export function AllTasks({ openTaskId, onOpenTask, triggerNew, triggerAuto, onCl
       </div>
 
       {creating && <NewTaskDialog initial={{ ...(proj && proj !== '__personal__' && { g: proj }), who: [person || s.me] }} onClose={() => setCreating(false)} onCreated={(t) => onOpenTask(t.id)} />}
-      {autoOpen && <AutomationsSheet onClose={() => setAutoOpen(false)} />}
+      {autoOpen && <AutomationsDrawer scope="tasks" targetId={null} title="All Tasks" onClose={() => setAutoOpen(false)} />}
     </div>
   );
 }

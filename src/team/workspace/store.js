@@ -173,6 +173,18 @@ export class Store {
       clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 12000);
       if (document.hasFocus() || alertState() !== 'on') chime();
       this.bump();
+    } else if (event === 'auto_ping') {
+      const id = Math.random();
+      this.notice = {
+        id,
+        ...(d.scope === 'tasks' && d.item ? { task: d.item } : d.target ? { page: d.target } : { hq: true }),
+        from: d.by || this.me,
+        where: d.name || 'Automation',
+        text: d.text || d.title || 'Automated update',
+      };
+      clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
+      if (document.hasFocus() || alertState() !== 'on') chime();
+      this.bump();
     }
   }
   message(m) {
@@ -377,6 +389,32 @@ export class Store {
     const ok = await this.run(this.rpc('ws_task_rule_delete', { p_id: id }).then(() => true));
     if (ok) await this.loadTaskRules();
     return ok;
+  }
+  _autoKey(scope, targetId) { return `${scope}:${targetId || 'all'}`; }
+  async loadAutomations(scope = 'tasks', targetId = null) {
+    if (!this.automations) this.automations = {};
+    const list = await this.rpc('ws_automations_list', { p_scope: scope, p_target: targetId || null }).catch(() => null);
+    if (list) { this.automations = { ...this.automations, [this._autoKey(scope, targetId)]: list }; this.bump(); }
+    return list;
+  }
+  async saveAutomation(id, payload) {
+    const out = await this.run(this.rpc('ws_automation_save', { p_id: id || null, p: payload }));
+    if (out) await this.loadAutomations(out.scope, out.target_id);
+    return out;
+  }
+  async deleteAutomation(id, scope = 'tasks', targetId = null) {
+    const ok = await this.run(this.rpc('ws_automation_delete', { p_id: id }).then(() => true));
+    if (ok) await this.loadAutomations(scope, targetId);
+    return ok;
+  }
+  async loadAutomationRuns(scope = 'tasks', targetId = null, limit = 40) {
+    if (!this.automationRuns) this.automationRuns = {};
+    const list = await this.rpc('ws_automation_runs_list', { p_scope: scope, p_target: targetId || null, p_limit: limit }).catch(() => null);
+    if (list) { this.automationRuns = { ...this.automationRuns, [this._autoKey(scope, targetId)]: list }; this.bump(); }
+    return list;
+  }
+  async testAutomation(id, itemId = null, dry = false) {
+    return this.run(this.rpc('ws_automation_test', { p_id: id, p_item_id: itemId || null, p_dry: !!dry }));
   }
   async loadDeliverables() {
     const list = await this.rpc('ws_deliverables_list').catch(() => null);

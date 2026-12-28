@@ -7,6 +7,7 @@ import { Popover } from '@base-ui/react/popover';
 import { Av, Faces, Icon, cx, dayName, iso, useStore } from './kit.jsx';
 import { DateRemindPanel, PeoplePopover, ProjectPopover, shortDate } from './TaskCells.jsx';
 import { EmptyTasks, GlidingTabs } from './Tasks.jsx';
+import AutomationsDrawer from './Automations.jsx';
 
 export const DB_PROP_TYPES = [
   { id: 'text', label: 'Text', k: 'Aa' },
@@ -1055,7 +1056,9 @@ export default function DatabaseView({
   const [overColId, setOverColId] = useState(null);
   const [liveWidths, setLiveWidths] = useState({});
   const [selIds, setSelIds] = useState([]);
+  const [autoOpen, setAutoOpen] = useState(false);
   const gridRef = useRef(null);
+  const autoCount = (s.automations?.[`database:${dbId}`] || []).filter((a) => a.enabled).length;
 
   useEffect(() => { if (dbId && !s.dbs[dbId]) s.loadDb(dbId); }, [dbId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (db) setEditingTitle(db.title || ''); }, [db?.id, db?.title]);
@@ -1329,6 +1332,17 @@ export default function DatabaseView({
             <DbGroupPopover schema={schema} value={groupColId} onChange={(next) => patchActiveView({ groupBy: next })} />
           )}
           <DbColsPopover schema={schema} hidden={hiddenCols} onChange={(next) => patchActiveView({ hiddenCols: next })} />
+          <button
+            type="button"
+            className={cx('vt-ctl va-trig-btn', autoCount > 0 && 'active')}
+            title="Database automations"
+            aria-label="Database automations"
+            onClick={() => setAutoOpen(true)}
+          >
+            <span aria-hidden="true">⚡</span>
+            <span>Automate</span>
+            {autoCount > 0 && <em className="num">{autoCount}</em>}
+          </button>
           <DbSettingsPopover view={activeView} onPatch={patchActiveView} />
         </div>
       </div>
@@ -1649,6 +1663,17 @@ export default function DatabaseView({
           />
         )}
       </div>
+
+      {/* Database Automations Drawer */}
+      {autoOpen && (
+        <AutomationsDrawer
+          scope="database"
+          targetId={dbId}
+          title={db.title}
+          schema={schema}
+          onClose={() => setAutoOpen(false)}
+        />
+      )}
 
       {/* Row-as-Page Side Peek or Center Peek */}
       {peekRow && (

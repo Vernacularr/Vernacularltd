@@ -337,6 +337,36 @@ create table if not exists public.ws_access_requests (
 );
 create index if not exists ws_access_requests_status_idx on public.ws_access_requests (status, created_at desc);
 create index if not exists ws_access_requests_req_idx on public.ws_access_requests (requester, status);
+create table if not exists public.ws_automations (
+  id          uuid primary key default gen_random_uuid(),
+  scope       text not null check (scope in ('tasks','database')),
+  target_id   uuid references public.ws_pages (id) on delete cascade,
+  name        text not null check (length(trim(name)) between 1 and 140),
+  enabled     boolean not null default true,
+  trigger_cfg jsonb not null default '{}'::jsonb,
+  conditions  jsonb not null default '{"match":"all","rules":[]}'::jsonb,
+  actions     jsonb not null default '[]'::jsonb,
+  last_run_at timestamptz,
+  run_count   int not null default 0,
+  created_by  text not null,
+  created_at  timestamptz not null default clock_timestamp(),
+  updated_at  timestamptz not null default clock_timestamp()
+);
+create index if not exists ws_automations_scope_idx on public.ws_automations (scope, target_id) where enabled;
+create table if not exists public.ws_automation_runs (
+  id              uuid primary key default gen_random_uuid(),
+  automation_id   uuid not null references public.ws_automations (id) on delete cascade,
+  scope           text not null,
+  target_id       uuid,
+  automation_name text not null,
+  status          text not null check (status in ('ok','skipped','error')),
+  trigger_label   text not null default '',
+  summary         text not null default '',
+  details         jsonb not null default '[]'::jsonb,
+  ran_at          timestamptz not null default clock_timestamp()
+);
+create index if not exists ws_automation_runs_idx on public.ws_automation_runs (scope, target_id, ran_at desc);
+create index if not exists ws_automation_runs_auto_idx on public.ws_automation_runs (automation_id, ran_at desc);
 create table if not exists public.ws_secrets (key text primary key, value text not null); -- only the server reads this
 insert into public.ws_secrets values ('job_key', replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')) on conflict do nothing;
 insert into public.ws_secrets values ('api_url', 'https://www.vernacularltd.com/api/workspace') on conflict do nothing;
@@ -346,7 +376,8 @@ do $$ declare t text; begin
   foreach t in array array['ws_people','ws_groups','ws_members','ws_messages','ws_reactions','ws_seen','ws_done','ws_alerts',
                            'ws_reach','ws_log','ws_leave','ws_history_access','ws_holler','ws_holler_rings','ws_push','ws_secrets',
                            'ws_tasks','ws_task_due_log','ws_task_comments','ws_task_rules','ws_reminders','ws_deliverables',
-                           'ws_pages','ws_page_comments','ws_hq_announcements','ws_hq_settings','ws_access_requests'] loop
+                           'ws_pages','ws_page_comments','ws_hq_announcements','ws_hq_settings','ws_access_requests',
+                           'ws_automations','ws_automation_runs'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select, insert, update, delete on public.%I to service_role', t);
@@ -1394,6 +1425,18 @@ begin
     perform ws_tell(added, 'task_ping', jsonb_build_object('id', t.id, 'title', t.title, 'by', me, 'kind', 'assigned'));
     perform ws_job(jsonb_build_object('job', 'task', 'id', t.id, 'title', t.title, 'to', to_jsonb(added), 'by', me, 'kind', 'assigned'));
   end if;
+  -- fire expressive task automations (with recursion depth guard inside ws_auto_fire)
+  if p_id is null then
+    perform ws_auto_fire('tasks', null, 'item_created', '{}'::jsonb, j, me);
+  else
+    perform ws_auto_fire('tasks', null, 'item_updated', ws_task_json(had), j, me);
+    if t.parent_id is not null and t.status = 'done' and had.status <> 'done' then
+      if not exists (select 1 from ws_tasks x where x.parent_id = t.parent_id and not x.archived and x.status <> 'done') then
+        perform ws_auto_fire('tasks', null, 'all_subtasks_done', '{}'::jsonb,
+          (select ws_task_json(pt) from ws_tasks pt where pt.id = t.parent_id), me);
+      end if;
+    end if;
+  end if;
   return j;
 end $$;
 create or replace function public.ws_task_delete(p_id uuid) returns void
@@ -1442,6 +1485,7 @@ begin
     perform ws_tell(notify, 'task_ping', jsonb_build_object('id', t.id, 'title', t.title, 'by', me, 'kind', 'comment', 'text', left(ws_words(p_body), 160)));
     perform ws_job(jsonb_build_object('job', 'task', 'id', t.id, 'title', t.title, 'to', to_jsonb(notify), 'by', me, 'kind', 'comment', 'text', left(ws_words(p_body), 300)));
   end if;
+  perform ws_auto_fire('tasks', null, 'comment_added', '{}'::jsonb, ws_task_json(t), me, jsonb_build_object('comment', left(ws_words(p_body), 300)));
   return j;
 end $$;
 create or replace function public.ws_reminder_delete(p_id uuid) returns void
@@ -1761,6 +1805,11 @@ begin
   j := ws_db_row_json(r);
   perform ws_tell(ws_page_watchers(dbp), 'db_row', j);
   perform ws_tell(ws_page_watchers(r), 'page', ws_page_meta(r));
+  if p_row is null then
+    perform ws_auto_fire('database', p_db, 'item_created', '{}'::jsonb, j, me);
+  else
+    perform ws_auto_fire('database', p_db, 'item_updated', ws_db_row_json(had), j, me);
+  end if;
   return j;
 end $$;
 create or replace function public.ws_page_save(p_id uuid, p jsonb) returns jsonb
@@ -2153,10 +2202,507 @@ create or replace function public.ws_job_holler_mail_failed(p_ids uuid[]) return
   update ws_holler_rings set emailed_at = null where id = any (p_ids)
 $$;
 
+-- ── Expressive Automations Engine (Monday.com × Airtable unified across Tasks & Custom Databases) ──
+create or replace function public.ws_auto_can(p_scope text, p_target uuid, p_email text) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare dbp ws_pages;
+begin
+  if p_scope = 'tasks' then return ws_can_all_tasks(p_email); end if;
+  if p_scope = 'database' and p_target is not null then
+    select * into dbp from ws_pages where id = p_target and kind = 'database' and not archived;
+    return found and ws_page_ok(dbp, p_email);
+  end if;
+  return false;
+end $$;
+
+create or replace function public.ws_auto_json(a ws_automations) returns jsonb language sql stable as $$
+  select jsonb_build_object(
+    'id', a.id, 'scope', a.scope, 'target_id', a.target_id, 'name', a.name, 'enabled', a.enabled,
+    'trigger', a.trigger_cfg, 'conditions', a.conditions, 'actions', a.actions,
+    'last_run', a.last_run_at, 'run_count', a.run_count, 'by', a.created_by, 'at', a.created_at, 'upd', a.updated_at
+  )
+$$;
+
+create or replace function public.ws_auto_field_val(p_item jsonb, p_field text) returns text language plpgsql immutable as $$
+declare v jsonb;
+begin
+  if p_item is null or p_field is null or p_field = '' then return ''; end if;
+  if p_field in ('title','status','priority','due','g','due_time') then
+    if p_item ? p_field then return coalesce(p_item ->> p_field, ''); end if;
+    if (p_item -> 'props') ? p_field then return coalesce((p_item -> 'props') ->> p_field, ''); end if;
+    return '';
+  elsif p_field in ('who','inf','tags') then
+    v := p_item -> p_field;
+    if jsonb_typeof(v) = 'array' then
+      return coalesce((select string_agg(x, ',') from jsonb_array_elements_text(v) x), '');
+    end if;
+    return coalesce(p_item ->> p_field, '');
+  elsif (p_item -> 'props') ? p_field then
+    v := (p_item -> 'props') -> p_field;
+    if jsonb_typeof(v) = 'array' then
+      return coalesce((select string_agg(x, ',') from jsonb_array_elements_text(v) x), '');
+    elsif jsonb_typeof(v) = 'boolean' then
+      return case when v::boolean then 'true' else 'false' end;
+    end if;
+    return coalesce((p_item -> 'props') ->> p_field, '');
+  end if;
+  return '';
+end $$;
+
+create or replace function public.ws_auto_token(p_tpl text, p_ctx jsonb) returns text
+language plpgsql stable security definer set search_path = public as $$
+declare out text := coalesce(p_tpl, '');
+  v_item jsonb := coalesce(p_ctx -> 'item', '{}'::jsonb);
+  v_actor text := coalesce(p_ctx ->> 'actor', '');
+  v_actor_name text; v_proj text := ''; v_who text := ''; v_inf text := '';
+  v_today text := to_char((now() at time zone 'Africa/Lagos')::date, 'DD Mon YYYY');
+  k text; val text;
+begin
+  if out = '' or position('{{' in out) = 0 then return out; end if;
+  select coalesce(name, split_part(v_actor, '@', 1)) into v_actor_name from ws_people where email = v_actor;
+  v_actor_name := coalesce(v_actor_name, split_part(v_actor, '@', 1), 'Vernacular');
+  if nullif(v_item ->> 'g', '') is not null then
+    select coalesce(name, '') into v_proj from ws_groups where id = (v_item ->> 'g')::uuid;
+  end if;
+  if jsonb_typeof(v_item -> 'who') = 'array' then
+    select coalesce(string_agg(coalesce(p.name, split_part(e, '@', 1)), ', '), '') into v_who
+    from jsonb_array_elements_text(v_item -> 'who') e left join ws_people p on p.email = e;
+  end if;
+  if jsonb_typeof(v_item -> 'inf') = 'array' then
+    select coalesce(string_agg(coalesce(p.name, split_part(e, '@', 1)), ', '), '') into v_inf
+    from jsonb_array_elements_text(v_item -> 'inf') e left join ws_people p on p.email = e;
+  end if;
+  out := replace(out, '{{title}}', coalesce(v_item ->> 'title', 'Untitled'));
+  out := replace(out, '{{status}}', replace(coalesce(v_item ->> 'status', (v_item -> 'props') ->> 'status', ''), '_', ' '));
+  out := replace(out, '{{priority}}', coalesce(v_item ->> 'priority', ''));
+  out := replace(out, '{{due}}', coalesce(v_item ->> 'due', (v_item -> 'props') ->> 'date', 'No due date'));
+  out := replace(out, '{{project}}', coalesce(nullif(v_proj, ''), 'Personal'));
+  out := replace(out, '{{actor}}', v_actor_name);
+  out := replace(out, '{{today}}', v_today);
+  out := replace(out, '{{responsible}}', v_who);
+  out := replace(out, '{{informed}}', v_inf);
+  out := replace(out, '{{comment}}', coalesce(p_ctx ->> 'comment', ''));
+  if jsonb_typeof(v_item -> 'props') = 'object' then
+    for k in select jsonb_object_keys(v_item -> 'props') loop
+      val := ws_auto_field_val(v_item, k);
+      out := replace(out, '{{prop.' || k || '}}', coalesce(val, ''));
+    end loop;
+  end if;
+  return out;
+end $$;
+
+create or replace function public.ws_auto_match_conds(p_conds jsonb, p_item jsonb) returns boolean
+language plpgsql immutable as $$
+declare v_match text := coalesce(p_conds ->> 'match', 'all');
+  v_rules jsonb := coalesce(p_conds -> 'rules', '[]'::jsonb);
+  r jsonb; fv text; tv text; op text; hit boolean; n_fv numeric; n_tv numeric;
+begin
+  if jsonb_typeof(v_rules) <> 'array' or jsonb_array_length(v_rules) = 0 then return true; end if;
+  for r in select * from jsonb_array_elements(v_rules) loop
+    fv := lower(trim(ws_auto_field_val(p_item, r ->> 'field')));
+    tv := lower(trim(coalesce(r ->> 'val', '')));
+    op := coalesce(r ->> 'op', 'is');
+    hit := false;
+    if op = 'is' then hit := (fv = tv);
+    elsif op = 'is_not' then hit := (fv <> tv);
+    elsif op = 'contains' then hit := (tv = '' or position(tv in fv) > 0);
+    elsif op = 'empty' then hit := (fv = '' or fv = 'false');
+    elsif op = 'not_empty' then hit := (fv <> '' and fv <> 'false');
+    elsif op in ('gt','lt') then
+      begin
+        n_fv := nullif(fv, '')::numeric; n_tv := nullif(tv, '')::numeric;
+        hit := (n_fv is not null and n_tv is not null and ((op = 'gt' and n_fv > n_tv) or (op = 'lt' and n_fv < n_tv)));
+      exception when others then hit := false; end;
+    end if;
+    if v_match = 'all' and not hit then return false; end if;
+    if v_match = 'any' and hit then return true; end if;
+  end loop;
+  return v_match = 'all';
+end $$;
+
+create or replace function public.ws_auto_recipients(p_to text, p_people jsonb, p_ctx jsonb, p_actor text) returns text[]
+language plpgsql stable security definer set search_path = public as $$
+declare v_item jsonb := coalesce(p_ctx -> 'item', '{}'::jsonb);
+  res text[] := '{}'; v_gid uuid;
+begin
+  if p_to = 'everyone' then
+    res := ws_everyone();
+  elsif p_to = 'admins' then
+    res := ws_admins();
+  elsif p_to = 'responsible' then
+    if jsonb_typeof(v_item -> 'who') = 'array' then
+      select coalesce(array_agg(distinct e), '{}') into res from jsonb_array_elements_text(v_item -> 'who') e;
+    elsif jsonb_typeof((v_item -> 'props') -> 'owner') = 'array' then
+      select coalesce(array_agg(distinct e), '{}') into res from jsonb_array_elements_text((v_item -> 'props') -> 'owner') e;
+    end if;
+  elsif p_to = 'informed' then
+    if jsonb_typeof(v_item -> 'inf') = 'array' then
+      select coalesce(array_agg(distinct e), '{}') into res from jsonb_array_elements_text(v_item -> 'inf') e;
+    end if;
+  elsif p_to = 'project' then
+    v_gid := nullif(v_item ->> 'g', '')::uuid;
+    if v_gid is not null then res := ws_members_of(v_gid); end if;
+  elsif p_to = 'actor' then
+    if nullif(p_actor, '') is not null then res := array[p_actor]; end if;
+  elsif p_to = 'people' and jsonb_typeof(p_people) = 'array' then
+    select coalesce(array_agg(distinct e), '{}') into res from jsonb_array_elements_text(p_people) e;
+  end if;
+  return coalesce((select array_agg(distinct e) from unnest(res) e where exists (select 1 from ws_team x where x.email = e)), '{}');
+end $$;
+
+create or replace function public.ws_auto_exec(p_rule ws_automations, p_ctx jsonb, p_actor text, p_dry boolean default false) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare v_depth int := coalesce(nullif(current_setting('app.ws_auto_depth', true), '')::int, 0);
+  v_item jsonb := coalesce(p_ctx -> 'item', '{}'::jsonb);
+  v_item_id uuid := nullif(v_item ->> 'id', '')::uuid;
+  v_trig_lbl text := coalesce(p_ctx ->> 'trigger_label', p_rule.trigger_cfg ->> 'type', 'event');
+  v_today date := (now() at time zone 'Africa/Lagos')::date;
+  act jsonb; atype text; v_steps jsonb := '[]'::jsonb; v_summary text := '';
+  v_msg text; v_sub text; v_rec text[]; v_gid uuid; v_field text; v_val text; v_mode text; v_days int;
+  m ws_messages; tk ws_tasks; dbp ws_pages; nr ws_pages; tc ws_task_comments; pc ws_page_comments;
+  v_who text[]; v_t_title text; v_t_desc text; v_t_pri text; v_t_st text; v_t_g uuid; v_due date; v_target_db uuid; v_props jsonb;
+  v_err text;
+begin
+  if v_depth >= 2 then
+    return jsonb_build_object('status', 'skipped', 'reason', 'recursion_limit');
+  end if;
+
+  if not ws_auto_match_conds(p_rule.conditions, v_item) then
+    if p_dry then
+      return jsonb_build_object('status', 'skipped', 'summary', 'Conditions did not match this item', 'details', '[]'::jsonb);
+    end if;
+    return jsonb_build_object('status', 'skipped');
+  end if;
+
+  perform set_config('app.ws_auto_depth', (v_depth + 1)::text, true);
+
+  begin
+    for act in select * from jsonb_array_elements(coalesce(p_rule.actions, '[]'::jsonb)) loop
+      atype := coalesce(act ->> 'type', '');
+
+      if atype = 'update_field' and v_item_id is not null then
+        v_field := coalesce(act ->> 'field', '');
+        v_mode := coalesce(act ->> 'mode', 'set');
+        v_val := ws_auto_token(coalesce(act ->> 'value', ''), p_ctx);
+        v_days := coalesce(nullif(act ->> 'days', '')::int, 0);
+        if p_dry then
+          v_steps := v_steps || jsonb_build_array('Would update ' || v_field || ' (' || v_mode || case when v_val <> '' then ': ' || v_val else '' end || ')');
+        elsif p_rule.scope = 'tasks' then
+          select * into tk from ws_tasks where id = v_item_id and not archived;
+          if found then
+            if v_field = 'status' and v_val in ('not_started','up_next','on_hold','in_progress','in_review','done') then
+              update ws_tasks set status = v_val,
+                completed_at = case when v_val = 'done' then coalesce(completed_at, now()) else null end,
+                updated_at = clock_timestamp(), updated_by = p_actor where id = tk.id returning * into tk;
+            elsif v_field = 'priority' and v_val in ('high','medium','low') then
+              update ws_tasks set priority = v_val, updated_at = clock_timestamp(), updated_by = p_actor where id = tk.id returning * into tk;
+            elsif v_field = 'completed' then
+              update ws_tasks set completed_at = case when v_mode = 'clear' then null else now() end,
+                updated_at = clock_timestamp(), updated_by = p_actor where id = tk.id returning * into tk;
+            elsif v_field = 'due' then
+              v_due := case when v_mode = 'clear' then null when v_mode = 'today' then v_today when v_mode = 'shift_days' then coalesce(tk.due_date, v_today) + v_days else nullif(v_val, '')::date end;
+              update ws_tasks set due_date = v_due, updated_at = clock_timestamp(), updated_by = p_actor where id = tk.id returning * into tk;
+            elsif v_field in ('who','inf') then
+              v_who := case when v_mode = 'clear' then '{}'::text[] else ws_auto_recipients('people', coalesce(act -> 'people', '[]'::jsonb), p_ctx, p_actor) end;
+              if v_field = 'who' then update ws_tasks set responsible = v_who, updated_at = clock_timestamp(), updated_by = p_actor where id = tk.id returning * into tk;
+              else update ws_tasks set informed = v_who, updated_at = clock_timestamp(), updated_by = p_actor where id = tk.id returning * into tk; end if;
+            end if;
+            perform ws_tell(ws_task_watchers(tk), 'task', ws_task_json(tk));
+            v_steps := v_steps || jsonb_build_array('Updated task ' || v_field);
+          end if;
+        elsif p_rule.scope = 'database' and p_rule.target_id is not null then
+          select * into dbp from ws_pages where id = p_rule.target_id and kind = 'database' and not archived;
+          select * into nr from ws_pages where id = v_item_id and parent_id = p_rule.target_id and not archived;
+          if found and dbp.id is not null then
+            if v_mode = 'clear' then v_props := coalesce(nr.db_props, '{}'::jsonb) - v_field;
+            elsif v_mode = 'today' then v_props := coalesce(nr.db_props, '{}'::jsonb) || jsonb_build_object(v_field, to_char(v_today, 'YYYY-MM-DD'));
+            elsif v_mode = 'shift_days' then
+              v_due := coalesce(nullif(nr.db_props ->> v_field, '')::date, v_today) + v_days;
+              v_props := coalesce(nr.db_props, '{}'::jsonb) || jsonb_build_object(v_field, to_char(v_due, 'YYYY-MM-DD'));
+            else
+              v_props := coalesce(nr.db_props, '{}'::jsonb) || jsonb_build_object(v_field, to_jsonb(v_val));
+            end if;
+            update ws_pages set db_props = v_props, updated_at = clock_timestamp(), updated_by = p_actor where id = nr.id returning * into nr;
+            perform ws_tell(ws_page_watchers(dbp), 'db_row', ws_db_row_json(nr));
+            v_steps := v_steps || jsonb_build_array('Updated ' || v_field);
+          end if;
+        end if;
+
+      elsif atype = 'notify' then
+        v_rec := ws_auto_recipients(coalesce(act ->> 'to', 'informed'), act -> 'people', p_ctx, p_actor);
+        v_msg := ws_auto_token(coalesce(nullif(trim(act ->> 'message'), ''), '{{title}} updated'), p_ctx);
+        if p_dry then
+          v_steps := v_steps || jsonb_build_array('Would notify ' || cardinality(v_rec) || ' people: ' || left(v_msg, 120));
+        elsif cardinality(v_rec) > 0 then
+          perform ws_tell(v_rec, 'auto_ping', jsonb_build_object(
+            'id', p_rule.id, 'name', p_rule.name, 'scope', p_rule.scope, 'target', p_rule.target_id,
+            'item', v_item_id, 'title', coalesce(v_item ->> 'title', p_rule.name), 'text', left(v_msg, 400), 'by', p_actor));
+          perform ws_job(jsonb_build_object('job', 'task', 'id', coalesce(v_item_id, p_rule.id), 'title', p_rule.name, 'to', to_jsonb(v_rec), 'by', p_actor, 'kind', 'automation', 'text', left(v_msg, 300)));
+          v_steps := v_steps || jsonb_build_array('Notified ' || cardinality(v_rec) || ' people');
+        else
+          v_steps := v_steps || jsonb_build_array('Notify skipped (no recipients)');
+        end if;
+
+      elsif atype = 'post_chat' then
+        v_msg := ws_auto_token(coalesce(nullif(trim(act ->> 'message'), ''), '{{title}}'), p_ctx);
+        v_gid := null;
+        if coalesce(act ->> 'channel', 'general') = 'general' then
+          select id into v_gid from ws_groups where auto = 'all' limit 1;
+        elsif (act ->> 'channel') = 'project' then
+          v_gid := nullif(v_item ->> 'g', '')::uuid;
+          if v_gid is null then select id into v_gid from ws_groups where auto = 'all' limit 1; end if;
+        elsif nullif(act ->> 'group_id', '') is not null then
+          v_gid := (act ->> 'group_id')::uuid;
+        end if;
+        if p_dry then
+          v_steps := v_steps || jsonb_build_array('Would post to chat: ' || left(v_msg, 120));
+        elsif v_gid is not null and trim(v_msg) <> '' then
+          insert into ws_messages (group_id, author, kind, body, plain)
+          values (v_gid, coalesce(nullif(p_actor, ''), p_rule.created_by), 'message', left(v_msg, 4000), ws_plain(v_msg))
+          returning * into m;
+          perform ws_tell(ws_members_of(v_gid), 'message', ws_message_json(m));
+          v_steps := v_steps || jsonb_build_array('Posted in chat');
+        end if;
+
+      elsif atype = 'send_email' then
+        v_rec := ws_auto_recipients(coalesce(act ->> 'to', 'informed'), act -> 'people', p_ctx, p_actor);
+        v_sub := ws_auto_token(coalesce(nullif(trim(act ->> 'subject'), ''), p_rule.name), p_ctx);
+        v_msg := ws_auto_token(coalesce(nullif(trim(act ->> 'message'), ''), '{{title}}'), p_ctx);
+        if p_dry then
+          v_steps := v_steps || jsonb_build_array('Would email ' || cardinality(v_rec) || ' people: ' || left(v_sub, 80));
+        elsif cardinality(v_rec) > 0 then
+          perform ws_job(jsonb_build_object('job', 'task', 'id', coalesce(v_item_id, p_rule.id), 'title', v_sub, 'to', to_jsonb(v_rec), 'by', p_actor, 'kind', 'automation', 'text', left(v_msg, 600)));
+          v_steps := v_steps || jsonb_build_array('Queued email to ' || cardinality(v_rec) || ' people');
+        end if;
+
+      elsif atype = 'create_task' then
+        v_t_title := left(ws_auto_token(coalesce(nullif(trim(act ->> 'title'), ''), '{{title}}'), p_ctx), 200);
+        v_t_desc := ws_auto_token(coalesce(act ->> 'desc', ''), p_ctx);
+        v_t_pri := case when (act ->> 'priority') in ('high','medium','low') then act ->> 'priority' else 'medium' end;
+        v_t_st := case when (act ->> 'status') in ('not_started','up_next','on_hold','in_progress','in_review','done') then act ->> 'status' else 'not_started' end;
+        v_t_g := case when (act ->> 'g') = 'same' then nullif(v_item ->> 'g', '')::uuid else nullif(act ->> 'g', '')::uuid end;
+        v_due := case when act ? 'due_offset' and nullif(act ->> 'due_offset', '') is not null then v_today + (act ->> 'due_offset')::int else null end;
+        v_who := ws_auto_recipients(coalesce(act ->> 'who_mode', 'people'), act -> 'who', p_ctx, p_actor);
+        if cardinality(v_who) = 0 and nullif(p_actor, '') is not null then v_who := array[p_actor]; end if;
+        if p_dry then
+          v_steps := v_steps || jsonb_build_array('Would create task "' || v_t_title || '"');
+        else
+          insert into ws_tasks (group_id, title, description, status, priority, due_date, responsible, plain, created_by, updated_by)
+          values (v_t_g, v_t_title, v_t_desc, v_t_st, v_t_pri, v_due, v_who, ws_plain(v_t_title || ' ' || v_t_desc), coalesce(nullif(p_actor, ''), p_rule.created_by), coalesce(nullif(p_actor, ''), p_rule.created_by))
+          returning * into tk;
+          perform ws_tell(ws_task_watchers(tk), 'task', ws_task_json(tk));
+          v_steps := v_steps || jsonb_build_array('Created task "' || v_t_title || '"');
+        end if;
+
+      elsif atype = 'create_subtask' and p_rule.scope = 'tasks' and v_item_id is not null then
+        v_t_title := left(ws_auto_token(coalesce(nullif(trim(act ->> 'title'), ''), 'Follow-up step'), p_ctx), 200);
+        if p_dry then
+          v_steps := v_steps || jsonb_build_array('Would create subtask "' || v_t_title || '"');
+        else
+          select * into tk from ws_tasks where id = v_item_id and not archived;
+          if found then
+            v_who := case when coalesce(act ->> 'who_mode', 'parent') = 'parent' then tk.responsible
+              else ws_auto_recipients(coalesce(act ->> 'who_mode', 'people'), act -> 'who', p_ctx, p_actor) end;
+            insert into ws_tasks (group_id, parent_id, title, status, priority, responsible, plain, created_by, updated_by)
+            values (tk.group_id, tk.id, v_t_title, 'not_started', tk.priority, v_who, ws_plain(v_t_title), coalesce(nullif(p_actor, ''), p_rule.created_by), coalesce(nullif(p_actor, ''), p_rule.created_by))
+            returning * into tk;
+            perform ws_tell(ws_task_watchers(tk), 'task', ws_task_json(tk));
+            v_steps := v_steps || jsonb_build_array('Created subtask "' || v_t_title || '"');
+          end if;
+        end if;
+
+      elsif atype = 'create_db_row' then
+        v_target_db := nullif(act ->> 'db_id', '')::uuid;
+        v_t_title := left(ws_auto_token(coalesce(nullif(trim(act ->> 'title'), ''), '{{title}}'), p_ctx), 200);
+        if p_dry then
+          v_steps := v_steps || jsonb_build_array('Would create database row "' || v_t_title || '"');
+        elsif v_target_db is not null then
+          select * into dbp from ws_pages where id = v_target_db and kind = 'database' and not archived;
+          if found then
+            v_props := '{}'::jsonb;
+            if jsonb_typeof(act -> 'props') = 'object' then
+              select coalesce(jsonb_object_agg(k, to_jsonb(ws_auto_token(v, p_ctx))), '{}'::jsonb) into v_props
+              from jsonb_each_text(act -> 'props') as kv(k, v);
+            end if;
+            insert into ws_pages (parent_id, group_id, scope, kind, title, db_props, plain, position, created_by, updated_by)
+            values (dbp.id, dbp.group_id, dbp.scope, 'page', v_t_title, v_props, ws_plain(v_t_title || ' ' || v_props::text),
+              (select coalesce(max(position), 0) + 1 from ws_pages where parent_id = dbp.id and not archived),
+              coalesce(nullif(p_actor, ''), p_rule.created_by), coalesce(nullif(p_actor, ''), p_rule.created_by))
+            returning * into nr;
+            perform ws_tell(ws_page_watchers(dbp), 'db_row', ws_db_row_json(nr));
+            v_steps := v_steps || jsonb_build_array('Added row "' || v_t_title || '" to ' || dbp.title);
+          end if;
+        end if;
+
+      elsif atype = 'add_comment' and v_item_id is not null then
+        v_msg := ws_auto_token(coalesce(nullif(trim(act ->> 'message'), ''), 'Automated update'), p_ctx);
+        if p_dry then
+          v_steps := v_steps || jsonb_build_array('Would add comment: ' || left(v_msg, 120));
+        elsif p_rule.scope = 'tasks' then
+          insert into ws_task_comments (task_id, author, body) values (v_item_id, coalesce(nullif(p_actor, ''), p_rule.created_by), left(v_msg, 4000)) returning * into tc;
+          select * into tk from ws_tasks where id = v_item_id;
+          if found then
+            perform ws_tell(ws_task_watchers(tk), 'task_comment', jsonb_build_object('id', tc.id, 'task', tk.id, 'u', tc.author, 'x', tc.body, 'at', tc.created_at));
+            perform ws_tell(ws_task_watchers(tk), 'task', ws_task_json(tk));
+          end if;
+          v_steps := v_steps || jsonb_build_array('Added task comment');
+        elsif p_rule.scope = 'database' then
+          insert into ws_page_comments (page_id, author, body) values (v_item_id, coalesce(nullif(p_actor, ''), p_rule.created_by), left(v_msg, 4000)) returning * into pc;
+          select * into nr from ws_pages where id = v_item_id;
+          if found then
+            perform ws_tell(ws_page_watchers(nr), 'page_comment', jsonb_build_object('id', pc.id, 'page', nr.id, 'u', pc.author, 'x', pc.body, 'at', pc.created_at));
+          end if;
+          v_steps := v_steps || jsonb_build_array('Added page comment');
+        end if;
+      end if;
+    end loop;
+
+    v_summary := coalesce((select string_agg(x, ' · ') from jsonb_array_elements_text(v_steps) x), 'Completed');
+    if not p_dry then
+      insert into ws_automation_runs (automation_id, scope, target_id, automation_name, status, trigger_label, summary, details)
+      values (p_rule.id, p_rule.scope, p_rule.target_id, p_rule.name, 'ok', left(v_trig_lbl, 120), left(v_summary, 400), v_steps);
+      update ws_automations set last_run_at = clock_timestamp(), run_count = run_count + 1 where id = p_rule.id;
+    end if;
+    perform set_config('app.ws_auto_depth', v_depth::text, true);
+    return jsonb_build_object('status', 'ok', 'summary', v_summary, 'details', v_steps);
+  exception when others then
+    v_err := sqlerrm;
+    perform set_config('app.ws_auto_depth', v_depth::text, true);
+    if not p_dry then
+      insert into ws_automation_runs (automation_id, scope, target_id, automation_name, status, trigger_label, summary, details)
+      values (p_rule.id, p_rule.scope, p_rule.target_id, p_rule.name, 'error', left(v_trig_lbl, 120), left(v_err, 400), jsonb_build_array(v_err));
+    end if;
+    return jsonb_build_object('status', 'error', 'summary', v_err);
+  end;
+end $$;
+
+create or replace function public.ws_auto_fire(p_scope text, p_target uuid, p_event text, p_before jsonb, p_after jsonb, p_actor text, p_extra jsonb default '{}'::jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare r ws_automations; ttype text; fld text; bv text; av text; want_to text; want_from text; matched boolean;
+  v_ctx jsonb;
+begin
+  if coalesce(nullif(current_setting('app.ws_auto_depth', true), '')::int, 0) >= 2 then return; end if;
+  for r in select * from ws_automations where enabled and scope = p_scope and target_id is not distinct from p_target loop
+    ttype := coalesce(r.trigger_cfg ->> 'type', '');
+    matched := false;
+    if p_event = 'item_created' and ttype = 'item_created' then
+      matched := true;
+    elsif p_event = 'all_subtasks_done' and ttype = 'all_subtasks_done' then
+      matched := true;
+    elsif p_event = 'comment_added' and ttype = 'comment_added' then
+      matched := true;
+    elsif p_event = 'item_updated' then
+      if ttype = 'status_changed' then
+        bv := ws_auto_field_val(p_before, 'status'); av := ws_auto_field_val(p_after, 'status');
+        want_to := coalesce(r.trigger_cfg ->> 'to', ''); want_from := coalesce(r.trigger_cfg ->> 'from', '');
+        matched := (bv <> av) and (want_to = '' or av = want_to) and (want_from = '' or bv = want_from);
+      elsif ttype = 'field_changed' then
+        fld := coalesce(r.trigger_cfg ->> 'field', '');
+        bv := ws_auto_field_val(p_before, fld); av := ws_auto_field_val(p_after, fld);
+        want_to := coalesce(r.trigger_cfg ->> 'to', '');
+        matched := (fld <> '' and bv <> av) and (want_to = '' or lower(av) = lower(want_to));
+      end if;
+    end if;
+    if matched then
+      v_ctx := jsonb_build_object('item', p_after, 'before', p_before, 'actor', p_actor,
+        'trigger_label', coalesce(p_after ->> 'title', p_event)) || coalesce(p_extra, '{}'::jsonb);
+      perform ws_auto_exec(r, v_ctx, p_actor, false);
+    end if;
+  end loop;
+end $$;
+
+create or replace function public.ws_automations_list(p_scope text, p_target uuid default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if p_scope not in ('tasks','database') then raise exception 'Invalid automation scope'; end if;
+  if not ws_auto_can(p_scope, p_target, me) then raise exception 'You do not have access to automations here'; end if;
+  return (select coalesce(jsonb_agg(ws_auto_json(a) order by a.created_at desc), '[]')
+    from ws_automations a where a.scope = p_scope and a.target_id is not distinct from p_target);
+end $$;
+
+create or replace function public.ws_automation_save(p_id uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); a ws_automations; had ws_automations;
+  v_scope text; v_target uuid; v_name text; v_en boolean; v_trig jsonb; v_cond jsonb; v_acts jsonb;
+begin
+  if p_id is not null then
+    select * into had from ws_automations where id = p_id;
+    if not found then raise exception 'Automation not found'; end if;
+  end if;
+  v_scope := coalesce(nullif(trim(coalesce(p ->> 'scope', '')), ''), had.scope, 'tasks');
+  if v_scope not in ('tasks','database') then raise exception 'Invalid automation scope'; end if;
+  v_target := case when p ? 'target_id' then nullif(p ->> 'target_id', '')::uuid else had.target_id end;
+  if v_scope = 'tasks' then v_target := null; end if;
+  if not ws_auto_can(v_scope, v_target, me) then raise exception 'You do not have permission to edit automations here'; end if;
+  v_name := trim(coalesce(p ->> 'name', had.name, ''));
+  if v_name = '' then raise exception 'Give this automation a name'; end if;
+  if length(v_name) > 140 then v_name := left(v_name, 140); end if;
+  v_en := case when p ? 'enabled' then coalesce((p ->> 'enabled')::boolean, true) else coalesce(had.enabled, true) end;
+  v_trig := case when p ? 'trigger' and jsonb_typeof(p -> 'trigger') = 'object' then p -> 'trigger' else coalesce(had.trigger_cfg, '{}'::jsonb) end;
+  v_cond := case when p ? 'conditions' and jsonb_typeof(p -> 'conditions') = 'object' then p -> 'conditions' else coalesce(had.conditions, '{"match":"all","rules":[]}'::jsonb) end;
+  v_acts := case when p ? 'actions' and jsonb_typeof(p -> 'actions') = 'array' then p -> 'actions' else coalesce(had.actions, '[]'::jsonb) end;
+  if p_id is null then
+    insert into ws_automations (scope, target_id, name, enabled, trigger_cfg, conditions, actions, created_by)
+    values (v_scope, v_target, v_name, v_en, v_trig, v_cond, v_acts, me) returning * into a;
+  else
+    update ws_automations set name = v_name, enabled = v_en, trigger_cfg = v_trig, conditions = v_cond, actions = v_acts, updated_at = clock_timestamp()
+    where id = p_id returning * into a;
+  end if;
+  return ws_auto_json(a);
+end $$;
+
+create or replace function public.ws_automation_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); a ws_automations;
+begin
+  select * into a from ws_automations where id = p_id;
+  if not found then raise exception 'Automation not found'; end if;
+  if not ws_auto_can(a.scope, a.target_id, me) then raise exception 'You do not have permission to delete this automation'; end if;
+  delete from ws_automations where id = p_id;
+end $$;
+
+create or replace function public.ws_automation_runs_list(p_scope text, p_target uuid default null, p_limit int default 40) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if p_scope not in ('tasks','database') then raise exception 'Invalid automation scope'; end if;
+  if not ws_auto_can(p_scope, p_target, me) then raise exception 'You do not have access to run history here'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object(
+    'id', r.id, 'auto', r.automation_id, 'name', r.automation_name, 'status', r.status,
+    'trigger', r.trigger_label, 'summary', r.summary, 'details', r.details, 'at', r.ran_at
+  ) order by r.ran_at desc), '[]')
+    from (select * from ws_automation_runs where scope = p_scope and target_id is not distinct from p_target order by ran_at desc limit greatest(1, least(coalesce(p_limit, 40), 100))) r);
+end $$;
+
+create or replace function public.ws_automation_test(p_id uuid, p_item_id uuid default null, p_dry boolean default false) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); a ws_automations; v_item jsonb := '{}'::jsonb; tk ws_tasks; nr ws_pages;
+begin
+  select * into a from ws_automations where id = p_id;
+  if not found or not ws_auto_can(a.scope, a.target_id, me) then raise exception 'Automation not found'; end if;
+  if p_item_id is not null then
+    if a.scope = 'tasks' then
+      select * into tk from ws_tasks where id = p_item_id and not archived;
+      if found then v_item := ws_task_json(tk); end if;
+    elsif a.scope = 'database' then
+      select * into nr from ws_pages where id = p_item_id and parent_id = a.target_id and not archived;
+      if found then v_item := ws_db_row_json(nr); end if;
+    end if;
+  elsif a.scope = 'tasks' then
+    select * into tk from ws_tasks where not archived order by updated_at desc limit 1;
+    if found then v_item := ws_task_json(tk); end if;
+  elsif a.scope = 'database' and a.target_id is not null then
+    select * into nr from ws_pages where parent_id = a.target_id and not archived order by updated_at desc limit 1;
+    if found then v_item := ws_db_row_json(nr); end if;
+  end if;
+  return ws_auto_exec(a, jsonb_build_object('item', v_item, 'actor', me, 'trigger_label', 'Manual test · ' || coalesce(v_item ->> 'title', a.name)), me, p_dry);
+end $$;
+
 -- ── Every minute ────────────────────────────────────────────────────────────────────────────
 create or replace function public.ws_tick() returns void
 language plpgsql security definer set search_path = public as $$
-declare t timestamp := now() at time zone 'Africa/Lagos'; p ws_people; r ws_reach; d date; h uuid; x record; rr ws_task_rules; nt ws_tasks; rem record;
+declare t timestamp := now() at time zone 'Africa/Lagos'; p ws_people; r ws_reach; d date; h uuid; x record; rr ws_task_rules; nt ws_tasks; rem record; au ws_automations; dow int := extract(isodow from (now() at time zone 'Africa/Lagos')::date)::int; hr int := extract(hour from (now() at time zone 'Africa/Lagos'))::int; dr ws_pages;
 begin
   -- a forgotten "Finished for today" ends at 5:00, once the person has been away from the app for half an hour
   for p in select * from ws_people where status <> 'off' and (
@@ -2207,6 +2753,37 @@ begin
       perform ws_job(jsonb_build_object('job', 'task', 'id', nt.id, 'title', nt.title, 'to', to_jsonb(rr.responsible), 'by', rr.created_by, 'kind', 'recurring'));
     end if;
   end loop;
+  -- expressive scheduled & due-date-arrives automations (Lagos WAT time)
+  for au in select * from ws_automations where enabled
+      and coalesce(trigger_cfg ->> 'type', '') in ('schedule','due_arrives')
+      and coalesce(nullif(trigger_cfg ->> 'hour_lagos', '')::int, 9) = hr
+      and (last_run_at is null or (last_run_at at time zone 'Africa/Lagos')::date < t::date) loop
+    if (au.trigger_cfg ->> 'type') = 'schedule' then
+      if (au.trigger_cfg ->> 'cadence') = 'daily'
+        or ((au.trigger_cfg ->> 'cadence') = 'weekdays' and dow between 1 and 5)
+        or ((au.trigger_cfg ->> 'cadence') = 'mon_sat' and dow between 1 and 6)
+        or ((au.trigger_cfg ->> 'cadence') = 'weekly' and exists (select 1 from jsonb_array_elements_text(coalesce(au.trigger_cfg -> 'days', '[]'::jsonb)) d_el where d_el::int = dow))
+        or ((au.trigger_cfg ->> 'cadence') = 'monthly' and extract(day from t::date)::int = coalesce(nullif(au.trigger_cfg ->> 'day_of_month', '')::int, 1)) then
+        perform ws_auto_exec(au, jsonb_build_object('item', jsonb_build_object('title', au.name), 'actor', au.created_by, 'trigger_label', 'Scheduled · ' || to_char(t, 'Dy HH24:MI')), au.created_by, false);
+      end if;
+    elsif (au.trigger_cfg ->> 'type') = 'due_arrives' then
+      if au.scope = 'tasks' then
+        for nt in select * from ws_tasks where not archived and status <> 'done' and due_date is not null
+            and ((coalesce((au.trigger_cfg ->> 'overdue')::boolean, false) and due_date < t::date)
+              or (not coalesce((au.trigger_cfg ->> 'overdue')::boolean, false) and due_date = t::date + coalesce(nullif(au.trigger_cfg ->> 'offset_days', '')::int, 0))) loop
+          perform ws_auto_exec(au, jsonb_build_object('item', ws_task_json(nt), 'actor', au.created_by, 'trigger_label', 'Due date · ' || nt.title), au.created_by, false);
+        end loop;
+        update ws_automations set last_run_at = clock_timestamp() where id = au.id;
+      elsif au.scope = 'database' and au.target_id is not null then
+        for dr in select * from ws_pages where parent_id = au.target_id and not archived
+            and nullif(db_props ->> coalesce(au.trigger_cfg ->> 'field', 'date'), '') is not null
+            and (db_props ->> coalesce(au.trigger_cfg ->> 'field', 'date'))::date = t::date + coalesce(nullif(au.trigger_cfg ->> 'offset_days', '')::int, 0) loop
+          perform ws_auto_exec(au, jsonb_build_object('item', ws_db_row_json(dr), 'actor', au.created_by, 'trigger_label', 'Date arrived · ' || dr.title), au.created_by, false);
+        end loop;
+        update ws_automations set last_run_at = clock_timestamp() where id = au.id;
+      end if;
+    end if;
+  end loop;
   -- fire scheduled due-date & @comment reminders (Workspace realtime + Push + Email)
   for rem in select rm.*, tk.title as task_title
       from ws_reminders rm join ws_tasks tk on tk.id = rm.task_id
@@ -2233,6 +2810,7 @@ do $$ declare f record; begin
                      'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_push_save', 'ws_push_drop',
                      'ws_tasks_list', 'ws_task_detail', 'ws_task_save', 'ws_task_delete', 'ws_task_comment', 'ws_task_comment_delete',
                      'ws_reminder_delete', 'ws_task_rules_list', 'ws_task_rule_save', 'ws_task_rule_delete',
+                     'ws_automations_list', 'ws_automation_save', 'ws_automation_delete', 'ws_automation_runs_list', 'ws_automation_test',
                      'ws_project_meta', 'ws_project_page_save', 'ws_deliverables_list', 'ws_deliverable_save', 'ws_deliverable_delete',
                      'ws_pages_list', 'ws_page_get', 'ws_page_save', 'ws_page_delete', 'ws_page_comment', 'ws_page_comment_delete',
                      'ws_db_get', 'ws_db_row_save',

@@ -400,6 +400,85 @@ ok('deleting database row removes it from ws_db_get rows', (await as(chris, 'ws_
 await as(chris, 'ws_page_delete', { p_id: cdb.id });
 await as(chris, 'ws_page_delete', { p_id: dbHost.id });
 
+// ── Expressive Automation Engine (Tasks + Custom Databases + Conditions + Multi-step Actions + Run Log)
+await no('teammate without All Tasks cannot list task automations', as(ada, 'ws_automations_list', { p_scope: 'tasks', p_target: null }), /do not have access/);
+const autoRev = await as(chris, 'ws_automation_save', {
+  p_id: null,
+  p: {
+    scope: 'tasks',
+    name: 'High-Priority Review Alert',
+    trigger: { type: 'status_changed', to: 'in_review' },
+    conditions: { match: 'all', rules: [{ field: 'priority', op: 'is', val: 'high' }] },
+    actions: [
+      { type: 'post_chat', channel: 'general', message: 'Review needed: {{title}} by {{actor}}' },
+      { type: 'add_comment', message: 'Auto-routed to review ({{priority}})' },
+    ],
+  },
+});
+ok('task automation saves with trigger, conditions & multi-step actions', autoRev.id && autoRev.actions.length === 2, autoRev);
+const tLow = await as(chris, 'ws_task_save', { p_id: null, p: { title: 'Low Pri Draft', priority: 'low', who: [chris] } });
+await as(chris, 'ws_task_save', { p_id: tLow.id, p: { status: 'in_review' } });
+const runsAfterSkip = await as(chris, 'ws_automation_runs_list', { p_scope: 'tasks', p_target: null });
+ok('condition filter skips non-matching low-priority task', runsAfterSkip.length === 0, runsAfterSkip);
+const tHigh = await as(chris, 'ws_task_save', { p_id: null, p: { title: 'Hero Launch Deck', priority: 'high', who: [chris] } });
+await as(chris, 'ws_task_save', { p_id: tHigh.id, p: { status: 'in_review' } });
+const genMsgsAfter = await as(chris, 'ws_messages_in', { p_group: gen });
+const tHighDet = await as(chris, 'ws_task_detail', { p_id: tHigh.id });
+const runsAfterHit = await as(chris, 'ws_automation_runs_list', { p_scope: 'tasks', p_target: null });
+ok('matching task fires BOTH chat post with resolved {{tokens}} and audit comment + logs run',
+  (genMsgsAfter.list || []).some((m) => m.x.includes('Review needed: Hero Launch Deck by Christopher'))
+  && tHighDet.comments.some((c) => c.x.includes('Auto-routed to review (high)'))
+  && runsAfterHit.length === 1 && runsAfterHit[0].status === 'ok',
+  { runs: runsAfterHit, comments: tHighDet.comments });
+
+// All subtasks completed -> auto-complete parent task
+const autoSub = await as(chris, 'ws_automation_save', {
+  p_id: null,
+  p: {
+    scope: 'tasks',
+    name: 'Complete Parent On Subtasks Done',
+    trigger: { type: 'all_subtasks_done' },
+    conditions: { match: 'all', rules: [{ field: 'status', op: 'is_not', val: 'done' }] },
+    actions: [{ type: 'update_field', field: 'status', mode: 'set', value: 'done' }],
+  },
+});
+const tPar = await as(chris, 'ws_task_save', { p_id: null, p: { title: 'Parent Deliverable', status: 'in_progress', who: [chris] } });
+const tSub1 = await as(chris, 'ws_task_save', { p_id: null, p: { p: tPar.id, title: 'Step 1', who: [chris] } });
+const tSub2 = await as(chris, 'ws_task_save', { p_id: null, p: { p: tPar.id, title: 'Step 2', who: [chris] } });
+await as(chris, 'ws_task_save', { p_id: tSub1.id, p: { status: 'done' } });
+ok('parent stays in_progress while 1 subtask remains open', (await as(chris, 'ws_task_detail', { p_id: tPar.id })).task.status === 'in_progress');
+await as(chris, 'ws_task_save', { p_id: tSub2.id, p: { status: 'done' } });
+ok('parent automatically flips to done when all subtasks complete', (await as(chris, 'ws_task_detail', { p_id: tPar.id })).task.status === 'done');
+
+// Custom Database -> Create Real Task Bridge + Dry-run Test
+const autoDb = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'playbook', kind: 'database', title: 'Creator Approvals' } });
+const autoBridge = await as(chris, 'ws_automation_save', {
+  p_id: null,
+  p: {
+    scope: 'database',
+    target_id: autoDb.id,
+    name: 'Approved Row -> Task',
+    trigger: { type: 'status_changed', to: 'in_progress' },
+    conditions: { match: 'all', rules: [] },
+    actions: [{ type: 'create_task', title: 'Produce: {{title}}', priority: 'high', who_mode: 'admins' }],
+  },
+});
+const dryRes = await as(chris, 'ws_automation_test', { p_id: autoBridge.id, p_item_id: null, p_dry: true });
+ok('dry-run test previews actions cleanly without mutating', dryRes.status === 'ok' && dryRes.summary.includes('Would create task'), dryRes);
+const aRow = await as(chris, 'ws_db_row_save', { p_db: autoDb.id, p_row: null, p: { title: 'Lagos Street Reel', props: { status: 'not_started' } } });
+await as(chris, 'ws_db_row_save', { p_db: autoDb.id, p_row: aRow.id, p: { props: { status: 'in_progress' } } });
+const allTasksAfterBridge = await as(chris, 'ws_tasks_list', {});
+ok('custom database row change bridges straight into a real task in All Tasks', allTasksAfterBridge.some((x) => x.title === 'Produce: Lagos Street Reel'));
+
+// Cleanup automation test fixtures
+await as(chris, 'ws_automation_delete', { p_id: autoRev.id });
+await as(chris, 'ws_automation_delete', { p_id: autoSub.id });
+await as(chris, 'ws_automation_delete', { p_id: autoBridge.id });
+await as(chris, 'ws_page_delete', { p_id: autoDb.id });
+await as(chris, 'ws_task_delete', { p_id: tLow.id });
+await as(chris, 'ws_task_delete', { p_id: tHigh.id });
+await as(chris, 'ws_task_delete', { p_id: tPar.id });
+
 // ── switched off and on under Team access
 const set = (e, on) => q('update team_access set can_workspace=$2 where email=$1', [e, on]);
 const asPerson = (who, sql, topic) => db.transaction(async (t) => {
