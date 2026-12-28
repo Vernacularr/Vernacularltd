@@ -5,6 +5,7 @@ import { Nav, routeUrl } from './nav.js';
 import { KIND_ICON, about, googlePreviewUrl, play } from './files.js';
 import Composer, { EmojiPop } from './Composer.jsx';
 import { Join } from './Group.jsx';
+import { NewTaskDialog } from './Tasks.jsx';
 
 export const subOf = (g, s) => (g.kind === 'dm' ? `${s.other(g).job ? `${s.other(g).job}, ` : ''}${statusText(s.other(g)).replace(/^[A-Z]/, (c) => c.toLowerCase())}`
   : g.auto === 'all' ? 'Everyone at Vernacular' : g.auto === 'managers' ? 'Private' : g.kind === 'team' ? 'Internal' : [some(g.services), g.client && `for ${g.client}`].filter(Boolean).join(', '));
@@ -137,7 +138,7 @@ const gap = (a, b) => new Date(b) - new Date(a) < 15 * 60e3;
 
 export function Message({ m, before, g, inThread, hit }) {
   const s = useStore(), nav = useContext(Nav);
-  const [pick, setPick] = useState(false), [sheet, setSheet] = useState(false), [sure, setSure] = useState(false);
+  const [pick, setPick] = useState(false), [sheet, setSheet] = useState(false), [sure, setSure] = useState(false), [toTask, setToTask] = useState(false);
   const [editing, setEditing] = useState(false), [draft, setDraft] = useState(''), [saving, setSaving] = useState(false);
   const ref = useRef(null), hold = useRef(0), edRef = useRef(null);
   useLayoutEffect(() => { if (hit) ref.current?.scrollIntoView({ block: 'center' }); }, [hit]);
@@ -187,7 +188,7 @@ export function Message({ m, before, g, inThread, hit }) {
     onTouchMove: (e) => { const h = hold.current; if (h && Math.hypot(e.touches[0].clientX - h.x, e.touches[0].clientY - h.y) > 8) clearTimeout(h.t); },
     onTouchEnd: () => clearTimeout(hold.current?.t), onTouchCancel: () => clearTimeout(hold.current?.t), onContextMenu: (e) => { if (is('(hover:none)')) e.preventDefault(); },
   } : {};
-  const actions = [['Reply in thread', 'chat-teardrop-text', thread, can && !inThread], ['Edit message', 'pencil-simple', startEdit, canEdit], ['Copy link', 'link', copyLink, can], ['Copy text', 'file-text', copy, !!m.x], ['Delete message', 'trash', () => { setSheet(false); setSure(true); }, can && m.u === s.me]];
+  const actions = [['Reply in thread', 'chat-teardrop-text', thread, can && !inThread], ['Create task', 'check-square', () => setToTask(true), can], ['Edit message', 'pencil-simple', startEdit, canEdit], ['Copy link', 'link', copyLink, can], ['Copy text', 'file-text', copy, !!m.x], ['Delete message', 'trash', () => { setSheet(false); setSure(true); }, can && m.u === s.me]];
   return (
     <article ref={ref} className={cx('m', more && 'more', m.urgent && !m.gone && 'urgent', hit && 'hit', m.state && 'wait-send', editing && 'editing')} {...touch}>
       {more ? <Time at={m.at} className="gut num" /> : <button type="button" className="avb" tabIndex={-1} aria-label={`${p.name}, profile`} onClick={() => nav.person(m.u)}><Av p={p} status={false} /></button>}
@@ -215,12 +216,14 @@ export function Message({ m, before, g, inThread, hit }) {
         <button type="button" onClick={() => react('👍')} aria-label="React with thumbs up">👍</button><button type="button" onClick={() => react('🔥')} aria-label="React with fire">🔥</button>
         <button type="button" onClick={() => setPick(!pick)} aria-label="Another reaction" title="Another reaction" aria-expanded={pick}><Icon n="smiley" /></button>
         {!inThread && <button type="button" onClick={thread} aria-label="Reply in thread" title="Reply in thread"><Icon n="chat-teardrop-text" /></button>}
+        <button type="button" onClick={() => setToTask(true)} aria-label="Create task from message" title="Create task"><Icon n="check-square" /></button>
         {canEdit && <button type="button" onClick={startEdit} aria-label="Edit message" title="Edit message"><Icon n="pencil-simple" /></button>}
         <button type="button" onClick={copyLink} aria-label="Copy link to message" title="Copy link"><Icon n="link" /></button>
         {m.u === s.me && <button type="button" onClick={() => setSure(true)} aria-label="Delete message" title="Delete message"><Icon n="trash" /></button>}
         {pick && <EmojiPop className="emo-msg" onPick={react} onClose={() => setPick(false)} />}
       </div>}
       {sheet && <Dialog className="ask sheet" aria-label="Message" onClose={() => setSheet(false)}>{can && <div className="emo">{EMOJI.slice(0, 12).map((e) => <button key={e} type="button" onClick={() => react(e)} aria-label={`React with ${e}`}>{e}</button>)}</div>}{actions.filter((a) => a[3]).map(([t, ic, f]) => <button key={t} type="button" className="opt" onClick={() => { setSheet(false); f(); }}><Icon n={ic} />{t}</button>)}</Dialog>}
+      {toTask && <NewTaskDialog initial={{ title: s.decode(m.x).split('\n')[0].slice(0, 120) || m.files?.[0]?.name || '', desc: s.decode(m.x), g: g.kind === 'project' && !g.closed ? g.id : null, src: m.id, who: [s.me] }} onClose={() => setToTask(false)} onCreated={(t) => nav.task(t.id)} />}
       {sure && <Dialog className="ask shutd" aria-labelledby={`del-${m.id}`} onClose={() => setSure(false)}><form onSubmit={(e) => { e.preventDefault(); remove(); }}><header><div><h2 id={`del-${m.id}`}>Delete this message?</h2><p>It goes for everyone{m.files ? ', with its files' : ''}. This can’t be undone.</p></div></header>{m.x && <blockquote><Rich x={m.x.length > 160 ? `${m.x.slice(0, 160)}…` : m.x} links={false} /></blockquote>}<footer><button type="button" className="btn" onClick={() => setSure(false)}>Keep it</button><button className="btn dark">Delete message</button></footer></form></Dialog>}
     </article>
   );

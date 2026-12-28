@@ -9,6 +9,7 @@ import Chat, { PeoplePanel, ThreadPanel, closedLine, subOf } from './Chat.jsx';
 import GroupForm, { FormHead } from './Group.jsx';
 import Me, { PersonPanel } from './Profile.jsx';
 import Todo from './Todo.jsx';
+import { AllTasks, Office, TaskPeek } from './Tasks.jsx';
 import Find, { Closed, Info, Jump } from './Find.jsx';
 import Holler, { CallBar, Ringing } from './Holler.jsx';
 import Ask from './Reach.jsx';
@@ -31,13 +32,14 @@ export default function Workspace({ client, onDashboard, onSignOut }) {
 
 function Shell({ onDashboard, onSignOut }) {
   const s = useStore(), phone = useMedia(PHONE), narrow = useMedia(NARROW);
-  const [route, setRoute] = useState(readRoute), [panel, setPanelNow] = useState(null), [jump, setJump] = useState(false), prev = useRef(null);
+  const [route, setRoute] = useState(readRoute), [panel, setPanelNow] = useState(null), [jump, setJump] = useState(false), [taskCmd, setTaskCmd] = useState({ n: 0, a: 0 }), prev = useRef(null);
+  const clearTaskCmd = useCallback(() => setTaskCmd({ n: 0, a: 0 }), []);
 
   const go = useCallback((r, replace) => {
     const url = routeUrl(r);
     if (url !== window.location.pathname + window.location.search) window.history[replace ? 'replaceState' : 'pushState']({ ws: 1 }, '', url);
     setRoute(r); prev.current = null;
-    setPanelNow((p) => { const g = s.groups[r.g]; return r.thread ? { thread: r.thread, at: r.at } : is(NARROW) || r.v || g?.kind === 'dm' ? null : p?.people === false ? p : { people: true }; });
+    setPanelNow((p) => { const g = s.groups[r.g]; return r.t ? { task: r.t } : r.thread ? { thread: r.thread, at: r.at } : is(NARROW) || r.v || g?.kind === 'dm' ? null : p?.people === false ? p : { people: true }; });
   }, [s]);
   useEffect(() => {
     const f = () => { const r = readRoute(); setRoute(r); setPanelNow(is(NARROW) || r.v || s.groups[r.g]?.kind === 'dm' ? null : { people: true }); };
@@ -52,6 +54,7 @@ function Shell({ onDashboard, onSignOut }) {
     home: () => go(is(PHONE) ? {} : { g: s.groups[lastGroup()] ? lastGroup() : undefined }),
     setPanel(p, back) { const b = back ? prev.current : null; prev.current = null; setPanelNow(p || b); },
     person(e) { if (e === s.me) { go({ v: 'me' }); return; } setPanelNow((p) => { if (!p?.person) prev.current = p; return { person: e }; }); },
+    task(id) { setPanelNow((p) => { if (!p?.task) prev.current = p; return { task: id }; }); },
     // opens the chat at that message, with the thread beside it when there is one
     message({ g, id, p }) { if (!g) { go({ v: 'act' }); return; } go({ g, m: p || id, ...(p && { thread: p, at: id }) }); },
     reopen: async (g) => { if (await s.run(s.rpc('ws_close', { p_group: g.id, p_closed: false }).then(() => s.boot()).then(() => true))) { go({ g: g.id }); s.say(`${g.name} is open again`); } },
@@ -61,7 +64,7 @@ function Shell({ onDashboard, onSignOut }) {
   const v = route.v === 'hist' ? undefined : route.v, wanted = s.groups[route.g], start = !v && !phone && !wanted ? s.groups[lastGroup()] || Object.values(s.groups).find((g) => g.auto === 'all') : null;
   const g = wanted || start, view = v || (g ? 'chat' : 'list');
   useEffect(() => { if (s.ready && !s.mine.job && !sessionStorage.getItem('vws-hello') && !route.g) { sessionStorage.setItem('vws-hello', '1'); go({ v: 'me' }, true); } }, [s.ready]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (s.ready) { if (!narrow && view === 'chat' && g?.kind !== 'dm' && !panel) setPanelNow({ people: true }); refresh(s); } }, [s.ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (s.ready) { if (route.t) setPanelNow({ task: route.t }); else if (!narrow && view === 'chat' && g?.kind !== 'dm' && !panel) setPanelNow({ people: true }); refresh(s); } }, [s.ready]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (view === 'chat' && g) { try { localStorage.setItem(LAST, g.id); } catch { /* private window */ } } }, [view, g?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const waiting = s.waiting.length;
   useEffect(() => { document.title = `${waiting ? `(${waiting}) ` : ''}Vernacular workspace`; if (waiting) navigator.setAppBadge?.(waiting).catch(() => {}); else navigator.clearAppBadge?.().catch(() => {}); }, [waiting]);
@@ -89,11 +92,12 @@ function Shell({ onDashboard, onSignOut }) {
     );
   }
   const ask = s.reach.find((r) => r.to === s.me && r.state === 'asked');
-  const ok = { chat: !!g, info: !!g && g.kind !== 'dm', edit: !!g && s.manager && !g.closed, new: s.manager, me: true, act: true, closed: true, find: true }[view] ? view : phone ? 'list' : 'lost';
+  const ok = { chat: !!g, info: !!g && g.kind !== 'dm', edit: !!g && s.manager && !g.closed, new: s.manager, me: true, act: true, office: true, tasks: !!s.allTasks, closed: true, find: true }[view] ? view : view === 'tasks' ? 'office' : phone ? 'list' : 'lost';
+  const openTaskId = panel?.task || null;
   const show = ['chat', 'info'].includes(ok) || panel?.person ? panel : null;
-  const aside = !show ? null : show.person ? <PersonPanel key={show.person} e={show.person} g={ok === 'chat' || ok === 'info' ? g : null} /> : ok !== 'chat' ? null : show.thread ? <ThreadPanel key={show.thread} g={g} id={show.thread} at={show.at} /> : g.kind !== 'dm' && show.people ? <PeoplePanel g={g} /> : null;
+  const aside = !show || show.task ? null : show.person ? <PersonPanel key={show.person} e={show.person} g={ok === 'chat' || ok === 'info' ? g : null} /> : ok !== 'chat' ? null : show.thread ? <ThreadPanel key={show.thread} g={g} id={show.thread} at={show.at} /> : g.kind !== 'dm' && show.people ? <PeoplePanel g={g} /> : null;
   const inCall = s.call.group && s.call.full;
-  const body = { chat: () => <Chat key={g.id + (route.m || '')} g={g} at={route.m} />, info: () => <Info key={g.id} g={g} />, edit: () => <GroupForm key={g.id} g={g} />, new: () => <GroupForm />, me: () => <Me />, act: () => <Todo />, closed: () => <Closed />, find: () => <Find start={route.q} />,
+  const body = { chat: () => <Chat key={g.id + (route.m || '')} g={g} at={route.m} />, info: () => <Info key={g.id} g={g} />, edit: () => <GroupForm key={g.id} g={g} />, new: () => <GroupForm />, me: () => <Me />, act: () => <Todo />, office: () => <Office openTaskId={openTaskId} onOpenTask={(tid) => nav.task(tid)} triggerNew={taskCmd.n} onClearTriggers={clearTaskCmd} />, tasks: () => <AllTasks openTaskId={openTaskId} onOpenTask={(tid) => nav.task(tid)} triggerNew={taskCmd.n} triggerAuto={taskCmd.a} onClearTriggers={clearTaskCmd} />, closed: () => <Closed />, find: () => <Find start={route.q} />,
     lost: () => <div className="log"><p className="sysl first">You can’t open that, or it is not here any more.</p></div> }[ok];
   const toast = <div className={cx('toast', s.toast && 'show')} role="status">{s.toast?.text}</div>;
   return (
@@ -102,7 +106,7 @@ function Shell({ onDashboard, onSignOut }) {
         <div className={cx('app', aside && 'has-panel')} data-view={ok === 'list' ? 'list' : 'chat'} inert={inCall || undefined}>
           <Side view={ok} g={g} onJump={() => setJump(true)} onDashboard={onDashboard} onSignOut={onSignOut} />
           <main className="main">
-            <header className="head"><Head view={ok} g={g} p={route.p} panel={panel} /></header>
+            <header className="head"><Head view={ok} g={g} panel={panel} onNewTask={() => setTaskCmd((c) => ({ ...c, n: c.n + 1 }))} onAuto={() => setTaskCmd((c) => ({ ...c, a: c.a + 1 }))} /></header>
             <CallBar g={ok === 'chat' ? g : null} />
             {!s.online && <div className="strip" role="status"><p>You’re offline. New messages will show when you’re back.</p></div>}
             {s.online && (ok === 'chat' || ok === 'act') && <Strip />}
@@ -110,6 +114,7 @@ function Shell({ onDashboard, onSignOut }) {
           </main>
           {aside && <aside className="panel" aria-label="Details">{aside}</aside>}
         </div>
+        {openTaskId && <TaskPeek key={openTaskId} id={openTaskId} onOpen={(tid) => nav.task(tid)} onClose={() => nav.setPanel(null, true)} />}
         {inCall && <Holler />}
         {jump && <Jump onClose={() => setJump(false)} />}
         {s.ring && !s.call.group && s.groups[s.ring.g] && <Ringing key={s.ring.id} onJoin={(x) => { go({ g: x.id }); s.call.join(x); }} />}
@@ -123,9 +128,11 @@ function Shell({ onDashboard, onSignOut }) {
 }
 
 // ── the top line of each screen ──
-function Head({ view, g, panel }) {
+function Head({ view, g, panel, onNewTask, onAuto }) {
   const s = useStore(), nav = useNavIn();
   if (view === 'act') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Activity</h1><p className="trunc">What needs you, from every group</p></div></>;
+  if (view === 'office') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Office</h1><p className="trunc">Your personal desk — tasks tagged to you</p></div><button type="button" className="btn orange" aria-label="New task" onClick={onNewTask}><Icon n="plus" /><span className="lab">New task</span></button></>;
+  if (view === 'tasks') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>All Tasks</h1><p className="trunc">Company sheet, subtasks, and deadline accountability</p></div><button type="button" className="btn" aria-label="Automations" onClick={onAuto}><Icon n="arrow-clockwise" /><span className="lab">Automations</span></button><button type="button" className="btn orange" aria-label="New task" onClick={onNewTask}><Icon n="plus" /><span className="lab">New task</span></button></>;
   if (view === 'new') return <FormHead title="New group" sub="Only line managers can create groups" onBack={nav.home} />;
   if (view === 'edit') return <FormHead title="Edit details" sub={g.name} onBack={() => nav.go({ g: g.id, v: 'info' })} />;
   if (view === 'me') return <FormHead title="Your profile" sub="This is what the team sees" onBack={nav.home} />;
@@ -150,7 +157,7 @@ const useNavIn = () => useContext(Nav);
 function Notice({ n }) {
   const s = useStore(), nav = useNavIn();
   const shut = () => { s.notice = null; s.bump(); };
-  return <div className="notice" role="status"><button type="button" className="nt" onClick={() => { const here = s.call.full && n.g === s.call.group; if (here) s.call.side = 'chat'; else s.call.full = false; shut(); if (!here) nav.message({ g: n.g, id: n.m, p: n.p }); }}><Av p={s.person(n.from)} size={36} status={false} /><span><strong className="trunc">{s.person(n.from).name}{n.where && ` in ${n.where}`}</strong><span className="trunc">{n.text}</span></span></button><button type="button" className="x" aria-label="Close" onClick={shut}><Icon n="x" /></button></div>;
+  return <div className="notice" role="status"><button type="button" className="nt" onClick={() => { if (n.task) { shut(); nav.go({ v: s.allTasks ? 'tasks' : 'office', t: n.task }); return; } const here = s.call.full && n.g === s.call.group; if (here) s.call.side = 'chat'; else s.call.full = false; shut(); if (!here) nav.message({ g: n.g, id: n.m, p: n.p }); }}><Av p={s.person(n.from)} size={36} status={false} /><span><strong className="trunc">{s.person(n.from).name}{n.where && ` in ${n.where}`}</strong><span className="trunc">{n.text}</span></span></button><button type="button" className="x" aria-label="Close" onClick={shut}><Icon n="x" /></button></div>;
 }
 function Strip() {
   const s = useStore(), [st, setSt] = useState(alertState), [hid, setHid] = useState(false), p = s.mine, now = mins(Date.now());
@@ -167,7 +174,7 @@ function Strip() {
 // ── the black column ──
 function Side({ view, g, onJump, onDashboard, onSignOut }) {
   const s = useStore(), nav = useNavIn(), [menu, setMenu] = useState(false), me = s.mine, ref = useAway(menu, () => setMenu(false));
-  const groups = Object.values(s.groups).filter((x) => !x.closed), closed = Object.values(s.groups).length - groups.length, waiting = s.waiting.length;
+  const groups = Object.values(s.groups).filter((x) => !x.closed), closed = Object.values(s.groups).length - groups.length, waiting = s.waiting.length, myTasks = s.myOpenTasks.length;
   const order = (a, b) => !!b.auto - !!a.auto || (a.auto && b.auto ? (a.auto === 'all' ? -1 : 1) : new Date(b.at) - new Date(a.at));
   const row = (x) => {
     const on = view === 'chat' && g?.id === x.id, dm = x.kind === 'dm', fresh = !x.opened && s.joining(x), mine = s.call.group === x.id, title = s.title(x);
@@ -183,6 +190,8 @@ function Side({ view, g, onJump, onDashboard, onSignOut }) {
       <button type="button" className="find" onClick={onJump}><Icon n="magnifying-glass" /><span>Search</span><kbd>Ctrl K</kbd></button>
       <nav className="lists" aria-label="Groups and people">
         <button type="button" className={cx('row act-row', waiting > 0 && 'unread', view === 'act' && 'on')} aria-current={view === 'act' ? 'page' : undefined} onClick={() => nav.go({ v: 'act' })}><span className="trunc">Activity</span>{waiting > 0 && <b className="num" aria-label={`${waiting} waiting for you`}>{waiting}</b>}</button>
+        <button type="button" className={cx('row act-row', view === 'office' && 'on')} aria-current={view === 'office' ? 'page' : undefined} onClick={() => nav.go({ v: 'office' })}><Icon n="briefcase" className="nav-ic" /><span className="trunc">Office</span>{myTasks > 0 && <b className="num" aria-label={`${myTasks} open on your desk`}>{myTasks}</b>}</button>
+        {s.allTasks && <button type="button" className={cx('row act-row', view === 'tasks' && 'on')} aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => nav.go({ v: 'tasks' })}><Icon n="check-square" className="nav-ic" /><span className="trunc">All Tasks</span></button>}
         {(s.manager || closed > 0 || groups.some((x) => x.kind === 'project')) && <div className="sec">Projects{s.manager && <button type="button" aria-label="New group" title="New group" onClick={() => nav.go({ v: 'new' })}><Icon n="plus" /></button>}</div>}
         {groups.filter((x) => x.kind === 'project').sort(order).map(row)}
         {closed > 0 && <button type="button" className={cx('row shutr', view === 'closed' && 'on')} aria-current={view === 'closed' ? 'page' : undefined} onClick={() => nav.go({ v: 'closed' })}><span className="trunc">Closed projects</span><b className="num">{closed}</b></button>}

@@ -13,6 +13,7 @@ export class Store {
     this.api = api; this.me = api.me;
     this.ready = false; this.error = ''; this.online = true;
     this.people = {}; this.groups = {}; this.msgs = {}; this.hollers = {}; this.reach = []; this.activity = null;
+    this.tasks = null; this.taskDetails = {}; this.taskRules = null;
     this.drafts = {}; this.newFrom = {}; this.toast = null; this.ring = null; this.skew = 0;
     this.open = null; // the group on screen
     this.v = 0; this.subs = new Set();
@@ -67,14 +68,14 @@ export class Store {
   async boot() {
     const b = await this.rpc('ws_boot');
     this.last = Date.now(); this.skew = new Date(b.now) - Date.now();
-    this.manager = b.manager; this.admin = b.admin; this.history = b.history; this.pushKey = b.push;
+    this.manager = b.manager; this.admin = b.admin; this.allTasks = !!b.all_tasks; this.history = b.history; this.pushKey = b.push;
     this.people = Object.fromEntries(b.people.map((p) => [p.e, p]));
     this.groups = Object.fromEntries(b.groups.map((g) => [g.id, g]));
     this.hollers = b.hollers; this.reach = b.reach;
     for (const k in this.msgs) if (!this.groups[k]) delete this.msgs[k];
     if (this.call.group && !this.groups[this.call.group]) this.call.leave();
     this.ready = true; this.denied = false; this.error = ''; this.bump();
-    this.reActivity(); this.loadPhotos();
+    this.reActivity(); this.loadPhotos(); this.loadTasks();
   }
   async loadPhotos() {
     const need = Object.values(this.people).filter((p) => p.ph && this.photos[p.e]?.ph !== p.ph);
@@ -104,6 +105,29 @@ export class Store {
       if (this.call.group === d.g) return;
       this.ring = { ...d, id: Math.random() }; this.bump();
       const id = this.ring.id; setTimeout(() => { if (this.ring?.id === id) { this.ring = null; this.bump(); } }, 40e3);
+    } else if (event === 'task') {
+      this.putTask(d);
+    } else if (event === 'task_comment') {
+      const det = this.taskDetails[d.task];
+      if (det) {
+        const list = d.gone ? det.comments.filter((c) => c.id !== d.id) : [...det.comments.filter((c) => c.id !== d.id), d];
+        this.taskDetails = { ...this.taskDetails, [d.task]: { ...det, comments: list } };
+        this.bump();
+      }
+    } else if (event === 'task_ping') {
+      if (d.by && d.by !== this.me) {
+        const id = Math.random();
+        this.notice = { id, task: d.id, from: d.by, where: d.kind === 'comment' ? 'Task comment' : 'Assigned task', text: d.text ? `${d.title}: ${d.text}` : d.title };
+        clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 8000);
+        if (document.hasFocus() || alertState() !== 'on') chime();
+        this.bump();
+      }
+    } else if (event === 'reminder_ping') {
+      const id = Math.random();
+      this.notice = { id, task: d.task, from: d.by || this.me, where: 'Reminder', text: d.kind === 'comment' && d.note ? `${d.title} — ${d.note}` : `${d.title}${d.label ? ` · ${d.label}` : ''}` };
+      clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 12000);
+      if (document.hasFocus() || alertState() !== 'on') chime();
+      this.bump();
     }
   }
   message(m) {
@@ -195,6 +219,123 @@ export class Store {
   }
   async loadActivity() { const a = await this.rpc('ws_activity').catch(() => null); if (a) { this.activity = a; this.bump(); } }
   get waiting() { return (this.activity || []).filter((x) => !x.done); }
+
+  // ── tasks, subtasks, due logs and recurring rules ──
+  async loadTasks() {
+    const list = await this.rpc('ws_tasks_list').catch(() => null);
+    if (list) { this.tasks = list; this.bump(); }
+  }
+  putTask(t) {
+    if (!t?.id) return;
+    if (t.archived) {
+      if (this.tasks) {
+        // drop archived task and any direct/nested children locally
+        const drop = new Set([t.id]);
+        let grow = true;
+        while (grow) {
+          grow = false;
+          for (const x of this.tasks) if (x.p && drop.has(x.p) && !drop.has(x.id)) { drop.add(x.id); grow = true; }
+        }
+        this.tasks = this.tasks.filter((x) => !drop.has(x.id));
+      }
+      if (this.taskDetails[t.id]) { const { [t.id]: _, ...rest } = this.taskDetails; this.taskDetails = rest; }
+      this.bump();
+      return;
+    }
+    const base = this.tasks || [];
+    const mine = this.allTasks || t.who?.includes(this.me) || t.inf?.includes(this.me) || t.by === this.me || (t.p && base.some((x) => x.id === t.p));
+    if (!mine) {
+      if (base.some((x) => x.id === t.id)) {
+        this.tasks = base.filter((x) => x.id !== t.id);
+        if (this.taskDetails[t.id]) { const { [t.id]: _, ...rest } = this.taskDetails; this.taskDetails = rest; }
+        this.bump();
+      }
+      return;
+    }
+    const idx = base.findIndex((x) => x.id === t.id);
+    const next = idx >= 0 ? base.map((x, i) => (i === idx ? t : x)) : [t, ...base];
+    this.tasks = next;
+    // keep parent subtask counters in sync if a subtask changed
+    if (t.p) {
+      const pi = this.tasks.findIndex((x) => x.id === t.p);
+      if (pi >= 0) {
+        const subs = this.tasks.filter((x) => x.p === t.p);
+        this.tasks = this.tasks.map((x, i) => (i === pi ? { ...x, sub_total: subs.length, sub_done: subs.filter((s) => s.status === 'done').length } : x));
+      }
+    }
+    if (this.taskDetails[t.id]) this.taskDetails = { ...this.taskDetails, [t.id]: { ...this.taskDetails[t.id], task: t } };
+    this.bump();
+  }
+  async loadTaskDetail(id) {
+    const d = await this.run(this.rpc('ws_task_detail', { p_id: id }));
+    if (d) { this.taskDetails = { ...this.taskDetails, [id]: d }; this.putTask(d.task); }
+    return d;
+  }
+  async saveTask(id, patch) {
+    const out = await this.run(this.rpc('ws_task_save', { p_id: id || null, p: patch }));
+    if (out) {
+      this.putTask(out);
+      if (id && this.taskDetails[id] && (patch.due !== undefined || patch.due_time !== undefined || patch.remind !== undefined)) this.loadTaskDetail(id).catch(() => {});
+    }
+    return out;
+  }
+  async deleteTask(id) {
+    const ok = await this.run(this.rpc('ws_task_delete', { p_id: id }).then(() => true));
+    if (ok) this.putTask({ id, archived: true });
+    return ok;
+  }
+  async commentTask(taskId, text, reminders = []) {
+    const encoded = (text || '').trim().replace(/@([A-Za-zÀ-ÿ]+(?: [A-Za-zÀ-ÿ]+)*)/g, (all, name) => {
+      const p = Object.values(this.people).find((x) => x.name.toLowerCase() === name.toLowerCase());
+      return p ? `@[${p.e}]` : all;
+    });
+    const out = await this.run(this.rpc('ws_task_comment', { p_task: taskId, p_body: encoded, p_reminders: reminders }));
+    if (out) {
+      const det = this.taskDetails[taskId];
+      if (det) {
+        const list = [...det.comments.filter((c) => c.id !== out.id), out];
+        this.taskDetails = { ...this.taskDetails, [taskId]: { ...det, comments: list } };
+        this.bump();
+      }
+      if (reminders.length) this.loadTaskDetail(taskId).catch(() => {});
+    }
+    return out;
+  }
+  async deleteReminder(taskId, id) {
+    const ok = await this.run(this.rpc('ws_reminder_delete', { p_id: id }).then(() => true));
+    if (ok && this.taskDetails[taskId]) {
+      const det = this.taskDetails[taskId];
+      this.taskDetails = { ...this.taskDetails, [taskId]: { ...det, reminders: (det.reminders || []).filter((r) => r.id !== id) } };
+      this.bump();
+    }
+    return ok;
+  }
+  async deleteTaskComment(taskId, id) {
+    const ok = await this.run(this.rpc('ws_task_comment_delete', { p_id: id }).then(() => true));
+    if (ok && this.taskDetails[taskId]) {
+      const det = this.taskDetails[taskId];
+      this.taskDetails = { ...this.taskDetails, [taskId]: { ...det, comments: det.comments.filter((c) => c.id !== id) } };
+      this.bump();
+    }
+    return ok;
+  }
+  async loadTaskRules() {
+    const list = await this.rpc('ws_task_rules_list').catch(() => null);
+    if (list) { this.taskRules = list; this.bump(); }
+  }
+  async saveTaskRule(id, patch) {
+    const out = await this.run(this.rpc('ws_task_rule_save', { p_id: id || null, p: patch }));
+    if (out) await this.loadTaskRules();
+    return out;
+  }
+  async deleteTaskRule(id) {
+    const ok = await this.run(this.rpc('ws_task_rule_delete', { p_id: id }).then(() => true));
+    if (ok) await this.loadTaskRules();
+    return ok;
+  }
+  get myOpenTasks() {
+    return (this.tasks || []).filter((t) => !t.p && t.status !== 'done' && (t.who?.includes(this.me) || t.inf?.includes(this.me)));
+  }
 
   // ── people and groups ──
   person(e) { return this.people[e] || { e, name: e.split('@')[0], job: '', phone: '', about: '', status: 'off', n: 9 }; }

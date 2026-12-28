@@ -160,10 +160,84 @@ async function hollerMail(d) {
   return all?.length || 0;
 }
 
+export function reminderMailBody(item) {
+  const isComment = item.kind === 'comment';
+  const badge = isComment ? 'Task reminder' : 'Deadline reminder';
+  const headline = `Reminder: ${item.title}`;
+  const dueLine = item.due ? `${item.due}${item.due_time ? ` at ${item.due_time} WAT` : ''}` : null;
+  const detail = isComment && item.note ? item.note : `${item.label || 'Scheduled reminder'}${dueLine ? ` · Due ${dueLine}` : ''}`;
+  const url = `${SITE}/team?view=workspace&v=office&t=${item.task}`;
+  const text = `${headline}\n${item.project || 'Personal'}\n\n${detail}\n\nOpen task:\n${url}\n`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet"></head>
+<body style="margin:0;padding:0;background:${C.alabaster}"><div style="display:none;max-height:0;overflow:hidden">${esc(detail)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:${C.alabaster}"><tr><td align="center" style="padding:24px 8px">
+<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};font-family:${FONT};color:${C.black}">
+<tr><td bgcolor="${C.black}" style="${fill(C.black)};padding:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+<td style="padding:28px 24px;vertical-align:bottom"><img src="${SITE}/img/wordmark.png" width="167" height="40" alt="Vernacular" style="display:block;width:167px;height:auto;border:0"></td>
+<td align="right" style="padding:0;vertical-align:bottom">${stepMark()}</td></tr></table></td></tr>
+<tr><td style="padding:32px 24px 10px">
+<div style="font-size:13px;line-height:18px;font-weight:600;color:${C.orange}"><span style="display:inline-block;width:8px;height:8px;${fill(C.orange)};vertical-align:middle;margin-right:7px"></span>${esc(badge)} · ${esc(item.project || 'Personal')}</div>
+<div style="margin-top:8px;font-size:28px;line-height:33px;font-weight:700;letter-spacing:-.5px;color:${C.black}">${esc(item.title)}</div></td></tr>
+<tr><td style="padding:6px 24px 20px;font-size:16px;line-height:24px;color:${C.ink};white-space:pre-wrap;word-break:break-word">${esc(detail)}</td></tr>
+<tr><td style="padding:4px 24px 16px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="${C.orange}" style="${fill(C.orange)};border-radius:4px"><a href="${esc(url)}" style="display:inline-block;padding:14px 24px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">Open task</a></td></tr></table></td></tr>
+<tr><td style="padding:8px 24px 32px;font-size:13px;line-height:19px;color:${C.mute}">Sent by Vernacular Workspace because a reminder was scheduled for ${esc(item.label || 'now')}. Replies to this email are not seen by anyone.</td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject: headline, text, html };
+}
+
+export function taskCommentMailBody({ from, title, text: commentText, id }) {
+  const headline = `${first(from)} commented on "${title}"`;
+  const url = `${SITE}/team?view=workspace&v=office&t=${id}`;
+  const text = `${headline}\n\n${commentText}\n\nOpen and reply:\n${url}\n`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet"></head>
+<body style="margin:0;padding:0;background:${C.alabaster}"><div style="display:none;max-height:0;overflow:hidden">${esc(commentText)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:${C.alabaster}"><tr><td align="center" style="padding:24px 8px">
+<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};font-family:${FONT};color:${C.black}">
+<tr><td bgcolor="${C.black}" style="${fill(C.black)};padding:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+<td style="padding:28px 24px;vertical-align:bottom"><img src="${SITE}/img/wordmark.png" width="167" height="40" alt="Vernacular" style="display:block;width:167px;height:auto;border:0"></td>
+<td align="right" style="padding:0;vertical-align:bottom">${stepMark()}</td></tr></table></td></tr>
+<tr><td style="padding:32px 24px 10px">
+<div style="font-size:13px;line-height:18px;font-weight:600;color:${C.orange}"><span style="display:inline-block;width:8px;height:8px;${fill(C.orange)};vertical-align:middle;margin-right:7px"></span>Task comment</div>
+<div style="margin-top:8px;font-size:26px;line-height:31px;font-weight:700;letter-spacing:-.5px;color:${C.black}">${esc(title)}</div></td></tr>
+<tr><td style="padding:6px 24px 20px"><div style="padding:14px 16px;background:${C.alabaster};border-radius:4px;font-size:15px;line-height:22px;color:${C.black};white-space:pre-wrap;word-break:break-word"><b>${esc(from)}</b><br>${esc(commentText)}</div></td></tr>
+<tr><td style="padding:4px 24px 16px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="${C.orange}" style="${fill(C.orange)};border-radius:4px"><a href="${esc(url)}" style="display:inline-block;padding:14px 24px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">Reply in Workspace</a></td></tr></table></td></tr>
+<tr><td style="padding:8px 24px 32px;font-size:13px;line-height:19px;color:${C.mute}">Replies to this email are not seen by anyone. Click above to respond directly on the task.</td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject: headline, text, html };
+}
+
+async function reminderMail(d, s) {
+  const all = await d.rpc('ws_job_reminder_mail');
+  const failed = [];
+  for (const item of all || []) {
+    if (item.devices?.length) {
+      await push(d, s, item.devices, {
+        title: `Reminder: ${item.title}`,
+        body: item.kind === 'comment' && item.note ? item.note : (item.label || 'Scheduled task reminder'),
+        url: `${SITE}/team?view=workspace&v=office&t=${item.task}`,
+        tag: `rem-${item.id}`,
+      }).catch(() => {});
+    }
+    if (process.env.RESEND_API_KEY) {
+      const m = reminderMailBody(item);
+      const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: FROM, to: [item.to], ...m }) }).catch((e) => ({ ok: false, status: e.message }));
+      if (!r.ok) { console.error('Reminder email not sent', r.status); failed.push(item.id); }
+    }
+  }
+  if (failed.length) await d.rpc('ws_job_reminder_mail_failed', { p_ids: failed }).catch(() => {});
+  return all?.length || 0;
+}
+
 async function job(d, s, b) {
   if (b.job === 'setup') { await setup(d, s); return 0; }
   if (b.job === 'mail') return mail(d);
   if (b.job === 'holler_mail') return hollerMail(d);
+  if (b.job === 'reminder_mail') return reminderMail(d, s);
   if (b.job === 'message') {
     const m = await d.rpc('ws_job_message', { p_id: b.id });
     if (!m) return 0;
@@ -179,6 +253,23 @@ async function job(d, s, b) {
       reach: { title: `${who} is trying to reach you`, body: 'No answer for 15 minutes. Tap to say you are here, or when you will be back.' },
     }[b.job];
     return push(d, s, x.to, { ...note, url: linkTo(x.g), tag: `${b.job}-${x.g}` });
+  }
+  if (b.job === 'task') {
+    const x = await d.rpc('ws_job_task_devices', { p_to: b.to, p_by: b.by });
+    if (!x) return 0;
+    const who = first(x.from);
+    const title = b.kind === 'comment' ? `${who} commented on a task` : b.kind === 'recurring' ? 'Recurring task due' : `${who} assigned you a task`;
+    const body = b.kind === 'comment' && b.text ? `${b.title}: ${b.text}` : b.title;
+    const pushed = await push(d, s, x.to, { title, body, url: `${SITE}/team?view=workspace&v=office&t=${b.id}`, tag: `task-${b.id}` });
+    if (b.kind === 'comment' && b.text && process.env.RESEND_API_KEY && x.emails?.length) {
+      const m = taskCommentMailBody({ from: x.from || 'A teammate', title: b.title, text: b.text, id: b.id });
+      await Promise.all(x.emails.map((rec) => fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: FROM, to: [rec.email], ...m }),
+      }).catch(() => {})));
+    }
+    return pushed;
   }
   return null;
 }

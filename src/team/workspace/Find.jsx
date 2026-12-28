@@ -56,10 +56,14 @@ export function Jump({ onClose }) {
     { k: 'act:busy', label: 'Set status to In a meeting', sub: 'Status', do: () => { onClose(); s.status('busy', false); s.say('Marked as In a meeting'); } },
     { k: 'act:brk', label: 'Set status to On a break', sub: 'Status', do: () => { onClose(); s.status('brk', false); s.say('Marked as On a break'); } },
     { k: 'act:todo', label: 'Open Activity', sub: 'Workspace', do: () => go({ v: 'act' }) },
+    { k: 'act:office', label: 'Open Office (My Desk)', sub: 'Tasks', do: () => go({ v: 'office' }) },
+    ...(s.allTasks ? [{ k: 'act:tasks', label: 'Open All Tasks', sub: 'Tasks', do: () => go({ v: 'tasks' }) }] : []),
   ].filter((a) => ws.length > 0 && ws.every((w) => flat(`${a.label} ${a.sub}`).s.includes(w)));
+  const taskHits = ws.length ? (s.tasks || []).filter((t) => ws.every((w) => flat(`${t.title} ${t.desc}`).s.includes(w))).slice(0, 4) : [];
   const rows = [
     ...groups.slice(0, ws.length ? 5 : 8).map((g) => ({ k: g.id, do: () => go({ g: g.id }), el: <>{g.kind === 'dm' && <Av p={s.other(g)} />}<span className="trunc">{s.title(g)}</span><small>{g.kind === 'dm' ? s.other(g).job : g.closed ? 'Closed project' : g.kind === 'project' ? 'Project' : 'Team'}</small></> })),
     ...people.slice(0, ws.length ? 5 : 8).map((p) => ({ k: p.e, do: async () => { onClose(); const id = await s.dm(p.e); if (id) nav.go({ g: id }); }, el: <><Av p={p} /><span className="trunc">{p.name}</span><small>{p.job}</small></> })),
+    ...taskHits.map((t, n) => ({ k: `tk:${t.id}`, head: n === 0 ? 'Tasks' : null, do: () => { onClose(); nav.go({ v: s.allTasks ? 'tasks' : 'office', t: t.id }); }, el: <><Icon n="check-square" /><span className="trunc">{t.title}</span><small>{t.g && s.groups[t.g] ? s.groups[t.g].name : t.status.replace('_', ' ')}</small></> })),
     ...quickActions.map((a, n) => ({ k: a.k, head: n === 0 ? 'Quick actions' : null, do: a.do, el: <><span className="trunc">{a.label}</span><small>{a.sub}</small></> })),
     ...found.list.map((m, n) => ({ k: m.id, head: n === 0 ? 'Messages' : null, c: 'jmsg', do: () => { onClose(); nav.message({ g: m.g, id: m.id, p: m.p }); }, el: <><Av p={s.person(m.u)} status={false} /><span className="jm"><span className="trunc">{s.person(m.u).name} <Where m={m} /></span><span className="jt"><Mark t={asText(s, m.x) || (m.files || []).map((f) => f.name).join(', ')} ws={ws} max={90} /></span></span><small>{stamp(m.at)}</small></> })),
     ...(found.n > found.list.length ? [{ k: 'all', c: 'more', do: () => go({ v: 'find', q }), el: <span>See all {found.n} messages</span> }] : []),
@@ -70,7 +74,7 @@ export function Jump({ onClose }) {
   const keys = (e) => { const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d && rows.length) { e.preventDefault(); setI((at + d + rows.length) % rows.length); } if (e.key === 'Enter' && rows[at]) { e.preventDefault(); rows[at].do(); } };
   return (
     <Dialog className="jump" aria-label="Search" onClose={onClose}>
-      <div className="jh"><input autoFocus placeholder="Search messages, groups, people, or status…" aria-label="Search messages, groups and people" autoComplete="off" enterKeyHint="search" value={q} onChange={(e) => { setQ(e.target.value); setI(0); }} onKeyDown={keys} /><button type="button" className="x" aria-label="Close search" onClick={onClose}><Icon n="x" /></button></div>
+      <div className="jh"><input autoFocus placeholder="Search messages, tasks, groups, or people…" aria-label="Search messages, tasks, groups and people" autoComplete="off" enterKeyHint="search" value={q} onChange={(e) => { setQ(e.target.value); setI(0); }} onKeyDown={keys} /><button type="button" className="x" aria-label="Close search" onClick={onClose}><Icon n="x" /></button></div>
       <div className="res" ref={box}>{rows.map((r, n) => <div key={r.k}>{r.head && <h3>{r.head}</h3>}<button type="button" className={cx('opt', r.c, n === at && 'cur')} onClick={r.do}>{r.el}</button></div>)}
         {!rows.length && <p>{found.busy ? 'Searching…' : found.err || `Nothing found for “${q}”. Check the spelling, or try one word.`}</p>}</div>
     </Dialog>

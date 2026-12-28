@@ -8,14 +8,15 @@ import { SearchIcon } from './Filters.jsx';
 import { ChromeEmblem, HoldButton } from './BrandArt.jsx';
 
 const FIN = ['can_request', 'can_approve', 'can_pay', 'can_invoice'];
-const TEAM = ['can_workspace', 'can_enquiries', 'can_write_insights', 'can_approve_insights', 'can_edit_links', 'is_line_manager', 'is_admin'];
+const TEAM = ['can_workspace', 'can_all_tasks', 'can_enquiries', 'can_write_insights', 'can_approve_insights', 'can_edit_links', 'is_line_manager', 'is_admin'];
 
 const GROUPS = [
   {
     title: 'Workspace',
     color: 'var(--blue)',
     items: [
-      ['can_workspace', 'Workspace', 'Opens the team chat: groups, messages, files and Hollers. Off until you turn it on, for admins too'],
+      ['can_workspace', 'Workspace', 'Opens the team chat, personal Office desk, files and Hollers. Off until you turn it on, for admins too'],
+      ['can_all_tasks', 'All Tasks', 'Sees the company All Tasks sheet and Automations. Admins always have this'],
     ],
   },
   {
@@ -67,7 +68,7 @@ function summarizeRoles(a, f) {
     chips.push({ label: bits.join(' · '), color: 'var(--purple)' });
   }
   if (a.can_enquiries) chips.push({ label: 'Enquiries', color: 'var(--orange)' });
-  if (a.can_workspace) chips.push({ label: 'Workspace', color: 'var(--blue)' });
+  if (a.can_workspace) chips.push({ label: a.can_all_tasks && !a.is_admin ? 'Workspace · All Tasks' : 'Workspace', color: 'var(--blue)' });
   return chips;
 }
 
@@ -115,12 +116,13 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
 
   // the value a box shows: approvers and finance can always request payment
   const value = (a, k) => {
+    if (k === 'can_all_tasks') return !!(a.is_admin || a.can_all_tasks);
     if (TEAM.includes(k)) return !!a[k];
     const f = fin[a.email];
     if (k === 'can_request') return !!(f && (f.can_request || f.can_approve || f.can_pay));
     return !!f?.[k];
   };
-  const locked = (a, k) => k === 'can_request' && !!(fin[a.email]?.can_approve || fin[a.email]?.can_pay);
+  const locked = (a, k) => (k === 'can_all_tasks' && !!a.is_admin) || (k === 'can_request' && !!(fin[a.email]?.can_approve || fin[a.email]?.can_pay));
 
   const toggle = async (a, k) => {
     setErr(''); setBusy(a.email + k);

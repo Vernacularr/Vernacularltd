@@ -252,6 +252,56 @@ await q('update ws_people set day_start=null, leave_from=ws_today(), leave_to=ws
 ok('on leave: left for the email', await alerts() === 0);
 await as(zainab, 'ws_push_drop', { p_endpoint: 'https://push.example/zai' });
 
+// ── Phase 1: Tasks, subtasks, accountability due log, comments, privacy & recurring rules
+ok('admin has All Tasks access; regular staff does not', (await boot(chris)).all_tasks === true && (await boot(ada)).all_tasks === false && (await boot(zainab)).all_tasks === false);
+const t1 = await as(chris, 'ws_task_save', { p_id: null, p: { title: 'Audit social media accounts', g: rev, priority: 'high', due: day, who: [zainab, samuel], inf: [chris], tags: ['hr'] } });
+ok('task created in project', t1.title === 'Audit social media accounts' && t1.who.length === 2 && t1.tags.join() === 'hr', t1);
+ok('tagged teammates see the task', (await as(zainab, 'ws_tasks_list', { p_group: rev })).some((x) => x.id === t1.id));
+ok('untagged teammates do not see others tasks', !(await as(ada, 'ws_tasks_list')).some((x) => x.id === t1.id));
+const tPers = await as(chris, 'ws_task_save', { p_id: null, p: { title: 'Chris private desk item', g: null, who: [chris] } });
+ok('untagged staff cannot see Personal task tagged to someone else', !(await as(zainab, 'ws_tasks_list')).some((x) => x.id === tPers.id));
+await no('untagged staff cannot open task detail', as(zainab, 'ws_task_detail', { p_id: tPers.id }), /not here/);
+await no('cannot attach a task to a non-project team channel', as(chris, 'ws_task_save', { p_id: null, p: { title: 'Bad channel task', g: gen } }), /ongoing project/);
+await q('update team_access set can_all_tasks=true where email=$1', [ada]);
+ok('granting can_all_tasks gives All Tasks access', (await boot(ada)).all_tasks === true && (await as(ada, 'ws_tasks_list')).some((x) => x.id === t1.id));
+await q('update team_access set can_all_tasks=false where email=$1', [ada]);
+ok('revoking can_all_tasks hides others tasks again', (await boot(ada)).all_tasks === false && !(await as(ada, 'ws_tasks_list')).some((x) => x.id === t1.id));
+await as(chris, 'ws_task_delete', { p_id: tPers.id });
+const sub1 = await as(zainab, 'ws_task_save', { p_id: null, p: { title: 'Twitter audit', p: t1.id, g: rev, who: [zainab] } });
+const sub2 = await as(zainab, 'ws_task_save', { p_id: null, p: { title: 'TikTok audit', p: t1.id, g: rev, who: [samuel], status: 'done' } });
+const t1AfterSubs = (await as(chris, 'ws_task_detail', { p_id: t1.id })).task;
+ok('subtasks roll up counts', t1AfterSubs.sub_total === 2 && t1AfterSubs.sub_done === 1, t1AfterSubs);
+await no('no subtask loops', as(chris, 'ws_task_save', { p_id: t1.id, p: { p: sub1.id } }), /loop/);
+const nextDay = (await q('select (ws_today()+2)::text d'))[0].d;
+const t1Ext = await as(zainab, 'ws_task_save', { p_id: t1.id, p: { due: nextDay, due_time: '15:00', remind: '1h', ext_why: 'Client delay' } });
+const det1 = await as(chris, 'ws_task_detail', { p_id: t1.id });
+ok('extending due date logs accountability history & due reminder', t1Ext.ext === 1 && t1Ext.due_time === '15:00' && t1Ext.remind === '1h' && det1.due_log.length === 1 && det1.due_log[0].reason === 'Client delay' && det1.reminders.length >= 2, det1);
+const pastIso = new Date(Date.now() - 60e3).toISOString();
+const tc1 = await as(samuel, 'ws_task_comment', { p_task: t1.id, p_body: `Checked with @[${zainab}] @Tomorrow 9:00 am`, p_reminders: [{ remind_at: pastIso, label: 'Follow up now' }] });
+const detAfterCom = await as(chris, 'ws_task_detail', { p_id: t1.id });
+ok('task comment & @reminder saved', detAfterCom.comments.length === 1 && tc1.u === samuel && detAfterCom.reminders.some((r) => r.kind === 'comment' && r.label === 'Follow up now'), detAfterCom.reminders);
+const remMark = (await q('select max(id) i from realtime.messages'))[0].i;
+await db.query('select ws_tick()');
+const remPings = await q("select topic from realtime.messages where id > $1 and event = 'reminder_ping'", [remMark]);
+const remMails = (await db.query('select ws_job_reminder_mail() j')).rows[0].j;
+ok('ws_tick fires comment @reminder to Workspace and queues email', remPings.some((r) => r.topic === `ws:${samuel}`) && remPings.some((r) => r.topic === `ws:${zainab}`) && remMails.length >= 2, { remPings, remMails });
+const t1Done = await as(zainab, 'ws_task_save', { p_id: t1.id, p: { status: 'done' } });
+ok('completing tracks on_time and clears unsent due reminders', t1Done.on_time === true && t1Done.days_to_done === 0 && !!t1Done.done_at && (await as(chris, 'ws_task_detail', { p_id: t1.id })).reminders.filter((r) => r.kind === 'due').length === 0, t1Done);
+await no('only author deletes task comment', as(chris, 'ws_task_comment_delete', { p_id: tc1.id }), /your own/);
+await as(samuel, 'ws_task_comment_delete', { p_id: tc1.id });
+ok('task comment deleted', (await as(chris, 'ws_task_detail', { p_id: t1.id })).comments.length === 0);
+await no('only All Tasks users view recurring rules', as(zainab, 'ws_task_rules_list'), /All Tasks/);
+await no('only All Tasks users create recurring rules', as(zainab, 'ws_task_rule_save', { p_id: null, p: { title: 'Daily standup', cadence: 'daily', hour: 9 } }), /All Tasks/);
+const lagosHour = (await q("select extract(hour from (now() at time zone 'Africa/Lagos'))::int h"))[0].h;
+const rId = await as(chris, 'ws_task_rule_save', { p_id: null, p: { title: 'Morning Check In', cadence: 'daily', hour: lagosHour, who: [zainab], due_offset: 0 } });
+ok('recurring rule saved', (await as(chris, 'ws_task_rules_list')).some((r) => r.id === rId));
+await db.query('select ws_tick()');
+await db.query('select ws_tick()');
+ok('ws_tick spawns recurring task once per day', (await as(zainab, 'ws_tasks_list')).filter((x) => x.title === 'Morning Check In').length === 1);
+await as(chris, 'ws_task_rule_delete', { p_id: rId });
+await as(chris, 'ws_task_delete', { p_id: t1.id });
+ok('deleting parent archives subtasks too', !(await as(chris, 'ws_tasks_list')).some((x) => [t1.id, sub1.id, sub2.id].includes(x.id)));
+
 // ── switched off and on under Team access
 const set = (e, on) => q('update team_access set can_workspace=$2 where email=$1', [e, on]);
 const asPerson = (who, sql, topic) => db.transaction(async (t) => {

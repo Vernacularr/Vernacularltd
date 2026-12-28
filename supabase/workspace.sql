@@ -10,7 +10,8 @@
 
 -- ── Who can open it ─────────────────────────────────────────────────────────────────────────
 alter table public.team_access add column if not exists can_workspace boolean not null default false;
-create or replace view public.ws_team as select email, is_admin, is_line_manager from public.team_access where can_workspace;
+alter table public.team_access add column if not exists can_all_tasks boolean not null default false;
+create or replace view public.ws_team as select email, is_admin, is_line_manager, can_all_tasks from public.team_access where can_workspace;
 revoke all on public.ws_team from anon, authenticated;
 
 -- ── Tables ──────────────────────────────────────────────────────────────────────────────────
@@ -143,6 +144,92 @@ create table if not exists public.ws_push (
   endpoint text primary key check (endpoint like 'https://%' and length(endpoint) < 1000),
   email text not null, keys jsonb not null, added_at timestamptz not null default now()
 );
+create table if not exists public.ws_tasks (
+  id               uuid primary key default gen_random_uuid(),
+  group_id         uuid references public.ws_groups (id) on delete set null,
+  parent_id        uuid references public.ws_tasks (id) on delete cascade,
+  source_msg       uuid references public.ws_messages (id) on delete set null,
+  title            text not null check (length(trim(title)) between 1 and 200),
+  description      text not null default '' check (length(description) <= 8000),
+  status           text not null default 'not_started' check (status in ('not_started','up_next','on_hold','in_progress','in_review','done')),
+  priority         text not null default 'medium' check (priority in ('high','medium','low')),
+  due_date         date,
+  due_time         text check (due_time is null or due_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'),
+  remind           text not null default 'none' check (remind in ('none','at_time','5m','10m','15m','30m','1h','2h','on_day','1d','2d','1w')),
+  completed_at     timestamptz,
+  responsible      text[] not null default '{}',
+  informed         text[] not null default '{}',
+  desk_tags        text[] not null default '{}',
+  extension_reason text check (extension_reason is null or extension_reason in ('Client delay','Scope change','Dependency','Owner delay')),
+  position         double precision not null default 0,
+  plain            text not null default '',
+  archived         boolean not null default false,
+  created_by       text not null,
+  created_at       timestamptz not null default clock_timestamp(),
+  updated_at       timestamptz not null default clock_timestamp(),
+  updated_by       text not null
+);
+create index if not exists ws_tasks_group_idx on public.ws_tasks (group_id) where not archived;
+create index if not exists ws_tasks_parent_idx on public.ws_tasks (parent_id) where not archived;
+create index if not exists ws_tasks_status_idx on public.ws_tasks (status, due_date) where not archived;
+alter table public.ws_tasks add column if not exists due_time text check (due_time is null or due_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
+alter table public.ws_tasks add column if not exists remind text not null default 'none' check (remind in ('none','at_time','5m','10m','15m','30m','1h','2h','on_day','1d','2d','1w'));
+create table if not exists public.ws_task_due_log (
+  id         uuid primary key default gen_random_uuid(),
+  task_id    uuid not null references public.ws_tasks (id) on delete cascade,
+  old_due    date,
+  new_due    date not null,
+  reason     text,
+  changed_by text not null,
+  changed_at timestamptz not null default now()
+);
+create index if not exists ws_task_due_log_task_idx on public.ws_task_due_log (task_id, changed_at desc);
+create table if not exists public.ws_task_comments (
+  id         uuid primary key default gen_random_uuid(),
+  task_id    uuid not null references public.ws_tasks (id) on delete cascade,
+  author     text not null,
+  body       text not null check (length(body) between 1 and 4000),
+  mentions   text[] not null default '{}',
+  edited_at  timestamptz,
+  deleted    boolean not null default false,
+  created_at timestamptz not null default clock_timestamp()
+);
+create index if not exists ws_task_comments_task_idx on public.ws_task_comments (task_id, created_at);
+create table if not exists public.ws_task_rules (
+  id           uuid primary key default gen_random_uuid(),
+  title        text not null check (length(trim(title)) between 1 and 200),
+  description  text not null default '' check (length(description) <= 4000),
+  group_id     uuid references public.ws_groups (id) on delete set null,
+  responsible  text[] not null default '{}',
+  informed     text[] not null default '{}',
+  desk_tags    text[] not null default '{}',
+  priority     text not null default 'medium' check (priority in ('high','medium','low')),
+  cadence      text not null default 'weekly' check (cadence in ('daily','weekdays','weekly','monthly')),
+  day_of_week  int not null default 1 check (day_of_week between 1 and 7),
+  day_of_month int not null default 1 check (day_of_month between 1 and 28),
+  hour_lagos   int not null default 9 check (hour_lagos between 0 and 23),
+  due_offset   int not null default 0 check (due_offset between 0 and 30),
+  active       boolean not null default true,
+  last_run_at  timestamptz,
+  created_by   text not null,
+  created_at   timestamptz not null default now()
+);
+create table if not exists public.ws_reminders (
+  id         uuid primary key default gen_random_uuid(),
+  task_id    uuid not null references public.ws_tasks (id) on delete cascade,
+  comment_id uuid references public.ws_task_comments (id) on delete cascade,
+  kind       text not null default 'due' check (kind in ('due','comment')),
+  recipient  text not null,
+  created_by text not null,
+  remind_at  timestamptz not null,
+  label      text not null default '' check (length(label) <= 120),
+  note       text not null default '' check (length(note) <= 500),
+  sent_at    timestamptz,
+  emailed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists ws_reminders_due_idx on public.ws_reminders (remind_at) where sent_at is null;
+create index if not exists ws_reminders_task_idx on public.ws_reminders (task_id, remind_at);
 create table if not exists public.ws_secrets (key text primary key, value text not null); -- only the server reads this
 insert into public.ws_secrets values ('job_key', replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')) on conflict do nothing;
 insert into public.ws_secrets values ('api_url', 'https://www.vernacularltd.com/api/workspace') on conflict do nothing;
@@ -150,7 +237,8 @@ insert into public.ws_secrets values ('api_url', 'https://www.vernacularltd.com/
 -- closed to everyone except the functions below and the website's server
 do $$ declare t text; begin
   foreach t in array array['ws_people','ws_groups','ws_members','ws_messages','ws_reactions','ws_seen','ws_done','ws_alerts',
-                           'ws_reach','ws_log','ws_leave','ws_history_access','ws_holler','ws_holler_rings','ws_push','ws_secrets'] loop
+                           'ws_reach','ws_log','ws_leave','ws_history_access','ws_holler','ws_holler_rings','ws_push','ws_secrets',
+                           'ws_tasks','ws_task_due_log','ws_task_comments','ws_task_rules','ws_reminders'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select, insert, update, delete on public.%I to service_role', t);
@@ -316,12 +404,15 @@ begin
   if tg_op = 'UPDATE' and new.can_workspace is distinct from old.can_workspace then
     perform public.audit('access', 'access_changed', null, new.email, case when new.can_workspace then 'Can open the workspace' else 'Can no longer open the workspace' end);
   end if;
+  if tg_op = 'UPDATE' and new.can_all_tasks is distinct from old.can_all_tasks then
+    perform public.audit('access', 'access_changed', null, new.email, case when new.can_all_tasks then 'Can open All Tasks' else 'Can no longer open All Tasks' end);
+  end if;
   perform ws_sync_person(coalesce(new.email, old.email));
   perform ws_tell(ws_everyone() || array(select coalesce(new.email, old.email) except select unnest(ws_everyone())), 'boot', '{}');
   return null;
 end $$;
 drop trigger if exists ws_team_changed on public.team_access;
-create trigger ws_team_changed after insert or delete or update of is_line_manager, can_workspace on public.team_access
+create trigger ws_team_changed after insert or delete or update of is_line_manager, can_workspace, can_all_tasks, is_admin on public.team_access
   for each row execute function public.ws_team_changed();
 
 -- ── Opening the app ─────────────────────────────────────────────────────────────────────────
@@ -332,6 +423,7 @@ begin
   if not exists (select 1 from ws_people where email = me) then perform ws_sync_person(me); end if;
   update ws_people set active_at = now() where email = me;
   return jsonb_build_object('me', me, 'manager', mgr, 'admin', admin,
+    'all_tasks', admin or exists (select 1 from ws_team where email = me and can_all_tasks),
     'history', admin or exists (select 1 from ws_history_access where email = me),
     'now', now(),
     'people', (select jsonb_agg(ws_person_json(p) order by p.name) from ws_people p),
@@ -867,6 +959,366 @@ create or replace function public.ws_push_drop(p_endpoint text) returns void lan
   delete from ws_push where endpoint = p_endpoint and email = ws_me()
 $$;
 
+-- ── Tasks, subtasks, accountability and recurring rules ─────────────────────────────────────
+create or replace function public.ws_can_all_tasks(p_email text default null) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from ws_team where email = coalesce(p_email, public.current_email()) and (is_admin or can_all_tasks))
+$$;
+create or replace function public.ws_all_tasks_users() returns text[]
+language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(email), '{}') from ws_team where is_admin or can_all_tasks
+$$;
+create or replace function public.ws_task_ok(t public.ws_tasks, p_email text default null) returns boolean
+language sql stable security definer set search_path = public as $$
+  select ws_ok() and (
+    ws_can_all_tasks(coalesce(p_email, public.current_email()))
+    or coalesce(p_email, public.current_email()) = any (t.responsible)
+    or coalesce(p_email, public.current_email()) = any (t.informed)
+    or t.created_by = coalesce(p_email, public.current_email())
+    or (t.parent_id is not null and exists (
+      select 1 from ws_tasks p where p.id = t.parent_id and not p.archived and (
+        coalesce(p_email, public.current_email()) = any (p.responsible)
+        or coalesce(p_email, public.current_email()) = any (p.informed)
+        or p.created_by = coalesce(p_email, public.current_email())))))
+$$;
+create or replace function public.ws_task_watchers(t public.ws_tasks) returns text[]
+language sql stable security definer set search_path = public as $$
+  select (select coalesce(array_agg(distinct e), '{}')
+    from unnest(ws_all_tasks_users() || t.responsible || t.informed || array[t.created_by]) e
+    where exists (select 1 from ws_team x where x.email = e))
+$$;
+create or replace function public.ws_compute_remind_at(p_due date, p_time text, p_remind text) returns timestamptz
+language plpgsql immutable as $$
+declare base timestamptz;
+begin
+  if p_due is null or coalesce(p_remind, 'none') = 'none' then return null; end if;
+  if p_remind = 'on_day' then return (p_due + time '09:00') at time zone 'Africa/Lagos'; end if;
+  if p_remind = '1d' then return ((p_due - 1) + time '09:00') at time zone 'Africa/Lagos'; end if;
+  if p_remind = '2d' then return ((p_due - 2) + time '09:00') at time zone 'Africa/Lagos'; end if;
+  if p_remind = '1w' then return ((p_due - 7) + time '09:00') at time zone 'Africa/Lagos'; end if;
+  base := (p_due + coalesce(nullif(p_time, '')::time, time '09:00')) at time zone 'Africa/Lagos';
+  return case p_remind
+    when 'at_time' then base
+    when '5m'  then base - interval '5 minutes'
+    when '10m' then base - interval '10 minutes'
+    when '15m' then base - interval '15 minutes'
+    when '30m' then base - interval '30 minutes'
+    when '1h'  then base - interval '1 hour'
+    when '2h'  then base - interval '2 hours'
+    else null
+  end;
+end $$;
+create or replace function public.ws_remind_label(p_remind text) returns text
+language sql immutable as $$
+  select case coalesce(p_remind, 'none')
+    when 'at_time' then 'At time of event'
+    when '5m'      then '5 minutes before'
+    when '10m'     then '10 minutes before'
+    when '15m'     then '15 minutes before'
+    when '30m'     then '30 minutes before'
+    when '1h'      then '1 hour before'
+    when '2h'      then '2 hours before'
+    when 'on_day'  then 'On day of event (9:00 am)'
+    when '1d'      then '1 day before (9:00 am)'
+    when '2d'      then '2 days before (9:00 am)'
+    when '1w'      then '1 week before (9:00 am)'
+    else ''
+  end
+$$;
+create or replace function public.ws_sync_task_reminders(t public.ws_tasks) returns void
+language plpgsql security definer set search_path = public as $$
+declare ra timestamptz; rec text; targets text[];
+begin
+  delete from ws_reminders where task_id = t.id and kind = 'due' and sent_at is null;
+  if t.archived or t.status = 'done' or t.due_date is null or coalesce(t.remind, 'none') = 'none' then return; end if;
+  ra := ws_compute_remind_at(t.due_date, t.due_time, t.remind);
+  if ra is null then return; end if;
+  select coalesce(array_agg(distinct e), '{}') into targets
+    from unnest(case when cardinality(t.responsible) + cardinality(t.informed) > 0 then t.responsible || t.informed else array[t.created_by] end) e
+    where exists (select 1 from ws_team x where x.email = e);
+  foreach rec in array targets loop
+    insert into ws_reminders (task_id, kind, recipient, created_by, remind_at, label, note)
+    values (t.id, 'due', rec, t.updated_by, ra, ws_remind_label(t.remind), t.title);
+  end loop;
+end $$;
+create or replace function public.ws_task_json(t public.ws_tasks) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'id', t.id, 'g', t.group_id, 'p', t.parent_id, 'src', t.source_msg,
+    'title', t.title, 'desc', t.description, 'status', t.status, 'priority', t.priority,
+    'due', t.due_date, 'due_time', t.due_time, 'remind', t.remind, 'remind_at', ws_compute_remind_at(t.due_date, t.due_time, t.remind),
+    'done_at', t.completed_at, 'who', to_jsonb(t.responsible), 'inf', to_jsonb(t.informed),
+    'tags', to_jsonb(t.desk_tags), 'ext_why', t.extension_reason, 'pos', t.position,
+    'by', t.created_by, 'at', t.created_at, 'upd', t.updated_at, 'upd_by', t.updated_by,
+    'archived', t.archived,
+    'ext', (select count(*)::int from ws_task_due_log l where l.task_id = t.id),
+    'comments', (select count(*)::int from ws_task_comments c where c.task_id = t.id and not c.deleted),
+    'sub_total', (select count(*)::int from ws_tasks s where s.parent_id = t.id and not s.archived),
+    'sub_done', (select count(*)::int from ws_tasks s where s.parent_id = t.id and not s.archived and s.status = 'done'),
+    'days_late', case when t.due_date is null then null
+      when t.status = 'done' and t.completed_at is not null then greatest(0, ((t.completed_at at time zone 'Africa/Lagos')::date - t.due_date))
+      else greatest(0, (ws_today() - t.due_date)) end,
+    'days_to_done', case when t.completed_at is not null then greatest(0, ((t.completed_at at time zone 'Africa/Lagos')::date - (t.created_at at time zone 'Africa/Lagos')::date)) end,
+    'on_time', case when t.due_date is not null and t.status = 'done' and t.completed_at is not null then ((t.completed_at at time zone 'Africa/Lagos')::date <= t.due_date) end)
+$$;
+create or replace function public.ws_tasks_list(p_group uuid default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if p_group is not null and not ws_in(p_group) then raise exception 'You are not in this group'; end if;
+  return (select coalesce(jsonb_agg(ws_task_json(t) order by (t.status = 'done'), t.due_date nulls last, t.position, t.created_at desc), '[]')
+    from ws_tasks t where not t.archived and (p_group is null or t.group_id = p_group) and ws_task_ok(t, me));
+end $$;
+create or replace function public.ws_task_detail(p_id uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me(); t ws_tasks;
+begin
+  select * into t from ws_tasks where id = p_id and not archived;
+  if not found or not ws_task_ok(t, me) then raise exception 'That task is not here any more'; end if;
+  return jsonb_build_object(
+    'task', ws_task_json(t),
+    'due_log', (select coalesce(jsonb_agg(jsonb_build_object('id', l.id, 'old', l.old_due, 'new', l.new_due, 'reason', l.reason, 'by', l.changed_by, 'at', l.changed_at) order by l.changed_at desc), '[]')
+      from ws_task_due_log l where l.task_id = p_id),
+    'reminders', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'kind', r.kind, 'to', r.recipient, 'by', r.created_by, 'at', r.remind_at, 'label', r.label, 'note', r.note, 'sent', r.sent_at is not null) order by r.remind_at), '[]')
+      from ws_reminders r where r.task_id = p_id and r.sent_at is null and (r.recipient = me or r.created_by = me or ws_can_all_tasks(me))),
+    'comments', (select coalesce(jsonb_agg(jsonb_build_object('id', c.id, 'u', c.author, 'x', c.body, 'at', c.created_at, 'edited', c.edited_at) order by c.created_at), '[]')
+      from ws_task_comments c where c.task_id = p_id and not c.deleted));
+end $$;
+create or replace function public.ws_task_save(p_id uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); t ws_tasks; had ws_tasks;
+  v_title text; v_desc text; v_status text; v_pri text; v_due date; v_due_time text; v_remind text; v_group uuid; v_parent uuid; v_src uuid;
+  v_who text[]; v_inf text[]; v_tags text[]; v_why text; v_pos double precision;
+  added text[]; j jsonb;
+begin
+  if p_id is not null then
+    select * into had from ws_tasks where id = p_id and not archived;
+    if not found or not ws_task_ok(had, me) then raise exception 'That task is not here any more'; end if;
+  end if;
+  v_title := trim(coalesce(p ->> 'title', had.title, ''));
+  if v_title = '' then raise exception 'Give the task a name'; end if;
+  if length(v_title) > 200 then raise exception 'Task name is too long'; end if;
+  v_desc := coalesce(p ->> 'desc', had.description, '');
+  v_status := coalesce(p ->> 'status', had.status, 'not_started');
+  if v_status not in ('not_started','up_next','on_hold','in_progress','in_review','done') then raise exception 'Invalid task status'; end if;
+  v_pri := coalesce(p ->> 'priority', had.priority, 'medium');
+  if v_pri not in ('high','medium','low') then raise exception 'Invalid priority'; end if;
+  v_group := case when p ? 'g' then nullif(p ->> 'g', '')::uuid else had.group_id end;
+  if v_group is not null then
+    if not exists (select 1 from ws_groups where id = v_group and kind = 'project' and closed_at is null) then
+      raise exception 'Attach the task to an ongoing project, or keep it as a personal task';
+    end if;
+    if not ws_can_all_tasks(me) and not ws_in(v_group) then raise exception 'You are not in that project'; end if;
+  end if;
+  v_parent := case when p ? 'p' then nullif(p ->> 'p', '')::uuid else had.parent_id end;
+  if v_parent is not null then
+    if v_parent = p_id then raise exception 'A task cannot be its own subtask'; end if;
+    if not exists (select 1 from ws_tasks x where x.id = v_parent and not x.archived and ws_task_ok(x, me)) then raise exception 'Parent task not found'; end if;
+    if p_id is not null and exists (
+      with recursive up as (select id, parent_id from ws_tasks where id = v_parent union all select x.id, x.parent_id from ws_tasks x join up on x.id = up.parent_id)
+      select 1 from up where id = p_id) then raise exception 'Subtask loop is not allowed'; end if;
+  end if;
+  v_src := case when p_id is null and p ? 'src' then nullif(p ->> 'src', '')::uuid else had.source_msg end;
+  v_due := case when p ? 'due' then nullif(p ->> 'due', '')::date else had.due_date end;
+  v_due_time := case when v_due is null then null when p ? 'due_time' then nullif(trim(coalesce(p ->> 'due_time', '')), '') else had.due_time end;
+  if v_due_time is not null and v_due_time !~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' then raise exception 'Enter a valid time (HH:MM)'; end if;
+  v_remind := case when v_due is null then 'none' when p ? 'remind' then coalesce(nullif(trim(coalesce(p ->> 'remind', '')), ''), 'none') else coalesce(had.remind, 'none') end;
+  if v_remind not in ('none','at_time','5m','10m','15m','30m','1h','2h','on_day','1d','2d','1w') then raise exception 'Choose a valid reminder time'; end if;
+  v_why := case when p ? 'ext_why' then nullif(trim(coalesce(p ->> 'ext_why', '')), '') else had.extension_reason end;
+  if v_why is not null and v_why not in ('Client delay','Scope change','Dependency','Owner delay') then raise exception 'Choose a valid extension reason'; end if;
+  v_who := case when p ? 'who' then coalesce((select array_agg(distinct e) from jsonb_array_elements_text(coalesce(p -> 'who', '[]')) e where exists (select 1 from ws_team x where x.email = e)), '{}') else coalesce(had.responsible, '{}') end;
+  v_inf := case when p ? 'inf' then coalesce((select array_agg(distinct e) from jsonb_array_elements_text(coalesce(p -> 'inf', '[]')) e where exists (select 1 from ws_team x where x.email = e)), '{}') else coalesce(had.informed, '{}') end;
+  v_tags := case when p ? 'tags' then coalesce((select array_agg(distinct lower(trim(x))) from jsonb_array_elements_text(coalesce(p -> 'tags', '[]')) x where trim(x) <> '' and length(trim(x)) <= 24), '{}') else coalesce(had.desk_tags, '{}') end;
+  v_pos := case when p ? 'pos' then (p ->> 'pos')::double precision else coalesce(had.position, 0) end;
+
+  if p_id is null then
+    if v_group is null and cardinality(v_who) = 0 then
+      v_who := array[me];
+    elsif not ws_can_all_tasks(me) and cardinality(v_who) = 0 and cardinality(v_inf) = 0 then
+      v_who := array[me];
+    end if;
+    insert into ws_tasks (group_id, parent_id, source_msg, title, description, status, priority, due_date, due_time, remind, completed_at, responsible, informed, desk_tags, extension_reason, position, plain, created_by, updated_by)
+    values (v_group, v_parent, v_src, v_title, v_desc, v_status, v_pri, v_due, v_due_time, v_remind, case when v_status = 'done' then now() end, v_who, v_inf, v_tags, v_why, v_pos, ws_plain(v_title || ' ' || v_desc), me, me)
+    returning * into t;
+    added := array(select e from unnest(v_who) e where e <> me);
+  else
+    -- log deadline extensions automatically
+    if had.due_date is not null and v_due is not null and v_due > had.due_date then
+      insert into ws_task_due_log (task_id, old_due, new_due, reason, changed_by) values (p_id, had.due_date, v_due, v_why, me);
+    end if;
+    update ws_tasks set
+      group_id = v_group, parent_id = v_parent, title = v_title, description = v_desc,
+      status = v_status, priority = v_pri, due_date = v_due, due_time = v_due_time, remind = v_remind,
+      completed_at = case when v_status = 'done' and had.status <> 'done' then now() when v_status <> 'done' then null else had.completed_at end,
+      responsible = v_who, informed = v_inf, desk_tags = v_tags, extension_reason = v_why,
+      position = v_pos, plain = ws_plain(v_title || ' ' || v_desc), updated_at = clock_timestamp(), updated_by = me
+    where id = p_id returning * into t;
+    added := array(select e from unnest(v_who) e where e <> me and not (e = any (had.responsible)));
+  end if;
+
+  perform ws_sync_task_reminders(t);
+  j := ws_task_json(t);
+  perform ws_tell(
+    (select coalesce(array_agg(distinct e), '{}') from unnest(ws_task_watchers(t) || coalesce(had.responsible, '{}') || coalesce(had.informed, '{}')) e where exists (select 1 from ws_team x where x.email = e)),
+    'task', j);
+  if cardinality(added) > 0 then
+    perform ws_tell(added, 'task_ping', jsonb_build_object('id', t.id, 'title', t.title, 'by', me, 'kind', 'assigned'));
+    perform ws_job(jsonb_build_object('job', 'task', 'id', t.id, 'title', t.title, 'to', to_jsonb(added), 'by', me, 'kind', 'assigned'));
+  end if;
+  return j;
+end $$;
+create or replace function public.ws_task_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); t ws_tasks; w text[];
+begin
+  select * into t from ws_tasks where id = p_id and not archived;
+  if not found or not ws_task_ok(t, me) then raise exception 'That task is not here any more'; end if;
+  w := ws_task_watchers(t);
+  with recursive tree as (select id from ws_tasks where id = p_id union all select x.id from ws_tasks x join tree on x.parent_id = tree.id)
+  update ws_tasks set archived = true, updated_at = now(), updated_by = me where id in (select id from tree);
+  delete from ws_reminders where task_id = p_id and sent_at is null;
+  perform ws_tell(w, 'task', jsonb_build_object('id', p_id, 'archived', true));
+end $$;
+drop function if exists public.ws_task_comment(uuid, text);
+create or replace function public.ws_task_comment(p_task uuid, p_body text, p_reminders jsonb default '[]'::jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); t ws_tasks; c ws_task_comments; m text[]; notify text[]; j jsonb;
+  rem jsonb; ra timestamptz; rto text[]; rec text;
+begin
+  select * into t from ws_tasks where id = p_task and not archived;
+  if not found or not ws_task_ok(t, me) then raise exception 'That task is not here any more'; end if;
+  p_body := trim(both E' \n\t' from coalesce(p_body, ''));
+  if p_body = '' then raise exception 'Write something first'; end if;
+  select coalesce(array_agg(distinct x[1]), '{}') into m from regexp_matches(p_body, '@\[([^\]\s]+)\]', 'g') x where exists (select 1 from ws_team z where z.email = x[1]) and x[1] <> me;
+  insert into ws_task_comments (task_id, author, body, mentions) values (p_task, me, p_body, m) returning * into c;
+  -- schedule any inline @date reminders attached to this comment
+  if jsonb_typeof(coalesce(p_reminders, '[]'::jsonb)) = 'array' and jsonb_array_length(coalesce(p_reminders, '[]'::jsonb)) > 0 then
+    select coalesce(array_agg(distinct e), '{}') into rto from unnest(array[me] || m) e where exists (select 1 from ws_team z where z.email = e);
+    for rem in select * from jsonb_array_elements(p_reminders) loop
+      ra := nullif(trim(coalesce(rem ->> 'remind_at', '')), '')::timestamptz;
+      if ra is not null then
+        foreach rec in array rto loop
+          insert into ws_reminders (task_id, comment_id, kind, recipient, created_by, remind_at, label, note)
+          values (p_task, c.id, 'comment', rec, me, ra, left(coalesce(rem ->> 'label', 'Comment reminder'), 120), left(ws_words(p_body), 400));
+        end loop;
+      end if;
+    end loop;
+  end if;
+  update ws_tasks set updated_at = clock_timestamp(), updated_by = me where id = p_task returning * into t;
+  j := jsonb_build_object('id', c.id, 'task', p_task, 'u', c.author, 'x', c.body, 'at', c.created_at);
+  perform ws_tell(ws_task_watchers(t), 'task_comment', j);
+  perform ws_tell(ws_task_watchers(t), 'task', ws_task_json(t));
+  select coalesce(array_agg(distinct e), '{}') into notify from unnest(m || t.responsible || t.informed) e where e <> me and exists (select 1 from ws_team z where z.email = e);
+  if cardinality(notify) > 0 then
+    perform ws_tell(notify, 'task_ping', jsonb_build_object('id', t.id, 'title', t.title, 'by', me, 'kind', 'comment', 'text', left(ws_words(p_body), 160)));
+    perform ws_job(jsonb_build_object('job', 'task', 'id', t.id, 'title', t.title, 'to', to_jsonb(notify), 'by', me, 'kind', 'comment', 'text', left(ws_words(p_body), 300)));
+  end if;
+  return j;
+end $$;
+create or replace function public.ws_reminder_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  delete from ws_reminders where id = p_id and (recipient = me or created_by = me or ws_can_all_tasks(me));
+  if not found then raise exception 'Reminder not found'; end if;
+end $$;
+create or replace function public.ws_task_comment_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); c ws_task_comments; t ws_tasks;
+begin
+  update ws_task_comments set deleted = true where id = p_id and author = me returning * into c;
+  if not found then raise exception 'You can only delete your own comments'; end if;
+  select * into t from ws_tasks where id = c.task_id;
+  if found then
+    perform ws_tell(ws_task_watchers(t), 'task_comment', jsonb_build_object('id', p_id, 'task', c.task_id, 'gone', true));
+    perform ws_tell(ws_task_watchers(t), 'task', ws_task_json(t));
+  end if;
+end $$;
+create or replace function public.ws_task_rules_list() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if not ws_can_all_tasks(me) then raise exception 'Only people with All Tasks access can view automations'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object(
+    'id', r.id, 'title', r.title, 'desc', r.description, 'g', r.group_id,
+    'who', to_jsonb(r.responsible), 'inf', to_jsonb(r.informed), 'tags', to_jsonb(r.desk_tags),
+    'priority', r.priority, 'cadence', r.cadence, 'dow', r.day_of_week, 'dom', r.day_of_month,
+    'hour', r.hour_lagos, 'due_offset', r.due_offset, 'active', r.active, 'last', r.last_run_at, 'by', r.created_by
+  ) order by r.created_at desc), '[]') from ws_task_rules r);
+end $$;
+create or replace function public.ws_task_rule_save(p_id uuid, p jsonb) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); r ws_task_rules; v_title text := trim(coalesce(p ->> 'title', '')); v_g uuid := nullif(p ->> 'g', '')::uuid;
+  v_who text[]; v_inf text[]; v_tags text[];
+begin
+  if not ws_can_all_tasks(me) then raise exception 'Only admins or people with All Tasks access can manage automations'; end if;
+  if v_title = '' then raise exception 'Give the recurring task a name'; end if;
+  if v_g is not null and not exists (select 1 from ws_groups where id = v_g and kind = 'project' and closed_at is null) then
+    raise exception 'Attach the automation to an ongoing project, or keep it as a personal task';
+  end if;
+  v_who := coalesce((select array_agg(distinct e) from jsonb_array_elements_text(coalesce(p -> 'who', '[]')) e where exists (select 1 from ws_team x where x.email = e)), '{}');
+  v_inf := coalesce((select array_agg(distinct e) from jsonb_array_elements_text(coalesce(p -> 'inf', '[]')) e where exists (select 1 from ws_team x where x.email = e)), '{}');
+  v_tags := coalesce((select array_agg(distinct lower(trim(x))) from jsonb_array_elements_text(coalesce(p -> 'tags', '[]')) x where trim(x) <> ''), '{}');
+  if p_id is null then
+    insert into ws_task_rules (title, description, group_id, responsible, informed, desk_tags, priority, cadence, day_of_week, day_of_month, hour_lagos, due_offset, active, created_by)
+    values (v_title, coalesce(p ->> 'desc', ''), v_g, v_who, v_inf, v_tags, coalesce(p ->> 'priority', 'medium'),
+      coalesce(p ->> 'cadence', 'weekly'), coalesce((p ->> 'dow')::int, 1), coalesce((p ->> 'dom')::int, 1),
+      coalesce((p ->> 'hour')::int, 9), coalesce((p ->> 'due_offset')::int, 0), coalesce((p ->> 'active')::boolean, true), me)
+    returning * into r;
+  else
+    update ws_task_rules set title = v_title, description = coalesce(p ->> 'desc', ''), group_id = v_g,
+      responsible = v_who, informed = v_inf, desk_tags = v_tags, priority = coalesce(p ->> 'priority', 'medium'),
+      cadence = coalesce(p ->> 'cadence', 'weekly'), day_of_week = coalesce((p ->> 'dow')::int, 1),
+      day_of_month = coalesce((p ->> 'dom')::int, 1), hour_lagos = coalesce((p ->> 'hour')::int, 9),
+      due_offset = coalesce((p ->> 'due_offset')::int, 0), active = coalesce((p ->> 'active')::boolean, true)
+    where id = p_id returning * into r;
+    if not found then raise exception 'Recurring rule not found'; end if;
+  end if;
+  return r.id;
+end $$;
+create or replace function public.ws_task_rule_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if not ws_can_all_tasks(me) then raise exception 'Only admins or people with All Tasks access can manage automations'; end if;
+  delete from ws_task_rules where id = p_id;
+end $$;
+create or replace function public.ws_job_task_devices(p_to text[], p_by text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('from', (select name from ws_people where email = p_by),
+    'emails', (select coalesce(jsonb_agg(jsonb_build_object('email', p.email, 'name', p.name)), '[]') from ws_people p join ws_team t on t.email = p.email where p.email = any (p_to)),
+    'to', (select coalesce(jsonb_agg(jsonb_build_object('endpoint', d.endpoint, 'keys', d.keys)), '[]') from ws_push d where d.email = any (p_to)))
+$$;
+create or replace view public.ws_reminder_mail_waiting as
+  select r.id, r.task_id, r.kind, r.recipient, r.created_by, r.remind_at, r.label, r.note,
+         tk.title as task_title, tk.due_date, tk.due_time, g.name as project_name
+  from public.ws_reminders r
+  join public.ws_tasks tk on tk.id = r.task_id and not tk.archived and tk.status <> 'done'
+  join public.ws_team tm on tm.email = r.recipient
+  left join public.ws_groups g on g.id = tk.group_id
+  where r.sent_at is not null and r.emailed_at is null and r.sent_at > now() - interval '24 hours';
+revoke all on public.ws_reminder_mail_waiting from anon, authenticated;
+create or replace function public.ws_job_reminder_mail() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare out jsonb;
+begin
+  with took as (
+    update ws_reminders r set emailed_at = now() from ws_reminder_mail_waiting w where w.id = r.id and r.emailed_at is null
+    returning r.id, r.task_id, r.kind, r.recipient, r.created_by, r.remind_at, r.label, r.note)
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', t.id, 'task', t.task_id, 'kind', t.kind, 'to', t.recipient, 'name', ws_first(t.recipient),
+    'from', (select name from ws_people where email = t.created_by),
+    'title', tk.title, 'due', tk.due_date, 'due_time', tk.due_time, 'project', coalesce(g.name, 'Personal'),
+    'label', t.label, 'note', t.note, 'at', t.remind_at,
+    'devices', (select coalesce(jsonb_agg(jsonb_build_object('endpoint', d.endpoint, 'keys', d.keys)), '[]') from ws_push d where d.email = t.recipient)
+  ) order by t.remind_at), '[]') into out
+  from took t join ws_tasks tk on tk.id = t.task_id left join ws_groups g on g.id = tk.group_id;
+  return out;
+end $$;
+create or replace function public.ws_job_reminder_mail_failed(p_ids uuid[]) returns void language sql security definer set search_path = public as $$
+  update ws_reminders set emailed_at = null where id = any (p_ids)
+$$;
+
 -- ── For the website's server only ───────────────────────────────────────────────────────────
 -- devices to alert about a message, straight away. Only people who finished for today or are on leave are left for the
 -- email, unless it is urgent or for everyone. Not having marked in yet does not stop alerts.
@@ -942,7 +1394,7 @@ $$;
 -- ── Every minute ────────────────────────────────────────────────────────────────────────────
 create or replace function public.ws_tick() returns void
 language plpgsql security definer set search_path = public as $$
-declare t timestamp := now() at time zone 'Africa/Lagos'; p ws_people; r ws_reach; d date; h uuid; x record;
+declare t timestamp := now() at time zone 'Africa/Lagos'; p ws_people; r ws_reach; d date; h uuid; x record; rr ws_task_rules; nt ws_tasks; rem record;
 begin
   -- a forgotten "Finished for today" ends at 5:00, once the person has been away from the app for half an hour
   for p in select * from ws_people where status <> 'off' and (
@@ -977,6 +1429,32 @@ begin
   end if;
   -- reasons are cleared at the end of the day
   update ws_reach set why = null where why is not null and (asked_at at time zone 'Africa/Lagos')::date < t::date;
+  -- recurring tasks that are due this hour (Lagos time)
+  for rr in select * from ws_task_rules where active and hour_lagos = extract(hour from t)::int
+      and (last_run_at is null or (last_run_at at time zone 'Africa/Lagos')::date < t::date)
+      and (cadence = 'daily'
+        or (cadence = 'weekdays' and ws_workday(t::date))
+        or (cadence = 'weekly' and extract(isodow from t::date)::int = day_of_week)
+        or (cadence = 'monthly' and extract(day from t::date)::int = day_of_month)) loop
+    insert into ws_tasks (group_id, title, description, status, priority, due_date, responsible, informed, desk_tags, plain, created_by, updated_by)
+    values (rr.group_id, rr.title, rr.description, 'not_started', rr.priority, t::date + rr.due_offset, rr.responsible, rr.informed, rr.desk_tags, ws_plain(rr.title || ' ' || rr.description), rr.created_by, rr.created_by)
+    returning * into nt;
+    update ws_task_rules set last_run_at = now() where id = rr.id;
+    perform ws_tell(ws_task_watchers(nt), 'task', ws_task_json(nt));
+    if cardinality(rr.responsible) > 0 then
+      perform ws_job(jsonb_build_object('job', 'task', 'id', nt.id, 'title', nt.title, 'to', to_jsonb(rr.responsible), 'by', rr.created_by, 'kind', 'recurring'));
+    end if;
+  end loop;
+  -- fire scheduled due-date & @comment reminders (Workspace realtime + Push + Email)
+  for rem in select rm.*, tk.title as task_title
+      from ws_reminders rm join ws_tasks tk on tk.id = rm.task_id
+      where rm.sent_at is null and rm.remind_at <= now() and not tk.archived and tk.status <> 'done' loop
+    update ws_reminders set sent_at = now() where id = rem.id;
+    perform ws_tell(array[rem.recipient], 'reminder_ping', jsonb_build_object(
+      'id', rem.id, 'task', rem.task_id, 'title', rem.task_title, 'kind', rem.kind,
+      'label', rem.label, 'note', rem.note, 'by', rem.created_by, 'at', rem.remind_at));
+  end loop;
+  if exists (select 1 from ws_reminder_mail_waiting) then perform ws_job('{"job":"reminder_mail"}'); end if;
   delete from ws_holler_rings where emailed_at is null and created_at < now() - interval '30 minutes';
   if exists (select 1 from ws_holler_mail_waiting) then perform ws_job('{"job":"holler_mail"}'); end if;
   if exists (select 1 from ws_mail_waiting) then perform ws_job('{"job":"mail"}'); end if;
@@ -990,7 +1468,9 @@ do $$ declare f record; begin
     execute format('grant execute on function %s to service_role', f.s);
     if f.proname in ('ws_boot', 'ws_photos', 'ws_beat', 'ws_messages_in', 'ws_send', 'ws_edit', 'ws_unsend', 'ws_react', 'ws_read', 'ws_got', 'ws_group_save', 'ws_role', 'ws_close', 'ws_dm',
                      'ws_profile', 'ws_status', 'ws_go_on_leave', 'ws_history', 'ws_history_allow', 'ws_activity', 'ws_mark_done', 'ws_search', 'ws_files', 'ws_answer',
-                     'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_push_save', 'ws_push_drop', 'ws_in', 'ws_in_text', 'ws_ok') then
+                     'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_push_save', 'ws_push_drop',
+                     'ws_tasks_list', 'ws_task_detail', 'ws_task_save', 'ws_task_delete', 'ws_task_comment', 'ws_task_comment_delete',
+                     'ws_reminder_delete', 'ws_task_rules_list', 'ws_task_rule_save', 'ws_task_rule_delete', 'ws_in', 'ws_in_text', 'ws_ok') then
       execute format('grant execute on function %s to authenticated', f.s);
     end if;
   end loop;
