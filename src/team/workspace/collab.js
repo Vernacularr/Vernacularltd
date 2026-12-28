@@ -47,7 +47,8 @@ export function createPageCollab({ api, pageId, initialYdoc, user, onDirty, onPe
       if (cid === doc.clientID || !st?.user?.email) return;
       seen.set(st.user.email, st.user);
     });
-    onPeers?.([...seen.values()]);
+    const list = [...seen.values()];
+    queueMicrotask(() => { if (!destroyed) onPeers?.(list); });
   };
 
   const ch = api.channel(

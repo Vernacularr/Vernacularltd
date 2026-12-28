@@ -1,14 +1,25 @@
-// Phase 3 + Custom Database Engine: Real-time Multi-Cursor Collaborative Page-in-a-Page Studio
-// (TipTap v3 + Yjs over Supabase Realtime) with Inline Databases, Full-Page Databases, Linked DB Views,
-// Grouped Caret-Anchored /slash Command Palette, Row-as-Page Properties, and Meeting Notes <-> Task Sync.
-import { Fragment, createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor } from '@tiptap/react';
-import { Node } from '@tiptap/core';
+// Living Notion-Grade Block Studio (TipTap v3 + Yjs over Supabase Realtime):
+// - Pure breathing paper canvas (no static Word ribbon)
+// - Left-gutter + and ⋮⋮ DragHandle on every block (including nested blocks) with drag-to-reorder & Block Action Menu
+// - Lossless "Turn into" conversions across Text, H1-H3, Toggle list, Toggle H1-H3, Lists, Callout, Quote, Code, Columns, Page
+// - Floating Selection Bubble Toolbar (Turn into, Bold/Italic/Underline/Strike/Code, Link, Text & Highlight Color, Clear)
+// - True inline /page (Page-in-a-Page-in-a-Page), Callouts, Toggle Headings, Resizable Columns, Live TOC, and Inline/Full-Page Databases
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EditorContent, useEditor } from '@tiptap/react';
+import { BubbleMenu } from '@tiptap/react/menus';
+import { DragHandle } from '@tiptap/extension-drag-handle-react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import TaskList from '@tiptap/extension-task-list';
 import TaskItem from '@tiptap/extension-task-item';
 import { TableKit } from '@tiptap/extension-table';
+import { DetailsContent, DetailsSummary } from '@tiptap/extension-details';
+import { TextStyle } from '@tiptap/extension-text-style';
+import Color from '@tiptap/extension-color';
+import Highlight from '@tiptap/extension-highlight';
+import Underline from '@tiptap/extension-underline';
+import Link from '@tiptap/extension-link';
+import Image from '@tiptap/extension-image';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCaret from '@tiptap/extension-collaboration-caret';
 import { Popover } from '@base-ui/react/popover';
@@ -17,89 +28,121 @@ import { HoldButton } from '../BrandArt.jsx';
 import { DateRemindPanel, PeoplePopover, ProjectPopover, shortDate } from './TaskCells.jsx';
 import { createPageCollab } from './collab.js';
 import DatabaseView, { DbCell } from './DatabaseView.jsx';
+import {
+  BG_TINTS,
+  BlockStyle,
+  CALLOUT_ICONS,
+  CalloutBlock,
+  ColumnCell,
+  ColumnsBlock,
+  DatabaseBlock,
+  EditorHostCtx,
+  PageLinkBlock,
+  TEXT_TINTS,
+  TocBlock,
+  ToggleDetails,
+} from './EditorBlocks.jsx';
 
 const CURSOR_COLORS = ['#F75115', '#025BE0', '#925CF8', '#07A11C', '#0A8A9C', '#B8860B'];
+const PAGE_ICONS = ['📄', '📘', '🎬', '🎨', '📣', '⚡', '🎯', '💡', '📋', '🔥', '🚀', '📌', '🗓️', '🤝', '🔒', '✨'];
 
-// Context bridging TipTap ReactNodeViewRenderer blocks to PageEditor navigation without recreating useEditor
-const EditorHostCtx = createContext({ onOpenPage: null, onOpenTask: null });
+const INLINE_TEXT_COLORS = [
+  { id: '', label: 'Default', color: '#171715' },
+  { id: '#6E6B64', label: 'Muted', color: '#6E6B64' },
+  { id: '#D9430D', label: 'Orange', color: '#D9430D' },
+  { id: '#9A6D00', label: 'Amber', color: '#9A6D00' },
+  { id: '#067D15', label: 'Green', color: '#067D15' },
+  { id: '#025BE0', label: 'Blue', color: '#025BE0' },
+  { id: '#783DF5', label: 'Purple', color: '#783DF5' },
+  { id: '#0A7A8A', label: 'Teal', color: '#0A7A8A' },
+];
 
-function DatabaseBlockNodeView({ node, deleteNode }) {
-  const { onOpenPage, onOpenTask } = useContext(EditorHostCtx);
-  const { dbId, viewId } = node.attrs || {};
-  return (
-    <NodeViewWrapper className="vdb-node" contentEditable={false} data-ws-db={dbId || ''}>
-      {dbId ? (
-        <DatabaseView
-          dbId={dbId}
-          mode="inline"
-          initialViewId={viewId || null}
-          onOpenPage={onOpenPage}
-          onRemoveBlock={deleteNode}
-          renderRowBody={(rowId) => (
-            <PageEditor
-              key={rowId}
-              pageId={rowId}
-              embedded
-              onOpenPage={onOpenPage}
-              onOpenTask={onOpenTask}
-            />
-          )}
-        />
-      ) : (
-        <div className="vdb-loading">Database block unavailable</div>
-      )}
-    </NodeViewWrapper>
-  );
+const INLINE_BG_COLORS = [
+  { id: '', label: 'None', swatch: '#FFFFFF' },
+  { id: '#FAF8F3', label: 'Alabaster', swatch: '#FAF8F3' },
+  { id: '#FEF1EB', label: 'Orange tint', swatch: '#FEF1EB' },
+  { id: '#FFF3C4', label: 'Yellow tint', swatch: '#FFF3C4' },
+  { id: '#E3F7E6', label: 'Green tint', swatch: '#E3F7E6' },
+  { id: '#E6F0FD', label: 'Blue tint', swatch: '#E6F0FD' },
+  { id: '#F2EBFE', label: 'Purple tint', swatch: '#F2EBFE' },
+  { id: '#E2F9FD', label: 'Cyan tint', swatch: '#E2F9FD' },
+];
+
+const TURN_INTO_TARGETS = [
+  { id: 'paragraph', label: 'Text', k: 'Aa' },
+  { id: 'h1', label: 'Heading 1', k: 'H1' },
+  { id: 'h2', label: 'Heading 2', k: 'H2' },
+  { id: 'h3', label: 'Heading 3', k: 'H3' },
+  { id: 'toggle', label: 'Toggle list', k: '▸' },
+  { id: 'toggle1', label: 'Toggle heading 1', k: '▸H1' },
+  { id: 'toggle2', label: 'Toggle heading 2', k: '▸H2' },
+  { id: 'toggle3', label: 'Toggle heading 3', k: '▸H3' },
+  { id: 'ul', label: 'Bulleted list', k: '•' },
+  { id: 'ol', label: 'Numbered list', k: '1.' },
+  { id: 'todo', label: 'To-do list', k: '☑' },
+  { id: 'callout', label: 'Callout', k: '💡' },
+  { id: 'quote', label: 'Quote', k: '“' },
+  { id: 'code', label: 'Code', k: '</>' },
+  { id: 'cols2', label: '2 columns', k: '▥' },
+  { id: 'cols3', label: '3 columns', k: '▤' },
+  { id: 'page', label: 'Page (turn into subpage)', k: '↳' },
+];
+
+function makeToggleJson(level = 0, text = '') {
+  return {
+    type: 'details',
+    attrs: { open: true, level },
+    content: [
+      { type: 'detailsSummary', ...(text ? { content: [{ type: 'text', text }] } : {}) },
+      { type: 'detailsContent', content: [{ type: 'paragraph' }] },
+    ],
+  };
 }
 
-// Atomic TipTap Node storing only { dbId, viewId } so Yjs stays fast and conflict-free.
-// stopEvent & ignoreMutation prevent ProseMirror from stealing clicks or overwriting the database on keypress.
-const DatabaseBlock = Node.create({
-  name: 'wsDatabase',
-  group: 'block',
-  atom: true,
-  selectable: false,
-  draggable: false,
-  addAttributes() {
-    return {
-      dbId: {
-        default: null,
-        parseHTML: (el) => el.getAttribute('data-db-id'),
-        renderHTML: (attrs) => (attrs.dbId ? { 'data-db-id': attrs.dbId } : {}),
-      },
-      viewId: {
-        default: null,
-        parseHTML: (el) => el.getAttribute('data-view-id'),
-        renderHTML: (attrs) => (attrs.viewId ? { 'data-view-id': attrs.viewId } : {}),
-      },
-    };
-  },
-  parseHTML() {
-    return [{ tag: 'div[data-ws-db]' }];
-  },
-  renderHTML({ HTMLAttributes }) {
-    return ['div', { 'data-ws-db': '1', ...HTMLAttributes }];
-  },
-  addNodeView() {
-    return ReactNodeViewRenderer(DatabaseBlockNodeView, {
-      stopEvent: () => true,
-      ignoreMutation: () => true,
-    });
-  },
-});
+function makeCalloutJson(text = '') {
+  return {
+    type: 'wsCallout',
+    attrs: { icon: '💡', bgTint: 'warm' },
+    content: [{ type: 'paragraph', ...(text ? { content: [{ type: 'text', text }] } : {}) }],
+  };
+}
+
+function makeColumnsJson(count = 2, firstText = '') {
+  return {
+    type: 'wsColumns',
+    attrs: { widths: Array(count).fill(Math.round((100 / count) * 10) / 10) },
+    content: Array.from({ length: count }, (_, i) => ({
+      type: 'wsColumn',
+      content: [{ type: 'paragraph', ...(i === 0 && firstText ? { content: [{ type: 'text', text: firstText }] } : {}) }],
+    })),
+  };
+}
 
 const SLASH_COMMANDS = [
   // Basic blocks
-  { id: 'h1', group: 'Basic blocks', label: 'Heading 1', sub: 'Large section title', k: 'H1', run: (ed) => ed.chain().focus().toggleHeading({ level: 1 }).run() },
-  { id: 'h2', group: 'Basic blocks', label: 'Heading 2', sub: 'Medium section heading', k: 'H2', run: (ed) => ed.chain().focus().toggleHeading({ level: 2 }).run() },
-  { id: 'h3', group: 'Basic blocks', label: 'Heading 3', sub: 'Compact sub-heading', k: 'H3', run: (ed) => ed.chain().focus().toggleHeading({ level: 3 }).run() },
-  { id: 'todo', group: 'Basic blocks', label: 'To-do checklist', sub: 'Interactive checkboxes', k: '☑', run: (ed) => ed.chain().focus().toggleTaskList().run() },
-  { id: 'ul', group: 'Basic blocks', label: 'Bulleted list', sub: 'Simple bullet points', k: '•', run: (ed) => ed.chain().focus().toggleBulletList().run() },
-  { id: 'ol', group: 'Basic blocks', label: 'Numbered list', sub: 'Ordered steps', k: '1.', run: (ed) => ed.chain().focus().toggleOrderedList().run() },
-  { id: 'quote', group: 'Basic blocks', label: 'Callout / Quote', sub: 'Highlight key takeaways', k: '“', run: (ed) => ed.chain().focus().toggleBlockquote().run() },
-  { id: 'table', group: 'Basic blocks', label: 'Simple table (3×3)', sub: 'Lightweight text grid', k: '⊞', run: (ed) => ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
-  { id: 'code', group: 'Basic blocks', label: 'Code block', sub: 'Monospace snippet', k: '</>', run: (ed) => ed.chain().focus().toggleCodeBlock().run() },
-  { id: 'hr', group: 'Basic blocks', label: 'Divider', sub: 'Clean horizontal rule', k: '—', run: (ed) => ed.chain().focus().setHorizontalRule().run() },
+  { id: 'text', group: 'Basic blocks', label: 'Text', sub: 'Plain writing block', k: 'Aa', kw: 'paragraph normal text', run: (ed) => ed.chain().focus().setParagraph().run() },
+  { id: 'h1', group: 'Basic blocks', label: 'Heading 1', sub: 'Large section title', k: 'H1', kw: 'heading title #', run: (ed) => ed.chain().focus().toggleHeading({ level: 1 }).run() },
+  { id: 'h2', group: 'Basic blocks', label: 'Heading 2', sub: 'Medium section heading', k: 'H2', kw: 'heading subtitle ##', run: (ed) => ed.chain().focus().toggleHeading({ level: 2 }).run() },
+  { id: 'h3', group: 'Basic blocks', label: 'Heading 3', sub: 'Compact sub-heading', k: 'H3', kw: 'heading small ###', run: (ed) => ed.chain().focus().toggleHeading({ level: 3 }).run() },
+  { id: 'ul', group: 'Basic blocks', label: 'Bulleted list', sub: 'Simple bullet points', k: '•', kw: 'bullet list ul -', run: (ed) => ed.chain().focus().toggleBulletList().run() },
+  { id: 'ol', group: 'Basic blocks', label: 'Numbered list', sub: 'Ordered steps', k: '1.', kw: 'numbered list ol', run: (ed) => ed.chain().focus().toggleOrderedList().run() },
+  { id: 'todo', group: 'Basic blocks', label: 'To-do list', sub: 'Interactive checkboxes', k: '☑', kw: 'todo checklist checkbox []', run: (ed) => ed.chain().focus().toggleTaskList().run() },
+  { id: 'toggle', group: 'Basic blocks', label: 'Toggle list', sub: 'Collapsible nested sub-blocks', k: '▸', kw: 'toggle collapse accordion details >', run: (ed) => ed.chain().focus().insertContent(makeToggleJson(0)).run() },
+  { id: 'subpage', group: 'Basic blocks', label: 'Page', sub: 'Embed a nested page inside this page', k: '↳', kw: 'page subpage child nested' },
+  { id: 'callout', group: 'Basic blocks', label: 'Callout', sub: 'Icon + tinted multi-block box', k: '💡', kw: 'callout note info box highlight', run: (ed) => ed.chain().focus().insertContent(makeCalloutJson()).run() },
+  { id: 'quote', group: 'Basic blocks', label: 'Quote', sub: 'Capture a pull-quote', k: '“', kw: 'quote blockquote', run: (ed) => ed.chain().focus().toggleBlockquote().run() },
+  { id: 'table', group: 'Basic blocks', label: 'Simple table (3×3)', sub: 'Lightweight text grid', k: '⊞', kw: 'simple table grid', run: (ed) => ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
+  { id: 'hr', group: 'Basic blocks', label: 'Divider', sub: 'Clean horizontal rule', k: '—', kw: 'divider line hr ---', run: (ed) => ed.chain().focus().setHorizontalRule().run() },
+  // Hierarchy & Layout
+  { id: 'toggle1', group: 'Hierarchy & Layout', label: 'Toggle heading 1', sub: 'Large collapsible section', k: '▸H1', kw: 'toggle heading h1 collapse section', run: (ed) => ed.chain().focus().insertContent(makeToggleJson(1)).run() },
+  { id: 'toggle2', group: 'Hierarchy & Layout', label: 'Toggle heading 2', sub: 'Medium collapsible section', k: '▸H2', kw: 'toggle heading h2 collapse section', run: (ed) => ed.chain().focus().insertContent(makeToggleJson(2)).run() },
+  { id: 'toggle3', group: 'Hierarchy & Layout', label: 'Toggle heading 3', sub: 'Small collapsible section', k: '▸H3', kw: 'toggle heading h3 collapse section', run: (ed) => ed.chain().focus().insertContent(makeToggleJson(3)).run() },
+  { id: 'cols2', group: 'Hierarchy & Layout', label: '2 columns', sub: 'Side-by-side resizable blocks', k: '▥', kw: 'columns 2 layout side by side', run: (ed) => ed.chain().focus().insertContent(makeColumnsJson(2)).run() },
+  { id: 'cols3', group: 'Hierarchy & Layout', label: '3 columns', sub: 'Three-column editorial layout', k: '▤', kw: 'columns 3 layout grid', run: (ed) => ed.chain().focus().insertContent(makeColumnsJson(3)).run() },
+  { id: 'toc', group: 'Hierarchy & Layout', label: 'Table of contents', sub: 'Auto-updating page outline', k: '☰', kw: 'toc outline headings index', run: (ed) => ed.chain().focus().insertContent({ type: 'wsToc' }).run() },
+  // Media & Code
+  { id: 'image', group: 'Media & Code', label: 'Image', sub: 'Embed an image by link', k: '🖼', kw: 'image photo picture media' },
+  { id: 'code', group: 'Media & Code', label: 'Code block', sub: 'Monospace snippet', k: '</>', kw: 'code snippet pre', run: (ed) => ed.chain().focus().toggleCodeBlock().run() },
   // Database
   { id: 'db_inline', group: 'Database', label: 'Database – Inline', sub: 'Embed a live database inside this page', k: '▦', kw: 'database inline table sheet tracker' },
   { id: 'db_full', group: 'Database', label: 'Database – Full page', sub: 'Create a dedicated database page', k: '▤', kw: 'database full page' },
@@ -107,12 +150,11 @@ const SLASH_COMMANDS = [
   { id: 'db_gallery', group: 'Database', label: 'Gallery view (Inline)', sub: 'Embed a visual card gallery database', k: '❐', kw: 'gallery cards database' },
   { id: 'db_calendar', group: 'Database', label: 'Calendar view (Inline)', sub: 'Embed a monthly date-plotted database', k: '◷', kw: 'calendar schedule database' },
   { id: 'db_linked', group: 'Database', label: 'Linked view of database', sub: 'Embed an existing database right here', k: '↗', kw: 'linked view existing database embed' },
-  // Pages & Actions
-  { id: 'subpage', group: 'Pages & Actions', label: 'Nested subpage', sub: 'Create a page inside this page', k: '↳', kw: 'page subpage child' },
-  { id: 'task', group: 'Pages & Actions', label: 'Sync action → Task', sub: 'Create a live task linked to this page', k: '✓', kw: 'action task todo sync' },
+  // Workspace
+  { id: 'task', group: 'Workspace', label: 'Sync action → Task', sub: 'Create a live task linked to this page', k: '✓', kw: 'action task todo sync' },
 ];
 
-const SLASH_GROUPS = ['Basic blocks', 'Database', 'Pages & Actions'];
+const SLASH_GROUPS = ['Basic blocks', 'Hierarchy & Layout', 'Media & Code', 'Database', 'Workspace'];
 
 function MeetingDatePopover({ value, onChange }) {
   const [open, setOpen] = useState(false);
@@ -138,16 +180,235 @@ function MeetingDatePopover({ value, onChange }) {
   );
 }
 
-// Inner collaborative editor keyed by pageId so each page mounts a clean Y.Doc + Realtime channel
-function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onStateChange }) {
+// Convert a block at (pos, node) losslessly into a target block type
+async function turnBlockInto(editor, pos, node, target, onCreateSubpageFromText) {
+  if (!editor || !node || pos < 0) return;
+  const from = pos;
+  const to = pos + node.nodeSize;
+  const text = node.textContent || '';
+
+  if (target === 'page') {
+    const created = await onCreateSubpageFromText?.(text.trim() || 'Untitled');
+    if (created) {
+      editor.chain().focus().deleteRange({ from, to }).insertContentAt(from, {
+        type: 'wsPageLink',
+        attrs: { pageId: created.id, title: created.title, kind: 'page' },
+      }).run();
+    }
+    return;
+  }
+
+  if (target === 'toggle' || target === 'toggle1' || target === 'toggle2' || target === 'toggle3') {
+    const lvl = target === 'toggle1' ? 1 : target === 'toggle2' ? 2 : target === 'toggle3' ? 3 : 0;
+    editor.chain().focus().deleteRange({ from, to }).insertContentAt(from, makeToggleJson(lvl, text)).run();
+    return;
+  }
+  if (target === 'callout') {
+    editor.chain().focus().deleteRange({ from, to }).insertContentAt(from, makeCalloutJson(text)).run();
+    return;
+  }
+  if (target === 'cols2' || target === 'cols3') {
+    editor.chain().focus().deleteRange({ from, to }).insertContentAt(from, makeColumnsJson(target === 'cols3' ? 3 : 2, text)).run();
+    return;
+  }
+
+  // Standard block conversions: replace range cleanly if coming from complex wrapper (details/callout)
+  const isComplex = node.type.name === 'details' || node.type.name === 'wsCallout' || node.type.name === 'wsColumns';
+  if (isComplex) {
+    const makeNode = () => {
+      if (target === 'h1' || target === 'h2' || target === 'h3') {
+        return { type: 'heading', attrs: { level: Number(target[1]) }, ...(text ? { content: [{ type: 'text', text }] } : {}) };
+      }
+      if (target === 'code') return { type: 'codeBlock', ...(text ? { content: [{ type: 'text', text }] } : {}) };
+      if (target === 'quote') return { type: 'blockquote', content: [{ type: 'paragraph', ...(text ? { content: [{ type: 'text', text }] } : {}) }] };
+      if (target === 'ul') return { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', ...(text ? { content: [{ type: 'text', text }] } : {}) }] }] };
+      if (target === 'ol') return { type: 'orderedList', content: [{ type: 'listItem', content: [{ type: 'paragraph', ...(text ? { content: [{ type: 'text', text }] } : {}) }] }] };
+      if (target === 'todo') return { type: 'taskList', content: [{ type: 'taskItem', attrs: { checked: false }, content: [{ type: 'paragraph', ...(text ? { content: [{ type: 'text', text }] } : {}) }] }] };
+      return { type: 'paragraph', ...(text ? { content: [{ type: 'text', text }] } : {}) };
+    };
+    editor.chain().focus().deleteRange({ from, to }).insertContentAt(from, makeNode()).run();
+    return;
+  }
+
+  // Preserve inline marks for text/heading/list/quote/code conversions
+  const innerPos = Math.min(from + 1, editor.state.doc.content.size);
+  const chain = editor.chain().focus().setTextSelection(innerPos);
+  if (target === 'paragraph') chain.setParagraph().run();
+  else if (target === 'h1') chain.setHeading({ level: 1 }).run();
+  else if (target === 'h2') chain.setHeading({ level: 2 }).run();
+  else if (target === 'h3') chain.setHeading({ level: 3 }).run();
+  else if (target === 'ul') chain.toggleBulletList().run();
+  else if (target === 'ol') chain.toggleOrderedList().run();
+  else if (target === 'todo') chain.toggleTaskList().run();
+  else if (target === 'quote') chain.toggleBlockquote().run();
+  else if (target === 'code') chain.toggleCodeBlock().run();
+}
+
+// ── Floating Selection Bubble Toolbar (appears ONLY when text is highlighted) ──
+function SelectionBubble({ editor, onTurnInto }) {
+  const [sub, setSub] = useState(null); // null | 'turn' | 'color' | 'link'
+  const [linkUrl, setLinkUrl] = useState('');
+
+  if (!editor) return null;
+
+  const curBlockLabel = editor.isActive('heading', { level: 1 }) ? 'H1'
+    : editor.isActive('heading', { level: 2 }) ? 'H2'
+      : editor.isActive('heading', { level: 3 }) ? 'H3'
+        : editor.isActive('bulletList') ? 'Bullets'
+          : editor.isActive('orderedList') ? 'Numbered'
+            : editor.isActive('taskList') ? 'To-do'
+              : editor.isActive('blockquote') ? 'Quote'
+                : editor.isActive('wsCallout') ? 'Callout'
+                  : 'Text';
+
+  const applyLink = (e) => {
+    e.preventDefault();
+    const raw = linkUrl.trim();
+    if (!raw) {
+      editor.chain().focus().unsetLink().run();
+    } else {
+      const href = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+      editor.chain().focus().extendMarkRange('link').setLink({ href }).run();
+    }
+    setSub(null);
+    setLinkUrl('');
+  };
+
+  return (
+    <BubbleMenu
+      editor={editor}
+      shouldShow={({ editor: ed, state }) => {
+        if (state.selection.empty) return false;
+        if (ed.isActive('codeBlock') || ed.isActive('wsDatabase')) return false;
+        return true;
+      }}
+      options={{ placement: 'top', offset: 8 }}
+    >
+      <div className="vp-bubble" onMouseDown={(e) => { if (e.target.tagName !== 'INPUT') e.preventDefault(); }}>
+        <button type="button" className={cx('vp-bub-turn', sub === 'turn' && 'on')} onClick={() => setSub(sub === 'turn' ? null : 'turn')}>
+          <span>{curBlockLabel}</span>
+          <Icon n="caret-down" />
+        </button>
+        <span className="vp-bub-sep" />
+        <button type="button" className={cx(editor.isActive('bold') && 'on')} title="Bold (Ctrl+B)" onClick={() => editor.chain().focus().toggleBold().run()}><b>B</b></button>
+        <button type="button" className={cx(editor.isActive('italic') && 'on')} title="Italic (Ctrl+I)" onClick={() => editor.chain().focus().toggleItalic().run()}><i>I</i></button>
+        <button type="button" className={cx(editor.isActive('underline') && 'on')} title="Underline (Ctrl+U)" onClick={() => editor.chain().focus().toggleUnderline().run()}><u>U</u></button>
+        <button type="button" className={cx(editor.isActive('strike') && 'on')} title="Strikethrough" onClick={() => editor.chain().focus().toggleStrike().run()}><s>S</s></button>
+        <button type="button" className={cx(editor.isActive('code') && 'on')} title="Inline code" onClick={() => editor.chain().focus().toggleCode().run()}><code>&lt;/&gt;</code></button>
+        <span className="vp-bub-sep" />
+        <button
+          type="button"
+          className={cx((editor.isActive('link') || sub === 'link') && 'on')}
+          title="Add link"
+          onClick={() => { setLinkUrl(editor.getAttributes('link').href || ''); setSub(sub === 'link' ? null : 'link'); }}
+        >
+          <Icon n="link" />
+        </button>
+        <button type="button" className={cx(sub === 'color' && 'on')} title="Text & highlight color" onClick={() => setSub(sub === 'color' ? null : 'color')}>
+          <span className="vp-bub-a">A</span>
+        </button>
+        <button type="button" title="Clear formatting" onClick={() => { editor.chain().focus().unsetAllMarks().run(); setSub(null); }}>
+          <span className="vp-bub-tx">Tx</span>
+        </button>
+
+        {sub === 'turn' && (
+          <div className="vp-bub-drop">
+            <div className="vt-pop-head">Turn into</div>
+            {TURN_INTO_TARGETS.slice(0, 14).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className="vt-pop-item"
+                onClick={() => { onTurnInto(t.id); setSub(null); }}
+              >
+                <span className="vdb-type-k">{t.k}</span>
+                <span>{t.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {sub === 'color' && (
+          <div className="vp-bub-drop vp-bub-colors">
+            <div className="vt-pop-head">Text color</div>
+            <div className="vp-swatch-row">
+              {INLINE_TEXT_COLORS.map((c) => (
+                <button
+                  key={c.id || 'def'}
+                  type="button"
+                  title={c.label}
+                  className="vp-swatch-txt"
+                  style={{ color: c.color }}
+                  onClick={() => {
+                    if (!c.id) editor.chain().focus().unsetColor().run();
+                    else editor.chain().focus().setColor(c.id).run();
+                    setSub(null);
+                  }}
+                >
+                  A
+                </button>
+              ))}
+            </div>
+            <div className="vt-pop-div" />
+            <div className="vt-pop-head">Highlight</div>
+            <div className="vp-swatch-row">
+              {INLINE_BG_COLORS.map((c) => (
+                <button
+                  key={c.id || 'none'}
+                  type="button"
+                  title={c.label}
+                  className="vp-swatch"
+                  style={{ background: c.swatch }}
+                  onClick={() => {
+                    if (!c.id) editor.chain().focus().unsetHighlight().run();
+                    else editor.chain().focus().setHighlight({ color: c.id }).run();
+                    setSub(null);
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {sub === 'link' && (
+          <form className="vp-bub-drop vp-bub-link" onSubmit={applyLink}>
+            <input
+              autoFocus
+              value={linkUrl}
+              placeholder="Paste link URL…"
+              onChange={(e) => setLinkUrl(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setSub(null); } }}
+            />
+            <button type="submit" className="btn dark">Set</button>
+          </form>
+        )}
+      </div>
+    </BubbleMenu>
+  );
+}
+
+// ── Inner Collaborative Block Canvas (keyed by pageId) ──
+function CollaborativeCanvas({
+  page,
+  onQuickTask,
+  onOpenPage,
+  onPeersChange,
+  onStateChange,
+}) {
   const s = useStore();
-  const [peers, setPeers] = useState([]);
-  const [slash, setSlash] = useState(null); // { query, idx, from, to, top, left, mode: 'cmds'|'linked', linkQ }
+  const [slash, setSlash] = useState(null); // { query, idx, from, to, top, left, mode: 'cmds'|'linked'|'image', linkQ, imgUrl }
+  const [hoveredBlock, setHoveredBlock] = useState({ node: null, pos: -1 });
+  const [blockMenuOpen, setBlockMenuOpen] = useState(false);
+  const [blockMenuSub, setBlockMenuSub] = useState('main'); // 'main' | 'turn' | 'color'
+  const [blockMenuQ, setBlockMenuQ] = useState('');
+  const [lockedBlock, setLockedBlock] = useState({ node: null, pos: -1 });
+
   const saveTimer = useRef(null);
   const dirtyRef = useRef(false);
   const editorRef = useRef(null);
   const canvasRef = useRef(null);
   const menuRef = useRef(null);
+  const dragStartRef = useRef(null);
 
   const myColor = CURSOR_COLORS[(s.mine.n || 0) % CURSOR_COLORS.length];
   const collab = useMemo(
@@ -156,7 +417,7 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
       pageId: page.id,
       initialYdoc: page.ydoc || '',
       user: { name: s.mine.name, email: s.me, color: myColor },
-      onPeers: setPeers,
+      onPeers: (list) => onPeersChange?.(list),
       onDirty: () => {
         dirtyRef.current = true;
         onStateChange?.('saving');
@@ -216,6 +477,22 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
     await flushSave();
   };
 
+  const spawnInlineSubpage = async (ed, customTitle = 'Untitled', openImmediately = true) => {
+    const created = await s.savePage(null, { p: page.id, g: page.g || null, scope: page.scope, title: customTitle });
+    if (!created) return null;
+    if (ed) {
+      ed.chain().focus().insertContent([
+        { type: 'wsPageLink', attrs: { pageId: created.id, title: created.title, kind: 'page' } },
+        { type: 'paragraph' },
+      ]).run();
+      dirtyRef.current = true;
+      await flushSave();
+    }
+    await s.loadPage(page.id);
+    if (openImmediately) onOpenPage?.(created.id);
+    return created;
+  };
+
   const spawnDatabase = async (ed, layout, openFull = false) => {
     const labelMap = {
       table: 'Untitled database',
@@ -239,6 +516,13 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
     });
     if (!created) return;
     if (openFull) {
+      // Drop an inline link to the full-page database right where the user invoked /database - full page
+      ed.chain().focus().insertContent([
+        { type: 'wsPageLink', attrs: { pageId: created.id, title: created.title, kind: 'database' } },
+        { type: 'paragraph' },
+      ]).run();
+      dirtyRef.current = true;
+      await flushSave();
       await s.loadPage(page.id);
       onOpenPage?.(created.id);
     } else {
@@ -257,9 +541,13 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
       setSlash((st) => (st ? { ...st, mode: 'linked', linkQ: '' } : null));
       return;
     }
+    if (cmd.id === 'image') {
+      setSlash((st) => (st ? { ...st, mode: 'image', imgUrl: '' } : null));
+      return;
+    }
     ed.chain().focus().deleteRange({ from: slash.from, to: slash.to }).run();
     setSlash(null);
-    if (cmd.id === 'subpage') onAddSubpage?.();
+    if (cmd.id === 'subpage') await spawnInlineSubpage(ed, 'Untitled', true);
     else if (cmd.id === 'task') onQuickTask?.();
     else if (cmd.id === 'db_inline') await spawnDatabase(ed, 'table', false);
     else if (cmd.id === 'db_full') await spawnDatabase(ed, 'table', true);
@@ -269,29 +557,63 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
     else cmd.run?.(ed);
   };
 
-  const pickLinkedDb = (dbPage) => {
+  const pickLinkedDb = async (dbPage) => {
     const ed = editorRef.current;
     if (!ed || !slash) return;
     ed.chain().focus().deleteRange({ from: slash.from, to: slash.to }).run();
     setSlash(null);
-    insertDatabaseNode(ed, dbPage.id, null);
+    await insertDatabaseNode(ed, dbPage.id, null);
     s.loadDb(dbPage.id);
   };
 
-  // Keep selected slash option scrolled into view on ArrowUp/ArrowDown
+  const insertImageUrl = (e) => {
+    e.preventDefault();
+    const ed = editorRef.current;
+    const raw = (slash?.imgUrl || '').trim();
+    if (!ed || !slash || !raw) return;
+    const src = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    ed.chain().focus().deleteRange({ from: slash.from, to: slash.to }).setImage({ src }).run();
+    setSlash(null);
+  };
+
   useEffect(() => {
-    if (!slash || slash.mode === 'linked') return;
+    if (!slash || slash.mode !== 'cmds') return;
     const el = menuRef.current?.querySelector('.vt-pop-item.selected');
     el?.scrollIntoView({ block: 'nearest' });
   }, [slash?.idx, slash?.query, slash?.mode]);
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({ undoRedo: false }),
-      Placeholder.configure({ placeholder: 'Write here, or type / for headings, checklists, databases, subpages…' }),
+      StarterKit.configure({
+        undoRedo: false,
+        dropcursor: { color: '#F75115', width: 3 },
+      }),
+      Placeholder.configure({
+        placeholder: ({ node }) => {
+          if (node.type.name === 'heading') return `Heading ${node.attrs.level}`;
+          if (node.type.name === 'detailsSummary') return 'Toggle title…';
+          return "Press '/' for commands, blocks, toggles, columns, or databases…";
+        },
+        includeChildren: true,
+      }),
       TaskList,
       TaskItem.configure({ nested: true }),
       TableKit.configure({ table: { resizable: false } }),
+      ToggleDetails.configure({ persist: true, openWithoutDelay: true }),
+      DetailsSummary,
+      DetailsContent,
+      TextStyle,
+      Color,
+      Highlight.configure({ multicolor: true }),
+      Underline,
+      Link.configure({ openOnClick: true, autolink: true, HTMLAttributes: { rel: 'noopener noreferrer', target: '_blank' } }),
+      Image.configure({ inline: false, allowBase64: true }),
+      BlockStyle,
+      CalloutBlock,
+      ColumnCell,
+      ColumnsBlock,
+      PageLinkBlock,
+      TocBlock,
       DatabaseBlock,
       Collaboration.configure({ document: collab.doc }),
       CollaborationCaret.configure({
@@ -304,7 +626,7 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
       handleKeyDown: (_view, e) => {
         if (!slash) return false;
         if (e.key === 'Escape') { e.preventDefault(); setSlash(null); return true; }
-        if (slash.mode === 'linked') return false;
+        if (slash.mode !== 'cmds') return false;
         if (e.key === 'ArrowDown' && filteredSlash.length) {
           e.preventDefault();
           setSlash((st) => (st ? { ...st, idx: (st.idx + 1) % filteredSlash.length } : null));
@@ -327,11 +649,11 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
       const { from } = ed.state.selection;
       const $pos = ed.state.doc.resolve(from);
       const before = $pos.parent.textBetween(0, $pos.parentOffset, undefined, '\ufffc');
-      const m = /(?:^|\s)\/([a-z0-9]{0,16})$/i.exec(before);
+      const m = /(?:^|\s)\/([a-z0-9 ]{0,22})$/i.exec(before);
       if (m) {
         const len = m[1].length + 1;
         const pos = caretCoords(ed, from);
-        setSlash({ query: m[1], idx: 0, from: from - len, to: from, top: pos.top, left: pos.left, mode: 'cmds', linkQ: '' });
+        setSlash({ query: m[1], idx: 0, from: from - len, to: from, top: pos.top, left: pos.left, mode: 'cmds', linkQ: '', imgUrl: '' });
       } else {
         setSlash(null);
       }
@@ -342,53 +664,266 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
     editorRef.current = editor;
     if (!editor) return;
     if (page.ydoc) {
-      // Idempotently merge fresh server Yjs state when loadPage() resolves after mount
       collab.applyExternalYdoc(page.ydoc);
     } else if (page.html && editor.isEmpty) {
       editor.commands.setContent(page.html, { emitUpdate: false });
     }
   }, [editor, collab, page.ydoc, page.html]);
 
+  // ── Block Gutter Handlers (+ insert below/above, ⋮⋮ open Block Action Menu) ──
+  const handleAddBlockAtGutter = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const ed = editorRef.current;
+    const { node, pos } = hoveredBlock;
+    if (!ed || !node || pos < 0) return;
+    const insertPos = e.altKey ? pos : pos + node.nodeSize;
+    ed.chain().focus().insertContentAt(insertPos, { type: 'paragraph', content: [{ type: 'text', text: '/' }] }).run();
+    const caretPos = Math.min(insertPos + 2, ed.state.doc.content.size);
+    ed.commands.setTextSelection(caretPos);
+    const c = caretCoords(ed, caretPos);
+    setSlash({ query: '', idx: 0, from: caretPos - 1, to: caretPos, top: c.top, left: c.left, mode: 'cmds', linkQ: '', imgUrl: '' });
+  };
+
+  const applyBlockTint = (attr, val) => {
+    const ed = editorRef.current;
+    const { node, pos } = lockedBlock;
+    if (!ed || !node || pos < 0) return;
+    const tr = ed.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, [attr]: val || null });
+    ed.view.dispatch(tr);
+    setBlockMenuOpen(false);
+  };
+
+  const duplicateLockedBlock = () => {
+    const ed = editorRef.current;
+    const { node, pos } = lockedBlock;
+    if (!ed || !node || pos < 0) return;
+    const after = pos + node.nodeSize;
+    ed.chain().focus().insertContentAt(after, node.toJSON()).run();
+    setBlockMenuOpen(false);
+  };
+
+  const deleteLockedBlock = () => {
+    const ed = editorRef.current;
+    const { node, pos } = lockedBlock;
+    if (!ed || !node || pos < 0) return;
+    ed.chain().focus().deleteRange({ from: pos, to: pos + node.nodeSize }).run();
+    setBlockMenuOpen(false);
+  };
+
+  const copyBlockLink = () => {
+    const url = `${window.location.origin}${window.location.pathname}${window.location.search}#b-${lockedBlock.pos}`;
+    navigator.clipboard?.writeText(url).catch(() => {});
+    s.say('Block link copied');
+    setBlockMenuOpen(false);
+  };
+
+  const turnSelectionInto = async (targetId) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const { $from } = ed.state.selection;
+    const depth = Math.max(1, $from.depth);
+    const pos = $from.before(depth);
+    const node = $from.node(depth);
+    await turnBlockInto(ed, pos, node, targetId, (t) => s.savePage(null, { p: page.id, g: page.g || null, scope: page.scope, title: t }));
+  };
+
   const activeIdx = filteredSlash.length ? Math.min(slash?.idx || 0, filteredSlash.length - 1) : -1;
+
+  const filteredBlockActions = useMemo(() => {
+    const ql = blockMenuQ.trim().toLowerCase();
+    const list = [
+      { id: 'turn', label: 'Turn into', sub: 'Convert block type', arrow: true },
+      { id: 'color', label: 'Color', sub: 'Text & background tint', arrow: true },
+      { id: 'dup', label: 'Duplicate', kbd: 'Ctrl+D' },
+      { id: 'link', label: 'Copy link to block' },
+      { id: 'del', label: 'Delete', kbd: 'Del', danger: true },
+    ];
+    return !ql ? list : list.filter((x) => `${x.label} ${x.sub || ''}`.toLowerCase().includes(ql));
+  }, [blockMenuQ]);
 
   return (
     <div className="vp-ed-wrap">
-      {/* Compact Formatting & Live Presence Toolbar */}
-      <div className="vp-bar" role="toolbar" aria-label="Formatting">
-        <div className="vp-bar-btns">
-          <button type="button" className={cx(editor?.isActive('heading', { level: 1 }) && 'on')} onClick={() => editor?.chain().focus().toggleHeading({ level: 1 }).run()}>H1</button>
-          <button type="button" className={cx(editor?.isActive('heading', { level: 2 }) && 'on')} onClick={() => editor?.chain().focus().toggleHeading({ level: 2 }).run()}>H2</button>
-          <button type="button" className={cx(editor?.isActive('bold') && 'on')} onClick={() => editor?.chain().focus().toggleBold().run()}><b>B</b></button>
-          <button type="button" className={cx(editor?.isActive('italic') && 'on')} onClick={() => editor?.chain().focus().toggleItalic().run()}><i>I</i></button>
-          <button type="button" className={cx(editor?.isActive('strike') && 'on')} onClick={() => editor?.chain().focus().toggleStrike().run()}><s>S</s></button>
-          <span className="vp-bar-sep" aria-hidden="true" />
-          <button type="button" className={cx(editor?.isActive('taskList') && 'on')} title="Checklist" onClick={() => editor?.chain().focus().toggleTaskList().run()}>Checklist</button>
-          <button type="button" className={cx(editor?.isActive('bulletList') && 'on')} title="Bullets" onClick={() => editor?.chain().focus().toggleBulletList().run()}>List</button>
-          <button type="button" className={cx(editor?.isActive('blockquote') && 'on')} title="Callout" onClick={() => editor?.chain().focus().toggleBlockquote().run()}>Callout</button>
-          <button type="button" title="Insert inline database" onClick={() => editor && spawnDatabase(editor, 'table', false)}>+ Database</button>
-          <button type="button" className="vp-bar-slash" title="Open block commands (/)" onClick={() => {
-            if (!editor) return;
-            const pos = editor.state.selection.from;
-            editor.chain().focus().insertContent('/').run();
-            const c = caretCoords(editor, pos + 1);
-            setSlash({ query: '', idx: 0, from: pos, to: pos + 1, top: c.top, left: c.left, mode: 'cmds', linkQ: '' });
-          }}>/ Blocks</button>
-        </div>
-        {peers.length > 0 && (
-          <div className="vp-peers" aria-label="Editing now">
-            {peers.map((pr) => (
-              <span key={pr.email} className="vp-peer" style={{ '--pc': pr.color }}>
-                <i aria-hidden="true" />{pr.name.split(' ')[0]}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* TipTap Collaborative Canvas */}
       <div className="vp-canvas-box" ref={canvasRef}>
+        {/* Floating Selection Bubble Toolbar */}
+        <SelectionBubble editor={editor} onTurnInto={turnSelectionInto} />
+
+        {/* Left-Gutter Notion + and ⋮⋮ Drag Handle */}
+        {editor && (
+          <DragHandle
+            editor={editor}
+            nested
+            className="vp-gutter"
+            onNodeChange={({ node, pos }) => {
+              if (!blockMenuOpen) setHoveredBlock({ node, pos });
+            }}
+          >
+            <div className="vp-gutter-in">
+              <button
+                type="button"
+                className="vp-gut-btn"
+                title="Click to add block below · Alt-click to add above"
+                aria-label="Add block below"
+                onMouseDown={handleAddBlockAtGutter}
+              >
+                <Icon n="plus" />
+              </button>
+
+              <Popover.Root
+                open={blockMenuOpen}
+                onOpenChange={(v) => {
+                  setBlockMenuOpen(v);
+                  if (v) {
+                    setLockedBlock(hoveredBlock);
+                    setBlockMenuSub('main');
+                    setBlockMenuQ('');
+                  }
+                }}
+              >
+                <Popover.Trigger
+                  className="vp-gut-btn vp-gut-drag"
+                  title="Drag to move · Click to open block menu"
+                  aria-label="Block options and drag handle"
+                  onPointerDown={(e) => { dragStartRef.current = { x: e.clientX, y: e.clientY }; }}
+                  onClick={(e) => {
+                    const st = dragStartRef.current;
+                    if (st && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 5) {
+                      e.preventDefault();
+                      return;
+                    }
+                    setLockedBlock(hoveredBlock);
+                  }}
+                >
+                  <svg viewBox="0 0 12 16" fill="currentColor" aria-hidden="true">
+                    <circle cx="3.5" cy="3" r="1.25" /><circle cx="8.5" cy="3" r="1.25" />
+                    <circle cx="3.5" cy="8" r="1.25" /><circle cx="8.5" cy="8" r="1.25" />
+                    <circle cx="3.5" cy="13" r="1.25" /><circle cx="8.5" cy="13" r="1.25" />
+                  </svg>
+                </Popover.Trigger>
+                <Popover.Portal>
+                  <Popover.Positioner sideOffset={6} align="start" side="left" className="vt-pop-pos">
+                    <Popover.Popup className="vt-pop-card vt-pop-wide vp-bmenu" onClick={(e) => e.stopPropagation()}>
+                      {blockMenuSub === 'main' && (
+                        <>
+                          <div className="vt-pop-search">
+                            <Icon n="magnifying-glass" />
+                            <input
+                              autoFocus
+                              placeholder="Search actions…"
+                              value={blockMenuQ}
+                              onChange={(e) => setBlockMenuQ(e.target.value)}
+                              onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setBlockMenuOpen(false); } }}
+                            />
+                          </div>
+                          {filteredBlockActions.map((act) => (
+                            <button
+                              key={act.id}
+                              type="button"
+                              className={cx('vt-pop-item', act.danger && 'danger')}
+                              onClick={() => {
+                                if (act.id === 'turn') setBlockMenuSub('turn');
+                                else if (act.id === 'color') setBlockMenuSub('color');
+                                else if (act.id === 'dup') duplicateLockedBlock();
+                                else if (act.id === 'link') copyBlockLink();
+                                else if (act.id === 'del') deleteLockedBlock();
+                              }}
+                            >
+                              <span>{act.label}</span>
+                              {act.kbd && <small>{act.kbd}</small>}
+                              {act.arrow && <Icon n="caret-right" className="vp-bmenu-arr" />}
+                            </button>
+                          ))}
+                          <div className="vt-pop-div" />
+                          <div className="vp-bmenu-meta">
+                            Updated {dayName(page.upd || page.at)} · {s.first(page.upd_by || page.by)}
+                          </div>
+                        </>
+                      )}
+
+                      {blockMenuSub === 'turn' && (
+                        <>
+                          <div className="vp-slash-lhead">
+                            <button type="button" className="vp-slash-back" onClick={() => setBlockMenuSub('main')}>
+                              <Icon n="caret-left" /><span>Back</span>
+                            </button>
+                            <strong>Turn into</strong>
+                          </div>
+                          <div className="vt-pop-scroll" style={{ maxHeight: 280 }}>
+                            {TURN_INTO_TARGETS.map((t) => (
+                              <button
+                                key={t.id}
+                                type="button"
+                                className="vt-pop-item"
+                                onClick={async () => {
+                                  await turnBlockInto(
+                                    editorRef.current,
+                                    lockedBlock.pos,
+                                    lockedBlock.node,
+                                    t.id,
+                                    (titleTxt) => s.savePage(null, { p: page.id, g: page.g || null, scope: page.scope, title: titleTxt }),
+                                  );
+                                  setBlockMenuOpen(false);
+                                }}
+                              >
+                                <span className="vdb-type-k">{t.k}</span>
+                                <span>{t.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      )}
+
+                      {blockMenuSub === 'color' && (
+                        <>
+                          <div className="vp-slash-lhead">
+                            <button type="button" className="vp-slash-back" onClick={() => setBlockMenuSub('main')}>
+                              <Icon n="caret-left" /><span>Back</span>
+                            </button>
+                            <strong>Block color</strong>
+                          </div>
+                          <div className="vt-pop-head">Text color</div>
+                          <div className="vp-swatch-row">
+                            {TEXT_TINTS.map((t) => (
+                              <button
+                                key={t.id || 'def'}
+                                type="button"
+                                title={t.label}
+                                className={cx('vp-swatch-txt', (lockedBlock.node?.attrs?.textTint || '') === t.id && 'on')}
+                                style={{ color: t.color }}
+                                onClick={() => applyBlockTint('textTint', t.id)}
+                              >
+                                A
+                              </button>
+                            ))}
+                          </div>
+                          <div className="vt-pop-div" />
+                          <div className="vt-pop-head">Background</div>
+                          <div className="vp-swatch-row">
+                            {BG_TINTS.map((t) => (
+                              <button
+                                key={t.id || 'def'}
+                                type="button"
+                                title={t.label}
+                                className={cx('vp-swatch', (lockedBlock.node?.attrs?.bgTint || '') === t.id && 'on')}
+                                style={{ background: t.swatch, borderColor: t.border }}
+                                onClick={() => applyBlockTint('bgTint', t.id)}
+                              />
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </Popover.Popup>
+                  </Popover.Positioner>
+                </Popover.Portal>
+              </Popover.Root>
+            </div>
+          </DragHandle>
+        )}
+
+        {/* TipTap Collaborative Canvas */}
         <EditorContent editor={editor} />
 
+        {/* Caret-Anchored Grouped /slash Command Palette (zero open animation) */}
         {slash && (
           <div
             ref={menuRef}
@@ -418,7 +953,7 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
                 <div className="vt-pop-scroll" style={{ maxHeight: 220 }}>
                   {existingDbs.map((dbp) => (
                     <button key={dbp.id} type="button" className="vt-pop-item" onMouseDown={(e) => { e.preventDefault(); pickLinkedDb(dbp); }}>
-                      <span className="vp-slash-k"><Icon n="table" /></span>
+                      <span className="vp-slash-k db"><Icon n="table" /></span>
                       <span className="vp-slash-t">
                         <strong className="trunc">{dbp.title}</strong>
                         <small>{dbp.scope}</small>
@@ -428,6 +963,25 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
                   {!existingDbs.length && <p className="vt-pop-empty">No databases yet — create an inline or full-page database first.</p>}
                 </div>
               </div>
+            ) : slash.mode === 'image' ? (
+              <form className="vp-slash-linked" onSubmit={insertImageUrl}>
+                <div className="vp-slash-lhead">
+                  <button type="button" className="vp-slash-back" onMouseDown={(e) => { e.preventDefault(); setSlash((st) => (st ? { ...st, mode: 'cmds' } : null)); }}>
+                    <Icon n="caret-left" /><span>Back</span>
+                  </button>
+                  <strong>Embed image</strong>
+                </div>
+                <div className="vdb-url-ed">
+                  <input
+                    autoFocus
+                    placeholder="https://… image URL"
+                    value={slash.imgUrl || ''}
+                    onChange={(e) => setSlash((st) => (st ? { ...st, imgUrl: e.target.value } : null))}
+                    onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); setSlash(null); } }}
+                  />
+                  <button type="submit" className="btn dark">Embed</button>
+                </div>
+              </form>
             ) : (
               <>
                 <div className="vt-pop-head">Insert block · type to filter</div>
@@ -469,7 +1023,39 @@ function CollaborativeCanvas({ page, onAddSubpage, onQuickTask, onOpenPage, onSt
   );
 }
 
-// ── Full Page Studio (Breadcrumbs + Database Full-Page Mode + Row Properties + Subpages + Yjs Editor) ──
+// ── Page Icon Popover (hover above title to Add icon, click icon to change/remove) ──
+function PageIconPicker({ icon, onChange }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger className={cx(icon ? 'vp-page-ic' : 'vp-hover-act')} title={icon ? 'Change page icon' : 'Add icon'}>
+        {icon ? <span>{icon}</span> : <span>Add icon</span>}
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner sideOffset={5} align="start" className="vt-pop-pos">
+          <Popover.Popup className="vt-pop-card vt-pop-wide" onClick={(e) => e.stopPropagation()}>
+            <div className="vt-pop-head">Page icon</div>
+            <div className="vp-ic-grid">
+              {PAGE_ICONS.map((em) => (
+                <button key={em} type="button" className={cx('vp-ic-cell', icon === em && 'on')} onClick={() => { onChange(em); setOpen(false); }}>
+                  {em}
+                </button>
+              ))}
+            </div>
+            {icon && (
+              <>
+                <div className="vt-pop-div" />
+                <button type="button" className="vt-pop-item danger" onClick={() => { onChange(''); setOpen(false); }}>Remove icon</button>
+              </>
+            )}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+// ── Full Page Studio (Breadcrumbs + Database Full-Page Mode + Row Properties + Living Block Canvas) ──
 const DOC_WIDE_KEY = 'vws-doc-wide';
 const readDocWide = () => { try { return localStorage.getItem(DOC_WIDE_KEY) === '1'; } catch { return false; } };
 
@@ -485,6 +1071,7 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
 
   const [title, setTitle] = useState(page?.title || '');
   const [saveState, setSaveState] = useState('saved');
+  const [peers, setPeers] = useState([]);
   const [wide, setWide] = useState(readDocWide);
   const toggleWide = () => setWide((v) => {
     const next = !v;
@@ -501,7 +1088,17 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
   useEffect(() => { s.loadPage(pageId); }, [pageId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (page) setTitle(page.title || ''); }, [page?.id, page?.title]);
 
-  const hostCtx = useMemo(() => ({ onOpenPage, onOpenTask }), [onOpenPage, onOpenTask]);
+  const renderRowBody = useCallback((rowId) => (
+    <PageEditor
+      key={rowId}
+      pageId={rowId}
+      embedded
+      onOpenPage={onOpenPage}
+      onOpenTask={onOpenTask}
+    />
+  ), [onOpenPage, onOpenTask]);
+
+  const hostCtx = useMemo(() => ({ onOpenPage, onOpenTask, renderRowBody }), [onOpenPage, onOpenTask, renderRowBody]);
 
   if (!page) return <div className="vp-loading"><p className="sysl">Opening page…</p></div>;
 
@@ -515,7 +1112,7 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
   };
 
   const addSubpage = async () => {
-    const created = await s.savePage(null, { p: page.id, g: page.g || null, scope: page.scope, title: 'Untitled subpage' });
+    const created = await s.savePage(null, { p: page.id, g: page.g || null, scope: page.scope, title: 'Untitled' });
     if (created) {
       await s.loadPage(page.id);
       onOpenPage?.(created.id);
@@ -549,6 +1146,9 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
     setBusyCom(false);
     if (out) setComText('');
   };
+
+  // Filter out children that are already embedded inline inside page.html (via wsPageLink or wsDatabase)
+  const unlinkedChildren = children.filter((ch) => !(page.html || '').includes(ch.id));
 
   // ── Full-Page Database Mode ──
   if (isDatabase && !embedded) {
@@ -608,15 +1208,7 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
               dbId={page.id}
               mode="full"
               onOpenPage={onOpenPage}
-              renderRowBody={(rowId) => (
-                <PageEditor
-                  key={rowId}
-                  pageId={rowId}
-                  embedded
-                  onOpenPage={onOpenPage}
-                  onOpenTask={onOpenTask}
-                />
-              )}
+              renderRowBody={renderRowBody}
             />
           </div>
         </div>
@@ -624,33 +1216,14 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
     );
   }
 
-  // ── Embedded Row Body inside DbRowPeek (no duplicate header/title/properties) ──
+  // ── Embedded Row Body inside DbRowPeek / Center Peek ──
   if (embedded) {
     return (
       <EditorHostCtx.Provider value={hostCtx}>
         <div className="vdb-emb">
-          {children.length > 0 && (
-            <section className="vp-subpages" aria-label="Nested subpages">
-              <div className="vp-sub-h">
-                <span>Subpages</span>
-                <span className="num">{children.length}</span>
-              </div>
-              <div className="vp-sub-grid">
-                {children.map((ch) => (
-                  <button key={ch.id} type="button" className="vp-sub-card" onClick={() => onOpenPage?.(ch.id)}>
-                    <Icon n={ch.kind === 'database' ? 'table' : 'file-text'} />
-                    <span className="trunc">{ch.title}</span>
-                    <Icon n="caret-right" className="vp-sub-arr" />
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
           <CollaborativeCanvas
             key={page.id}
             page={page}
-            onAddSubpage={addSubpage}
             onQuickTask={() => actInpRef.current?.focus()}
             onOpenPage={onOpenPage}
             onStateChange={setSaveState}
@@ -740,6 +1313,15 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
             ))}
           </nav>
           <div className="vp-top-acts">
+            {peers.length > 0 && (
+              <div className="vp-peers" aria-label="Editing now">
+                {peers.map((pr) => (
+                  <span key={pr.email} className="vp-peer" style={{ '--pc': pr.color }}>
+                    <i aria-hidden="true" />{pr.name.split(' ')[0]}
+                  </span>
+                ))}
+              </div>
+            )}
             <span className="vp-sync-st">{saveState === 'saving' ? 'Saving…' : 'Live · Saved'}</span>
             <button type="button" className="vt-ctl pick" onClick={addSubpage}>
               <Icon n="plus" /><span>Subpage</span>
@@ -765,19 +1347,24 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
 
         <div className="vp-scroll">
           <article className={cx('vp-doc', wide && 'wide')}>
-            {/* Editable Borderless Title */}
-            <input
-              className="vp-title"
-              value={title}
-              maxLength={200}
-              placeholder="Untitled"
-              aria-label="Page title"
-              onChange={(e) => setTitle(e.target.value)}
-              onBlur={saveTitle}
-              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-            />
+            {/* Hoverable Notion-Style Page Header (Add icon + Borderless Title) */}
+            <div className="vp-head-block">
+              <div className={cx('vp-hover-bar', page.icon && 'has-ic')}>
+                <PageIconPicker icon={page.icon} onChange={(icon) => s.savePage(page.id, { icon })} />
+              </div>
+              <input
+                className="vp-title"
+                value={title}
+                maxLength={200}
+                placeholder="Untitled"
+                aria-label="Page title"
+                onChange={(e) => setTitle(e.target.value)}
+                onBlur={saveTitle}
+                onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+              />
+            </div>
 
-            {/* Database Row Properties Bar (when this page is a row expanded from a Database) */}
+            {/* Database Row Properties Bar (when expanded from a Database) */}
             {parentDb && (parentDb.schema || []).length > 0 && (
               <dl className="vt-proplist vp-mtg-props">
                 {(parentDb.schema || []).map((col) => (
@@ -808,37 +1395,30 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
               </dl>
             )}
 
-            {/* Nested Subpages & Sub-Databases (Page-in-a-Page cards) */}
-            {children.length > 0 && (
-              <section className="vp-subpages" aria-label="Nested subpages">
-                <div className="vp-sub-h">
-                  <span>Subpages &amp; databases</span>
-                  <span className="num">{children.length}</span>
-                </div>
-                <div className="vp-sub-grid">
-                  {children.map((ch) => (
-                    <button key={ch.id} type="button" className="vp-sub-card" onClick={() => onOpenPage?.(ch.id)}>
-                      <Icon n={ch.kind === 'database' ? 'table' : 'file-text'} />
-                      <span className="trunc">{ch.title}</span>
-                      {ch.kind === 'database' ? <span className="vdb-sub-tag">DB</span> : ch.subs > 0 && <em className="num">{ch.subs}</em>}
-                      <Icon n="caret-right" className="vp-sub-arr" />
-                    </button>
-                  ))}
-                </div>
-              </section>
+            {/* Unlinked Subpages (only shown when child pages were created outside inline /page blocks) */}
+            {unlinkedChildren.length > 0 && (
+              <div className="vp-unlinked-kids" aria-label="Subpages">
+                {unlinkedChildren.map((ch) => (
+                  <button key={ch.id} type="button" className="vp-pagelink" onClick={() => onOpenPage?.(ch.id)}>
+                    {ch.icon ? <span className="vp-pagelink-em">{ch.icon}</span> : <Icon n={ch.kind === 'database' ? 'table' : 'file-text'} />}
+                    <span className="vp-pagelink-t trunc">{ch.title}</span>
+                    {ch.kind === 'database' && <span className="vdb-sub-tag">DB</span>}
+                  </button>
+                ))}
+              </div>
             )}
 
-            {/* Real-Time Collaborative TipTap + Yjs Body */}
+            {/* Pure Breathing Living Block Canvas (no static Word toolbar!) */}
             <CollaborativeCanvas
               key={page.id}
               page={page}
-              onAddSubpage={addSubpage}
               onQuickTask={() => actInpRef.current?.focus()}
               onOpenPage={onOpenPage}
+              onPeersChange={setPeers}
               onStateChange={setSaveState}
             />
 
-            {/* Action Points <-> Tasks Two-Way Sync (Meeting Notes & any page with linked tasks) */}
+            {/* Action Points <-> Tasks Two-Way Sync */}
             {(isMeeting || linkedTasks.length > 0) && (
               <section className="vp-sec">
                 <div className="vp-sec-h">

@@ -86,15 +86,35 @@ export function computeLagosRemindIso(ymd, hhmm, remindId) {
 
 export function buildCalendarMonth(year, monthIdx) {
   const first = new Date(Date.UTC(year, monthIdx, 1));
-  const startDow = first.getUTCDay(); // 0 = Sun
+  const startDow = (first.getUTCDay() + 6) % 7; // Monday = 0
   const cells = [];
   for (let i = 0; i < 42; i++) {
     const d = new Date(Date.UTC(year, monthIdx, 1 - startDow + i));
     const ymd = d.toISOString().slice(0, 10);
     cells.push({ ymd, day: d.getUTCDate(), cur: d.getUTCMonth() === monthIdx });
   }
-  const label = first.toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+  const label = first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   return { cells, label };
+}
+
+const TIME_SLOTS = [];
+for (let h = 7; h <= 22; h++) {
+  for (const m of [0, 30]) {
+    TIME_SLOTS.push(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`);
+  }
+}
+const TIME_PRESETS = ['09:00', '12:00', '15:00', '17:00'];
+
+function nextMonday(todayYmd) {
+  const d = new Date(`${todayYmd}T12:00:00Z`);
+  const dow = d.getUTCDay(); // 0 Sun..6 Sat
+  const delta = ((8 - dow) % 7) || 7;
+  return addDays(todayYmd, delta);
+}
+
+function longDateSummary(ymd) {
+  if (!ymd) return 'Pick a date';
+  return new Date(`${ymd}T12:00:00+01:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 export function StatusMark({ status, size = 8 }) {
@@ -201,7 +221,7 @@ export function PriorityPopover({ value, onChange, align = 'start' }) {
   );
 }
 
-// ── Reusable Notion-Grade Calendar + Include Time + Remind Panel ──
+// ── Bespoke Vernacular Date, Custom Time & Remind Panel (ZERO native browser <input type="time"> chrome) ──
 export function DateRemindPanel({
   initialDate,
   initialTime = '',
@@ -218,12 +238,13 @@ export function DateRemindPanel({
   const [incTime, setIncTime] = useState(!!initialTime);
   const [time, setTime] = useState(initialTime || '09:00');
   const [remind, setRemind] = useState(initialRemind || (requireRemind ? 'on_day' : 'none'));
-  const [pickRem, setPickRem] = useState(false);
+  const [subView, setSubView] = useState('cal'); // 'cal' | 'time' | 'rem'
   const initParts = baseDate.split('-').map(Number);
   const [viewYm, setViewYm] = useState([initParts[0], initParts[1] - 1]);
 
   const { cells, label } = buildCalendarMonth(viewYm[0], viewYm[1]);
   const remOpts = (incTime ? REMIND_WITH_TIME : REMIND_NO_TIME).filter((x) => !requireRemind || x.id !== 'none');
+  const mon = nextMonday(today);
 
   const shiftMonth = (delta) => {
     setViewYm(([y, m]) => {
@@ -245,56 +266,137 @@ export function DateRemindPanel({
       else if (requireRemind && remind === 'none') setRemind('at_time');
     } else {
       if (['at_time', '5m', '10m', '15m', '30m', '1h', '2h'].includes(remind)) setRemind('on_day');
+      if (subView === 'time') setSubView('cal');
     }
   };
 
-  if (pickRem) {
+  const [hh, mm] = (time || '09:00').split(':').map(Number);
+  const setHourMin = (nextH, nextM) => {
+    const h = ((nextH % 24) + 24) % 24;
+    const m = ((nextM % 60) + 60) % 60;
+    setTime(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`);
+  };
+
+  const remindPreview = (() => {
+    const isoTs = computeLagosRemindIso(date, incTime ? time : null, remind);
+    if (!isoTs) return '';
+    return new Date(isoTs).toLocaleString('en-GB', {
+      day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Africa/Lagos',
+    });
+  })();
+
+  if (subView === 'time') {
+    const hr12 = hh % 12 || 12;
+    const isPm = hh >= 12;
     return (
       <div className="vt-cal-rem">
         <div className="vt-cal-rem-h">
-          <button type="button" className="vt-cal-nav" aria-label="Back" onClick={() => setPickRem(false)}><Icon n="caret-left" /></button>
-          <span>Remind me</span>
+          <button type="button" className="vt-cal-nav" aria-label="Back to calendar" onClick={() => setSubView('cal')}><Icon n="caret-left" /></button>
+          <span>Pick time</span>
+          <span className="vt-cal-tz-tag">WAT · GMT+1</span>
         </div>
-        <div className="vt-pop-scroll">
+
+        {/* Clean Stepper (Hour : Min AM/PM) */}
+        <div className="vt-time-step">
+          <div className="vt-time-col">
+            <button type="button" aria-label="Next hour" onClick={() => setHourMin(hh + 1, mm)}>+</button>
+            <strong className="num">{String(hr12).padStart(2, '0')}</strong>
+            <button type="button" aria-label="Previous hour" onClick={() => setHourMin(hh - 1, mm)}>−</button>
+          </div>
+          <span className="vt-time-colon">:</span>
+          <div className="vt-time-col">
+            <button type="button" aria-label="Add 5 minutes" onClick={() => setHourMin(hh, mm + 5)}>+</button>
+            <strong className="num">{String(mm).padStart(2, '0')}</strong>
+            <button type="button" aria-label="Subtract 5 minutes" onClick={() => setHourMin(hh, mm - 5)}>−</button>
+          </div>
+          <div className="vt-time-ap">
+            <button type="button" className={cx(!isPm && 'on')} onClick={() => isPm && setHourMin(hh - 12, mm)}>AM</button>
+            <button type="button" className={cx(isPm && 'on')} onClick={() => !isPm && setHourMin(hh + 12, mm)}>PM</button>
+          </div>
+        </div>
+
+        {/* Quick 1-click studio slots */}
+        <div className="vt-time-slots">
+          {TIME_SLOTS.map((slot) => (
+            <button
+              key={slot}
+              type="button"
+              className={cx('vt-time-slot num', time === slot && 'on')}
+              onClick={() => { setTime(slot); setSubView('cal'); }}
+            >
+              {formatTime12(slot)}
+            </button>
+          ))}
+        </div>
+
+        <div className="vt-cal-foot">
+          <button type="button" className="vt-cal-clr" onClick={() => setSubView('cal')}>Back</button>
+          <button type="button" className="btn dark" onClick={() => setSubView('cal')}>Done</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (subView === 'rem') {
+    return (
+      <div className="vt-cal-rem">
+        <div className="vt-cal-rem-h">
+          <button type="button" className="vt-cal-nav" aria-label="Back to calendar" onClick={() => setSubView('cal')}><Icon n="caret-left" /></button>
+          <span>Remind me</span>
+          <span className="vt-cal-tz-tag">WAT</span>
+        </div>
+        <div className="vt-pop-scroll" style={{ maxHeight: 220 }}>
           {remOpts.map((opt) => (
             <button
               key={opt.id}
               type="button"
               className={cx('vt-pop-item', remind === opt.id && 'selected')}
-              onClick={() => { setRemind(opt.id); setPickRem(false); }}
+              onClick={() => { setRemind(opt.id); setSubView('cal'); }}
             >
               <span>{opt.label}</span>
               {remind === opt.id && <Icon n="check" className="vt-pop-ck" />}
             </button>
           ))}
         </div>
-        <p className="vt-cal-tz">Alerts on Workspace &amp; email (Lagos GMT+1)</p>
+        <p className="vt-cal-tz">
+          {remindPreview ? `Alerts you on ${remindPreview} (Workspace + email)` : 'Alerts on Workspace & email (Lagos GMT+1)'}
+        </p>
       </div>
     );
   }
 
   return (
     <div className="vt-cal">
+      {/* Selected Date & Time Readout Header */}
+      <div className="vt-cal-summary">
+        <span className="vt-cal-sum-date num">{longDateSummary(date)}</span>
+        {incTime && (
+          <button type="button" className="vt-cal-sum-time num" onClick={() => setSubView('time')}>
+            {formatTime12(time)}
+          </button>
+        )}
+      </div>
+
       {/* Quick 1-click chips */}
       <div className="vt-cal-quick">
         <button type="button" className={cx(date === today && 'on')} onClick={() => jumpTo(today)}>Today</button>
         <button type="button" className={cx(date === addDays(today, 1) && 'on')} onClick={() => jumpTo(addDays(today, 1))}>Tomorrow</button>
-        <button type="button" className={cx(date === addDays(today, 7) && 'on')} onClick={() => jumpTo(addDays(today, 7))}>+1 week</button>
+        <button type="button" className={cx(date === mon && 'on')} onClick={() => jumpTo(mon)}>Next Mon</button>
+        <button type="button" className={cx(date === addDays(today, 7) && 'on')} onClick={() => jumpTo(addDays(today, 7))}>+1w</button>
       </div>
 
       {/* Month header */}
       <div className="vt-cal-h">
         <strong className="num">{label}</strong>
         <div className="vt-cal-navs">
-          <button type="button" className="vt-cal-today" onClick={() => jumpTo(today)}>Today</button>
           <button type="button" className="vt-cal-nav" aria-label="Previous month" onClick={() => shiftMonth(-1)}><Icon n="caret-left" /></button>
           <button type="button" className="vt-cal-nav" aria-label="Next month" onClick={() => shiftMonth(1)}><Icon n="caret-right" /></button>
         </div>
       </div>
 
-      {/* 7-column calendar grid */}
+      {/* 7-column Monday-first calendar grid */}
       <div className="vt-cal-dow" aria-hidden="true">
-        {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((d) => <span key={d}>{d}</span>)}
+        {['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) => <span key={d}>{d}</span>)}
       </div>
       <div className="vt-cal-grid num">
         {cells.map((c) => (
@@ -311,7 +413,7 @@ export function DateRemindPanel({
 
       <div className="vt-pop-div" />
 
-      {/* Include time toggle + time input */}
+      {/* Include time toggle + clean custom Vernacular time presets */}
       <div className="vt-cal-opt">
         <span>Include time</span>
         <button type="button" role="switch" aria-checked={incTime} aria-label="Include time" className={cx('vt-sw sm', incTime && 'on')} onClick={toggleTime}>
@@ -319,20 +421,31 @@ export function DateRemindPanel({
         </button>
       </div>
       {incTime && (
-        <div className="vt-cal-time">
-          <input type="time" value={time} aria-label="Time (Lagos GMT+1)" onChange={(e) => setTime(e.target.value || '09:00')} />
-          <span className="vt-cal-gmt">GMT+1</span>
+        <div className="vt-cal-time-box">
+          <div className="vt-cal-time-presets">
+            {TIME_PRESETS.map((p) => (
+              <button key={p} type="button" className={cx('num', time === p && 'on')} onClick={() => setTime(p)}>
+                {formatTime12(p)}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="vt-cal-time-pick" onClick={() => setSubView('time')}>
+            <span className="num">{formatTime12(time)}</span>
+            <small>WAT · Change</small>
+            <Icon n="caret-right" />
+          </button>
         </div>
       )}
 
-      {/* Remind selector row (exact Notion pattern) */}
-      <button type="button" className="vt-cal-opt click" onClick={() => setPickRem(true)}>
+      {/* Remind selector row */}
+      <button type="button" className="vt-cal-opt click" onClick={() => setSubView('rem')}>
         <span className="vt-cal-opt-l"><Icon n="bell" />Remind</span>
         <span className={cx('vt-cal-opt-v', remind !== 'none' && 'on')}>
           <span className="trunc">{remindLabel(remind)}</span>
           <Icon n="caret-right" />
         </span>
       </button>
+      {remindPreview && <div className="vt-cal-rem-preview">Fires {remindPreview} WAT</div>}
 
       <div className="vt-pop-div" />
 

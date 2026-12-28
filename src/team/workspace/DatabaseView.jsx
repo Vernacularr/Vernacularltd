@@ -5,7 +5,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Popover } from '@base-ui/react/popover';
 import { Av, Faces, Icon, cx, dayName, iso, useStore } from './kit.jsx';
-import { DateRemindPanel, PeoplePopover, shortDate } from './TaskCells.jsx';
+import { DateRemindPanel, PeoplePopover, ProjectPopover, shortDate } from './TaskCells.jsx';
 import { EmptyTasks, GlidingTabs } from './Tasks.jsx';
 
 export const DB_PROP_TYPES = [
@@ -18,7 +18,9 @@ export const DB_PROP_TYPES = [
   { id: 'person', label: 'Person', k: '@' },
   { id: 'checkbox', label: 'Checkbox', k: '☑' },
   { id: 'url', label: 'URL / Link', k: '↗' },
+  { id: 'relation', label: 'Project link', k: '⛓' },
 ];
+const PROP_K = Object.fromEntries(DB_PROP_TYPES.map((x) => [x.id, x.k]));
 
 export const DB_LAYOUTS = [
   { id: 'table', label: 'Table', desc: 'Flat spreadsheet grid with inline editing' },
@@ -337,6 +339,14 @@ export function DbCell({ col, value, onChange, onSchemaPatch, compact = false, a
     );
   }
 
+  if (col.type === 'relation') {
+    return (
+      <div onClick={(e) => e.stopPropagation()}>
+        <ProjectPopover value={value || null} align={align} emptyText={compact ? '—' : 'Link project'} onChange={(g) => onChange(g || '')} />
+      </div>
+    );
+  }
+
   return <span className="vt-muted-cell">—</span>;
 }
 
@@ -355,6 +365,7 @@ function ColumnMenu({ col, onPatch, onSort, onHide, onDelete }) {
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger className="vdb-th-btn">
+        <span className="vdb-th-k" aria-hidden="true">{PROP_K[col.type] || 'Aa'}</span>
         <span className="trunc">{col.name}</span>
       </Popover.Trigger>
       <Popover.Portal>
@@ -698,8 +709,128 @@ function DbColsPopover({ schema, hidden, onChange }) {
   );
 }
 
-// ── Row-as-Page Right-Hand Side Peek ──
-function DbRowPeek({ db, row, schema, onClose, onExpandFull, onPatchRow, onSchemaPatch, renderRowBody }) {
+// ── Notion × Airtable View Settings Popover (Row height, Peek mode, Freeze, Wrap, Color Flag) ──
+function DbSettingsPopover({ view, onPatch }) {
+  const [open, setOpen] = useState(false);
+  useEscClose(open, () => setOpen(false));
+  const rowH = view.rowHeight || 'medium';
+  const peek = view.peekMode || 'side';
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger className={cx('vt-ctl', (view.freezeFirst || view.wrap || view.colorFlag || peek !== 'side' || rowH !== 'medium') && 'active')} title="View settings" aria-label="View settings">
+        <Icon n="gear-six" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner sideOffset={5} align="end" className="vt-pop-pos">
+          <Popover.Popup className="vt-pop-card vt-pop-wide" onClick={(e) => e.stopPropagation()}>
+            <div className="vt-pop-head">Row height</div>
+            <div className="vdb-fmt-row">
+              {[['short', 'Short'], ['medium', 'Medium'], ['tall', 'Tall']].map(([id, lab]) => (
+                <button key={id} type="button" className={cx('vt-tag-tog', rowH === id && 'on')} onClick={() => onPatch({ rowHeight: id })}>{lab}</button>
+              ))}
+            </div>
+            <div className="vt-pop-div" />
+            <div className="vt-pop-head">Open pages in</div>
+            <div className="vdb-fmt-row">
+              {[['side', 'Side peek'], ['center', 'Center'], ['full', 'Full page']].map(([id, lab]) => (
+                <button key={id} type="button" className={cx('vt-tag-tog', peek === id && 'on')} onClick={() => onPatch({ peekMode: id })}>{lab}</button>
+              ))}
+            </div>
+            <div className="vt-pop-div" />
+            <button type="button" className="vt-pop-item" onClick={() => onPatch({ freezeFirst: !view.freezeFirst })}>
+              <span>Freeze Name column</span>
+              <span className={cx('vt-sw', view.freezeFirst && 'on')} style={{ marginLeft: 'auto' }}><i /></span>
+            </button>
+            <button type="button" className="vt-pop-item" onClick={() => onPatch({ wrap: !view.wrap })}>
+              <span>Wrap cell text</span>
+              <span className={cx('vt-sw', view.wrap && 'on')} style={{ marginLeft: 'auto' }}><i /></span>
+            </button>
+            <button type="button" className="vt-pop-item" onClick={() => onPatch({ colorFlag: !view.colorFlag })}>
+              <span>Record color flag</span>
+              <span className={cx('vt-sw', view.colorFlag && 'on')} style={{ marginLeft: 'auto' }}><i /></span>
+            </button>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+// ── Per-Column Calculate Footer Popover (Notion + Airtable Summary Bar) ──
+function computeColCalc(col, rows, mode) {
+  if (!mode || mode === 'none') return '';
+  if (mode === 'count_all') return `Count ${rows.length}`;
+  const isFilled = (v) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0) && v !== false;
+  const vals = rows.map((r) => (col ? r.props?.[col.id] : r.title));
+  const filled = vals.filter(isFilled).length;
+  if (mode === 'count_values') return `${filled} filled`;
+  if (mode === 'count_empty') return `${rows.length - filled} empty`;
+  if (mode === 'pct_filled') return `${rows.length ? Math.round((filled / rows.length) * 100) : 0}% filled`;
+  if (col?.type === 'checkbox') {
+    const ck = vals.filter(Boolean).length;
+    if (mode === 'checked') return `${ck} checked`;
+    if (mode === 'unchecked') return `${rows.length - ck} unchecked`;
+    if (mode === 'pct_checked') return `${rows.length ? Math.round((ck / rows.length) * 100) : 0}%`;
+  }
+  if (col?.type === 'number') {
+    const nums = vals.map((v) => (v === '' || v === null || v === undefined ? NaN : Number(v))).filter((n) => !Number.isNaN(n));
+    if (!nums.length) return '';
+    const sum = nums.reduce((a, b) => a + b, 0);
+    if (mode === 'sum') return `Sum ${fmtNumber(sum, col.format)}`;
+    if (mode === 'avg') return `Avg ${fmtNumber(Math.round((sum / nums.length) * 100) / 100, col.format)}`;
+    const sorted = [...nums].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    const med = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    if (mode === 'median') return `Med ${fmtNumber(Math.round(med * 100) / 100, col.format)}`;
+    if (mode === 'min') return `Min ${fmtNumber(sorted[0], col.format)}`;
+    if (mode === 'max') return `Max ${fmtNumber(sorted[sorted.length - 1], col.format)}`;
+    if (mode === 'range') return `Range ${fmtNumber(sorted[sorted.length - 1] - sorted[0], col.format)}`;
+  }
+  return '';
+}
+
+function CalcPopover({ col, rows, mode, onChange }) {
+  const [open, setOpen] = useState(false);
+  useEscClose(open, () => setOpen(false));
+  const effMode = mode !== undefined ? mode : (col?.type === 'number' ? 'sum' : col?.type === 'checkbox' ? 'checked' : !col ? 'count_all' : 'none');
+  const display = computeColCalc(col, rows, effMode);
+  const opts = [
+    ['none', 'None'],
+    ['count_all', 'Count all'],
+    ['count_values', 'Count values'],
+    ['count_empty', 'Count empty'],
+    ['pct_filled', 'Percent filled'],
+    ...(col?.type === 'number' ? [['sum', 'Sum'], ['avg', 'Average'], ['median', 'Median'], ['min', 'Min'], ['max', 'Max'], ['range', 'Range']] : []),
+    ...(col?.type === 'checkbox' ? [['checked', 'Checked'], ['unchecked', 'Unchecked'], ['pct_checked', 'Percent checked']] : []),
+  ];
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger className={cx('vdb-calc-btn num', !display && 'empty')} title="Calculate column summary">
+        {display || 'Calculate'}
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner sideOffset={4} align="start" className="vt-pop-pos">
+          <Popover.Popup className="vt-pop-card" onClick={(e) => e.stopPropagation()}>
+            <div className="vt-pop-head">Calculate</div>
+            <div className="vt-pop-scroll" style={{ maxHeight: 240 }}>
+              {opts.map(([id, lab]) => (
+                <button key={id} type="button" className={cx('vt-pop-item', effMode === id && 'selected')} onClick={() => { onChange(id); setOpen(false); }}>
+                  <span>{lab}</span>
+                  {effMode === id && <Icon n="check" className="vt-pop-ck" />}
+                </button>
+              ))}
+            </div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+// ── Row-as-Page Right-Hand Side Peek OR Centered Modal Peek ──
+function DbRowPeek({ db, row, schema, peekMode = 'side', onClose, onExpandFull, onPatchRow, onSchemaPatch, renderRowBody }) {
   const [title, setTitle] = useState(row.title || '');
   useEffect(() => { setTitle(row.title || ''); }, [row.id, row.title]);
   useEffect(() => {
@@ -714,8 +845,8 @@ function DbRowPeek({ db, row, schema, onClose, onExpandFull, onPatchRow, onSchem
   };
 
   return (
-    <div className="vt-peek-bg" onClick={onClose}>
-      <aside className="vt-peek is-row-peek" role="dialog" aria-label={row.title || 'Database entry'} onClick={(e) => e.stopPropagation()}>
+    <div className={cx('vt-peek-bg', peekMode === 'center' && 'is-center')} onClick={onClose}>
+      <aside className={cx('vt-peek is-row-peek', peekMode === 'center' && 'is-center')} role="dialog" aria-label={row.title || 'Database entry'} onClick={(e) => e.stopPropagation()}>
         <header className="vt-peek-h">
           <div className="vt-peek-crumb">
             <span className="vt-crumb-root trunc">{db.title}</span>
@@ -919,7 +1050,11 @@ export default function DatabaseView({
   const [editRowText, setEditRowText] = useState('');
   const [dragRowId, setDragRowId] = useState(null);
   const [overCol, setOverCol] = useState(null);
-  const [calcMode, setCalcMode] = useState({}); // { [colId]: 'sum' | 'avg' | 'count' }
+  const [overRowId, setOverRowId] = useState(null);
+  const [dragColId, setDragColId] = useState(null);
+  const [overColId, setOverColId] = useState(null);
+  const [liveWidths, setLiveWidths] = useState({});
+  const [selIds, setSelIds] = useState([]);
   const gridRef = useRef(null);
 
   useEffect(() => { if (dbId && !s.dbs[dbId]) s.loadDb(dbId); }, [dbId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1008,13 +1143,18 @@ export default function DatabaseView({
 
   const patchRow = (rowId, patch) => s.saveDbRow(dbId, rowId, patch);
 
-  // WAI-ARIA roving arrow-key navigation across Table cells
+  // WAI-ARIA roving arrow-key navigation + Spacebar to expand active row (Airtable shortcut)
   const onGridKeyDown = (e) => {
-    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
     const tag = e.target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     const cell = e.target?.closest?.('[data-cell]');
     if (!cell || !gridRef.current) return;
+    if (e.key === ' ' && cell.dataset.rowId) {
+      e.preventDefault();
+      openRow(cell.dataset.rowId);
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
     const [r, c] = cell.dataset.cell.split(':').map(Number);
     const nr = e.key === 'ArrowDown' ? r + 1 : e.key === 'ArrowUp' ? r - 1 : r;
     const nc = e.key === 'ArrowRight' ? c + 1 : e.key === 'ArrowLeft' ? c - 1 : c;
@@ -1023,6 +1163,79 @@ export default function DatabaseView({
       e.preventDefault();
       (next.querySelector('button,a,input') || next).focus();
     }
+  };
+
+  const peekMode = activeView.peekMode || 'side';
+  const rowHeight = activeView.rowHeight || 'medium';
+  const openRow = (id) => {
+    if (peekMode === 'full' && onOpenPage) onOpenPage(id);
+    else setPeekId(id);
+  };
+
+  const startColResize = (col, e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const baseW = liveWidths[col.id] || col.width || (col.type === 'checkbox' ? 76 : col.type === 'number' ? 118 : 148);
+    let latest = baseW;
+    const onMove = (ev) => {
+      latest = Math.max(72, Math.min(420, Math.round(baseW + (ev.clientX - startX))));
+      setLiveWidths((w) => ({ ...w, [col.id]: latest }));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      patchCol(col.id, { width: latest });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const reorderCols = (fromId, toId) => {
+    if (!fromId || !toId || fromId === toId) return;
+    const a = schema.findIndex((c) => c.id === fromId);
+    const b = schema.findIndex((c) => c.id === toId);
+    if (a < 0 || b < 0) return;
+    const next = [...schema];
+    const [moved] = next.splice(a, 1);
+    next.splice(b, 0, moved);
+    patchSchema(next);
+  };
+
+  const reorderRows = async (fromId, toId) => {
+    if (!fromId || !toId || fromId === toId) return;
+    const ordered = [...rows].sort((a, b) => (a.pos ?? 0) - (b.pos ?? 0));
+    const a = ordered.findIndex((r) => r.id === fromId);
+    const b = ordered.findIndex((r) => r.id === toId);
+    if (a < 0 || b < 0) return;
+    const [moved] = ordered.splice(a, 1);
+    ordered.splice(b, 0, moved);
+    await Promise.all(ordered.map((r, i) => (r.pos !== i ? patchRow(r.id, { pos: i }) : null)));
+  };
+
+  const toggleSel = (id) => setSelIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+  const bulkDelete = async () => {
+    const ids = [...selIds];
+    setSelIds([]);
+    await Promise.all(ids.map((id) => s.deleteDbRow(dbId, id)));
+    s.say(`Deleted ${ids.length} ${ids.length === 1 ? 'row' : 'rows'}`);
+  };
+  const bulkSetStatus = async (statusId) => {
+    const stCol = schema.find((c) => c.type === 'status');
+    if (!stCol) return;
+    const ids = [...selIds];
+    setSelIds([]);
+    await Promise.all(ids.map((id) => patchRow(id, { props: { [stCol.id]: statusId } })));
+    s.say(`Updated ${ids.length} ${ids.length === 1 ? 'row' : 'rows'}`);
+  };
+
+  const rowFlagColor = (r) => {
+    if (!activeView.colorFlag) return null;
+    const stCol = schema.find((c) => c.type === 'status');
+    if (stCol && r.props?.[stCol.id]) return DB_STATUS_MAP[r.props[stCol.id]]?.color || null;
+    const selCol = schema.find((c) => c.type === 'select');
+    if (selCol && r.props?.[selCol.id]) return (selCol.options || []).find((o) => o.id === r.props[selCol.id])?.color || null;
+    return null;
   };
 
   if (box?.missing) {
@@ -1046,24 +1259,12 @@ export default function DatabaseView({
   }
 
   const peekRow = peekId ? rows.find((r) => r.id === peekId) : null;
-  const colTemplate = `minmax(220px,1.4fr) ${visibleCols.map((c) => (c.type === 'checkbox' ? '68px' : c.type === 'number' ? '110px' : '142px')).join(' ')} 42px`;
-  const minTableW = 220 + visibleCols.reduce((a, c) => a + (c.type === 'checkbox' ? 68 : c.type === 'number' ? 110 : 142), 0) + 42;
-
-  const footerCalc = (col) => {
-    if (col.type === 'checkbox') {
-      const n = shownRows.filter((r) => !!r.props?.[col.id]).length;
-      return `${n}/${shownRows.length}`;
-    }
-    if (col.type === 'number') {
-      const nums = shownRows.map((r) => Number(r.props?.[col.id])).filter((n) => !Number.isNaN(n) && n !== 0);
-      const m = calcMode[col.id] || 'sum';
-      if (m === 'count') return `${nums.length} filled`;
-      const sum = nums.reduce((a, b) => a + b, 0);
-      const val = m === 'avg' ? (nums.length ? Math.round((sum / nums.length) * 100) / 100 : 0) : sum;
-      return `${m === 'avg' ? 'Avg ' : 'Sum '}${fmtNumber(val, col.format)}`;
-    }
-    return '';
-  };
+  const colW = (c) => liveWidths[c.id] || c.width || (c.type === 'checkbox' ? 76 : c.type === 'number' ? 118 : 148);
+  const nameW = liveWidths._name || activeView.nameWidth || 244;
+  const colTemplate = `${nameW}px ${visibleCols.map((c) => `${colW(c)}px`).join(' ')} 42px`;
+  const minTableW = nameW + visibleCols.reduce((a, c) => a + colW(c), 0) + 42;
+  const calcs = activeView.calcs || {};
+  const setColCalc = (colKey, m) => patchActiveView({ calcs: { ...calcs, [colKey]: m } });
 
   return (
     <div className={cx('vdb-shell', mode === 'inline' ? 'inline' : 'full')} contentEditable={false}>
@@ -1128,18 +1329,76 @@ export default function DatabaseView({
             <DbGroupPopover schema={schema} value={groupColId} onChange={(next) => patchActiveView({ groupBy: next })} />
           )}
           <DbColsPopover schema={schema} hidden={hiddenCols} onChange={(next) => patchActiveView({ hiddenCols: next })} />
+          <DbSettingsPopover view={activeView} onPatch={patchActiveView} />
         </div>
       </div>
+
+      {/* Multi-row Bulk Action Bar */}
+      {selIds.length > 0 && (
+        <div className="vdb-bulk-bar" role="region" aria-label="Selected rows actions">
+          <strong className="num">{selIds.length} selected</strong>
+          {schema.some((c) => c.type === 'status') && (
+            <div className="vdb-bulk-st">
+              {DB_STATUSES.map((st) => (
+                <button key={st.id} type="button" className="vt-ctl" onClick={() => bulkSetStatus(st.id)}>
+                  <span className={cx('vt-sq', st.hollow && 'hollow')} style={{ '--sqc': st.color, width: 7, height: 7 }} />
+                  <span>{st.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <button type="button" className="vt-ctl vdb-bulk-del" onClick={bulkDelete}><Icon n="trash" /><span>Delete</span></button>
+          <button type="button" className="vt-ctl" onClick={() => setSelIds([])}>Cancel</button>
+        </div>
+      )}
 
       {/* Active Layout Renderer */}
       <div className="vdb-body">
         {activeView.layout === 'table' && (
-          <div className="vdb-table-wrap" ref={gridRef} onKeyDown={onGridKeyDown}>
+          <div className={cx('vdb-table-wrap', activeView.freezeFirst && 'freeze-first', activeView.wrap && 'is-wrap', `rh-${rowHeight}`)} ref={gridRef} onKeyDown={onGridKeyDown}>
             <div className="vt-sheet vdb-sheet" style={{ '--vt-cols': colTemplate, minWidth: `${minTableW}px` }} role="grid" aria-label={db.title}>
               <div className="vt-thead" role="row">
-                <div className="vt-th" role="columnheader">Name</div>
+                <div className="vt-th vdb-th vdb-th-name" role="columnheader">
+                  <span className="vdb-th-k" aria-hidden="true">Aa</span>
+                  <span>Name</span>
+                  <div
+                    className="vdb-col-resizer"
+                    title="Drag to resize column"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      const startX = e.clientX;
+                      let latest = nameW;
+                      const onMove = (ev) => {
+                        latest = Math.max(160, Math.min(520, Math.round(nameW + (ev.clientX - startX))));
+                        setLiveWidths((w) => ({ ...w, _name: latest }));
+                      };
+                      const onUp = () => {
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onUp);
+                        patchActiveView({ nameWidth: latest });
+                      };
+                      window.addEventListener('pointermove', onMove);
+                      window.addEventListener('pointerup', onUp);
+                    }}
+                  />
+                </div>
                 {visibleCols.map((col) => (
-                  <div key={col.id} className="vt-th vdb-th" role="columnheader">
+                  <div
+                    key={col.id}
+                    className={cx('vt-th vdb-th', overColId === col.id && 'col-over')}
+                    role="columnheader"
+                    draggable
+                    onDragStart={(e) => { setDragColId(col.id); e.dataTransfer.setData('text/plain', col.id); }}
+                    onDragOver={(e) => { if (dragColId && dragColId !== col.id) { e.preventDefault(); setOverColId(col.id); } }}
+                    onDragLeave={() => setOverColId(null)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setOverColId(null);
+                      if (dragColId) reorderCols(dragColId, col.id);
+                      setDragColId(null);
+                    }}
+                    onDragEnd={() => { setDragColId(null); setOverColId(null); }}
+                  >
                     <ColumnMenu
                       col={col}
                       onPatch={(p) => patchCol(col.id, p)}
@@ -1147,6 +1406,7 @@ export default function DatabaseView({
                       onHide={() => patchActiveView({ hiddenCols: [...hiddenCols, col.id] })}
                       onDelete={() => deleteCol(col.id)}
                     />
+                    <div className="vdb-col-resizer" title="Drag to resize column" onPointerDown={(e) => startColResize(col, e)} />
                   </div>
                 ))}
                 <div className="vt-th vdb-th-add" role="columnheader">
@@ -1164,51 +1424,85 @@ export default function DatabaseView({
                         <span className="num">{bk.rows.length}</span>
                       </div>
                     )}
-                    {bk.rows.map((r, rIdx) => (
-                      <div key={r.id} className={cx('vt-row vdb-row', peekId === r.id && 'is-open')} role="row">
-                        <div className="vt-c vt-c-task" role="gridcell" data-cell={`${rIdx}:0`}>
-                          <Icon n={r.has_body ? 'file-text' : 'caret-right'} className="vp-row-ic" />
-                          {editRowId === r.id ? (
-                            <input
-                              className="vdb-inp"
-                              autoFocus
-                              value={editRowText}
-                              onChange={(e) => setEditRowText(e.target.value)}
-                              onBlur={() => {
-                                const clean = editRowText.trim() || 'Untitled';
-                                setEditRowId(null);
-                                if (clean !== r.title) patchRow(r.id, { title: clean });
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') e.currentTarget.blur();
-                                else if (e.key === 'Escape') setEditRowId(null);
-                              }}
-                            />
-                          ) : (
-                            <button type="button" className="vdb-title-btn trunc" onClick={() => { setEditRowId(r.id); setEditRowText(r.title || ''); }}>
-                              {r.title || 'Untitled'}
+                    {bk.rows.map((r, rIdx) => {
+                      const flag = rowFlagColor(r);
+                      const isSel = selIds.includes(r.id);
+                      return (
+                        <div
+                          key={r.id}
+                          className={cx('vt-row vdb-row', peekId === r.id && 'is-open', isSel && 'is-sel', overRowId === r.id && 'row-over')}
+                          style={flag ? { '--row-flag': flag } : undefined}
+                          role="row"
+                          onDragOver={(e) => { if (dragRowId && dragRowId !== r.id) { e.preventDefault(); setOverRowId(r.id); } }}
+                          onDragLeave={() => setOverRowId(null)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setOverRowId(null);
+                            if (dragRowId && dragRowId !== r.id) reorderRows(dragRowId, r.id);
+                            setDragRowId(null);
+                          }}
+                        >
+                          <div className="vt-c vt-c-task vdb-c-name" role="gridcell" data-cell={`${rIdx}:0`} data-row-id={r.id}>
+                            <span
+                              className="vdb-row-drag"
+                              draggable
+                              title="Drag to reorder row"
+                              onDragStart={(e) => { setDragRowId(r.id); e.dataTransfer.setData('text/plain', r.id); }}
+                              onDragEnd={() => { setDragRowId(null); setOverRowId(null); }}
+                            >
+                              ⋮⋮
+                            </span>
+                            <button
+                              type="button"
+                              className={cx('vdb-row-sel', isSel && 'on')}
+                              aria-label={isSel ? `Deselect ${r.title}` : `Select ${r.title}`}
+                              onClick={(e) => { e.stopPropagation(); toggleSel(r.id); }}
+                            >
+                              {isSel && <Icon n="check" />}
                             </button>
-                          )}
-                          <button type="button" className="vt-open-cue" onClick={() => setPeekId(r.id)}>Open</button>
-                        </div>
-                        {visibleCols.map((col, cIdx) => (
-                          <div key={col.id} className="vt-c" role="gridcell" data-cell={`${rIdx}:${cIdx + 1}`}>
-                            <DbCell
-                              col={col}
-                              value={r.props?.[col.id]}
-                              onChange={(val) => patchRow(r.id, { props: { [col.id]: val } })}
-                              onSchemaPatch={patchCol}
-                              compact
-                            />
+                            <Icon n={r.has_body ? 'file-text' : 'caret-right'} className="vp-row-ic" />
+                            {editRowId === r.id ? (
+                              <input
+                                className="vdb-inp"
+                                autoFocus
+                                value={editRowText}
+                                onChange={(e) => setEditRowText(e.target.value)}
+                                onBlur={() => {
+                                  const clean = editRowText.trim() || 'Untitled';
+                                  setEditRowId(null);
+                                  if (clean !== r.title) patchRow(r.id, { title: clean });
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') e.currentTarget.blur();
+                                  else if (e.key === 'Escape') setEditRowId(null);
+                                }}
+                              />
+                            ) : (
+                              <button type="button" className="vdb-title-btn trunc" onClick={() => { setEditRowId(r.id); setEditRowText(r.title || ''); }}>
+                                {r.title || 'Untitled'}
+                              </button>
+                            )}
+                            <button type="button" className="vt-open-cue" title="Open (or press Space)" onClick={() => openRow(r.id)}>Open</button>
                           </div>
-                        ))}
-                        <div className="vt-c vdb-c-del" role="gridcell">
-                          <button type="button" className="vt-com-del" aria-label={`Delete ${r.title}`} onClick={() => s.deleteDbRow(dbId, r.id)}>
-                            <Icon n="trash" />
-                          </button>
+                          {visibleCols.map((col, cIdx) => (
+                            <div key={col.id} className="vt-c" role="gridcell" data-cell={`${rIdx}:${cIdx + 1}`} data-row-id={r.id}>
+                              <DbCell
+                                col={col}
+                                value={r.props?.[col.id]}
+                                onChange={(val) => patchRow(r.id, { props: { [col.id]: val } })}
+                                onSchemaPatch={patchCol}
+                                compact
+                              />
+                            </div>
+                          ))}
+                          <div className="vt-c vdb-c-del" role="gridcell">
+                            <button type="button" className="vt-com-del" aria-label={`Delete ${r.title}`} onClick={() => s.deleteDbRow(dbId, r.id)}>
+                              <Icon n="trash" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </Fragment>
                 ))}
 
@@ -1229,27 +1523,17 @@ export default function DatabaseView({
                   {quickTitle.trim() && <button type="submit" className="btn dark">Add</button>}
                 </form>
 
-                {/* Column Footer Calculations */}
+                {/* Notion × Airtable Per-Column Calculate Footer Bar */}
                 {shownRows.length > 0 && (
                   <div className="vdb-foot" style={{ gridTemplateColumns: colTemplate }}>
-                    <div className="vdb-foot-c num">Count {shownRows.length}</div>
-                    {visibleCols.map((col) => {
-                      const val = footerCalc(col);
-                      return (
-                        <div key={col.id} className="vdb-foot-c num">
-                          {col.type === 'number' ? (
-                            <button
-                              type="button"
-                              className="vdb-calc-btn"
-                              title="Click to cycle Sum / Avg / Count"
-                              onClick={() => setCalcMode((m) => ({ ...m, [col.id]: m[col.id] === 'avg' ? 'count' : m[col.id] === 'count' ? 'sum' : 'avg' }))}
-                            >
-                              {val}
-                            </button>
-                          ) : val}
-                        </div>
-                      );
-                    })}
+                    <div className="vdb-foot-c">
+                      <CalcPopover col={null} rows={shownRows} mode={calcs._name} onChange={(m) => setColCalc('_name', m)} />
+                    </div>
+                    {visibleCols.map((col) => (
+                      <div key={col.id} className="vdb-foot-c">
+                        <CalcPopover col={col} rows={shownRows} mode={calcs[col.id]} onChange={(m) => setColCalc(col.id, m)} />
+                      </div>
+                    ))}
                     <div className="vdb-foot-c" />
                   </div>
                 )}
@@ -1286,7 +1570,7 @@ export default function DatabaseView({
                       draggable
                       onDragStart={(e) => { setDragRowId(r.id); e.dataTransfer.setData('text/plain', r.id); }}
                       onDragEnd={() => { setDragRowId(null); setOverCol(null); }}
-                      onClick={() => setPeekId(r.id)}
+                      onClick={() => openRow(r.id)}
                     >
                       <h4>{r.title || 'Untitled'}</h4>
                       <div className="vdb-card-props">
@@ -1314,7 +1598,7 @@ export default function DatabaseView({
         {activeView.layout === 'list' && (
           <div className="vdb-list">
             {shownRows.map((r) => (
-              <div key={r.id} className="vdb-list-row" onClick={() => setPeekId(r.id)}>
+              <div key={r.id} className="vdb-list-row" onClick={() => openRow(r.id)}>
                 <Icon n="file-text" className="vp-row-ic" />
                 <strong className="trunc">{r.title || 'Untitled'}</strong>
                 <div className="vdb-list-props">
@@ -1331,7 +1615,7 @@ export default function DatabaseView({
         {activeView.layout === 'gallery' && (
           <div className="vdb-gallery">
             {shownRows.map((r) => (
-              <article key={r.id} className="vdb-gal-card" onClick={() => setPeekId(r.id)}>
+              <article key={r.id} className="vdb-gal-card" onClick={() => openRow(r.id)}>
                 <div className="vdb-gal-top">
                   <Icon n="file-text" />
                   <small>{dayName(r.upd || r.at)}</small>
@@ -1360,18 +1644,19 @@ export default function DatabaseView({
           <DbCalendarView
             rows={shownRows}
             dateCol={dateCol}
-            onOpenRow={(id) => setPeekId(id)}
+            onOpenRow={(id) => openRow(id)}
             onNewOnDate={(ymd) => createRow('Untitled', dateCol ? { [dateCol.id]: ymd } : {}, true)}
           />
         )}
       </div>
 
-      {/* Row-as-Page Side Peek */}
+      {/* Row-as-Page Side Peek or Center Peek */}
       {peekRow && (
         <DbRowPeek
           db={db}
           row={peekRow}
           schema={schema}
+          peekMode={peekMode}
           onClose={() => setPeekId(null)}
           onExpandFull={onOpenPage}
           onPatchRow={patchRow}
