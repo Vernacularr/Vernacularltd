@@ -9,7 +9,62 @@ export class Call {
   reset() {
     this.group = null; this.peers = new Map(); this.mic = true; this.camOn = false; this.sharing = false; this.back = false;
     this.talk = null; this.asked = []; this.full = false; this.side = null; this.sound = false; this.from = 0; this.by = null;
-    this.tracks = {}; this.missing = new Map(); this.tries = new Map(); this.sid = null; this.noMic = false; this.devices = { mic: '', speaker: '', cam: '' };
+    this.tracks = {}; this.missing = new Map(); this.tries = new Map(); this.sid = null; this.noMic = false; this.audioBlocked = false; this.listening = false; this.devices = { mic: '', speaker: '', cam: '' };
+  }
+  audioHost() {
+    if (!this.sink) {
+      const d = document.createElement('div');
+      d.setAttribute('aria-hidden', 'true');
+      d.style.display = 'none';
+      document.body.appendChild(d);
+      this.sink = d;
+    }
+    return this.sink;
+  }
+  clearUnlock() {
+    if (this.unlockFn) {
+      document.removeEventListener('pointerdown', this.unlockFn);
+      this.unlockFn = null;
+    }
+  }
+  playPeer(p) {
+    if (!p?.audio?.srcObject) return;
+    p.audio.play().then(() => {
+      if (this.audioBlocked && [...this.peers.values()].every((x) => !x.audio.srcObject || !x.audio.paused)) {
+        this.audioBlocked = false;
+        this.bump();
+      }
+    }).catch(() => {
+      this.audioBlocked = true;
+      this.bump();
+      if (!this.unlockFn) {
+        this.unlockFn = () => this.unlockAudio();
+        document.addEventListener('pointerdown', this.unlockFn, { once: true });
+      }
+    });
+  }
+  unlockAudio() {
+    this.clearUnlock();
+    let blocked = false;
+    const jobs = [...this.peers.values()].map((p) => (p.audio.srcObject ? p.audio.play().catch(() => { blocked = true; }) : Promise.resolve()));
+    Promise.all(jobs).then(() => {
+      this.audioBlocked = blocked;
+      this.bump();
+    });
+  }
+  async resetAudio() {
+    if (!this.noMic) await this.openMic(this.devices.mic || undefined).catch(() => {});
+    for (const p of this.peers.values()) {
+      if (this.devices.speaker) p.audio.setSinkId?.(this.devices.speaker).catch(() => {});
+      if (p.audio.srcObject) {
+        const st = p.audio.srcObject;
+        p.audio.pause();
+        p.audio.srcObject = null;
+        p.audio.srcObject = st;
+        this.playPeer(p);
+      }
+    }
+    this.store.say('Audio refreshed');
   }
   bump() { this.store.bump(); }
   get here() { // everyone in it, me first
@@ -44,7 +99,7 @@ export class Call {
     if (this.run !== run) { this.store.rpc('ws_holler_leave', { p_group: g.id }).catch(() => {}); return; }
     this.chan = this.store.api.channel(`holler:${g.id}`, (e, d) => this.signal(e, d), (up) => { if (up) this.hello(); });
     this.beat = setInterval(() => this.store.rpc('ws_holler_beat', { p_group: this.group }).catch(() => {}), 25e3);
-    this.ear = setInterval(() => this.listen(), 200);
+    this.ear = setInterval(() => this.listen(), 250);
     this.fix = setInterval(() => this.mend(), 1000);
     this.bye = () => { this.say('bye'); };
     window.addEventListener('pagehide', this.bye);
@@ -65,15 +120,17 @@ export class Call {
     for (const e of [...this.peers.keys()]) this.gone(e);
     Object.values(this.tracks).forEach((t) => t?.stop());
     this.chan?.close(); this.chan = null; this.awake?.release().catch(() => {}); this.awake = null;
-    this.ctx?.close().catch(() => {}); this.ctx = null; this.meter = null;
+    this.clearUnlock(); this.sink?.remove(); this.sink = null;
     this.reset(); this.bump();
   }
 
   // ── my own sound and picture ──
   async openMic(id) {
-    const st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(id && { deviceId: { exact: id } }) } });
+    const run = this.run;
+    const st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, ...(id && { deviceId: { exact: id } }) } });
+    if (this.run !== run) { st.getTracks().forEach((t) => t.stop()); return; }
     this.tracks.mic?.stop(); this.tracks.mic = st.getAudioTracks()[0]; this.tracks.mic.enabled = this.mic;
-    this.noMic = false; this.meter = this.measure(st); this.put('mic');
+    this.local.mic = st; this.noMic = false; this.put('mic');
   }
   put(line) { for (const p of this.peers.values()) p.lines?.[LINES.indexOf(line)]?.sender.replaceTrack(this.tracks[line] || null).catch(() => {}); }
   async toggleMic() {
@@ -139,8 +196,15 @@ export class Call {
       if (this.mic) { this.mic = false; if (this.tracks.mic) this.tracks.mic.enabled = false; this.tell(); this.store.say(`${this.store.first(d.from)} muted you. Unmute when you are ready to talk.`); }
     } else if (event === 'offer') {
       p.todo = p.todo.then(async () => {
+        if (p.pc.signalingState === 'closed') return;
         await p.pc.setRemoteDescription(d.sdp);
-        if (!p.lines) { p.lines = p.pc.getTransceivers(); p.lines.forEach((t, i) => { t.direction = 'sendrecv'; t.sender.replaceTrack(this.tracks[LINES[i]] || null); }); }
+        if (!p.lines) {
+          p.lines = p.pc.getTransceivers();
+          await Promise.all(p.lines.map((t, i) => {
+            t.direction = 'sendrecv';
+            return t.sender.replaceTrack(this.tracks[LINES[i]] || null);
+          }));
+        }
         await p.pc.setLocalDescription(); this.say('answer', d.from, { sdp: p.pc.localDescription }); await this.drain(p);
       }).catch((e) => console.warn('Holler', e.message));
     } else if (event === 'answer') p.todo = p.todo.then(async () => { if (p.pc.signalingState === 'have-local-offer') { await p.pc.setRemoteDescription(d.sdp); await this.drain(p); } }).catch((e) => console.warn('Holler', e.message));
@@ -150,7 +214,11 @@ export class Call {
   async drain(p) { for (const c of p.ice.splice(0)) await p.pc.addIceCandidate(c).catch(() => {}); }
   meet(e, sid, state) {
     const pc = new RTCPeerConnection({ iceServers: this.iceServers });
-    const audio = new Audio(); audio.autoplay = true;
+    const audio = document.createElement('audio');
+    audio.autoplay = true;
+    audio.playsInline = true;
+    audio.setAttribute('playsinline', '');
+    this.audioHost().appendChild(audio);
     if (this.devices.speaker) audio.setSinkId?.(this.devices.speaker).catch(() => {});
     const p = { pc, sid, state, audio, streams: {}, ice: [], out: [], todo: Promise.resolve(), at: Date.now() };
     this.peers.set(e, p); this.asked = this.asked.filter((x) => x !== e);
@@ -159,10 +227,21 @@ export class Call {
       p.out.push(candidate.toJSON());
       p.outT ||= setTimeout(() => { p.outT = null; this.say('ice', e, { ice: p.out.splice(0) }); }, 150);
     };
-    pc.ontrack = ({ transceiver, track }) => {
-      const line = LINES[pc.getTransceivers().indexOf(transceiver)], st = new MediaStream([track]);
+    pc.ontrack = ({ transceiver, receiver, track }) => {
+      const idx = pc.getTransceivers().indexOf(transceiver);
+      const line = track.kind === 'audio' ? 'mic' : (LINES[idx] || (idx === 1 ? 'cam' : 'screen'));
+      const st = new MediaStream([track]);
       p.streams[line] = st;
-      if (line === 'mic') { audio.srcObject = st; const play = () => audio.play().catch(() => document.addEventListener('pointerdown', play, { once: true })); play(); p.meter = this.measure(st); }
+      if (line === 'mic') {
+        p.audioReceiver = receiver;
+        if (p.audioTrack?.id !== track.id) {
+          if (p.audioTrack) p.audioTrack.onunmute = null;
+          p.audioTrack = track;
+          audio.srcObject = st;
+          track.onunmute = () => this.playPeer(p);
+        }
+        this.playPeer(p);
+      }
       this.bump();
     };
     pc.onconnectionstatechange = () => {
@@ -171,7 +250,12 @@ export class Call {
       if (s === 'failed' || s === 'disconnected') p.fixT = setTimeout(() => { if (this.store.me < e) this.offer(e, p, true); else this.say('again', e); }, s === 'failed' ? 0 : 4000);
     };
     if (this.store.me < e) {
-      p.lines = LINES.map((l) => { const t = pc.addTransceiver(l === 'mic' ? 'audio' : 'video', { direction: 'sendrecv' }); t.sender.replaceTrack(this.tracks[l] || null); return t; });
+      p.lines = LINES.map((l) => {
+        const track = this.tracks[l];
+        return track
+          ? pc.addTransceiver(track, { direction: 'sendrecv' })
+          : pc.addTransceiver(l === 'mic' ? 'audio' : 'video', { direction: 'sendrecv' });
+      });
       this.offer(e, p);
     }
   }
@@ -180,7 +264,12 @@ export class Call {
   }
   gone(e) {
     const p = this.peers.get(e); if (!p) return;
-    clearTimeout(p.outT); clearTimeout(p.fixT); p.pc.onconnectionstatechange = null; p.pc.close(); p.audio.srcObject = null; this.peers.delete(e);
+    clearTimeout(p.outT); clearTimeout(p.fixT);
+    p.pc.onconnectionstatechange = null; p.pc.ontrack = null; p.pc.onicecandidate = null;
+    if (p.audioTrack) p.audioTrack.onunmute = null;
+    p.pc.close();
+    p.audio.pause(); p.audio.srcObject = null; p.audio.remove();
+    this.peers.delete(e);
     if (this.talk === e) this.talk = null;
   }
   // the database says who is in it. Its list can arrive after the people do, so mend() waits before believing someone left
@@ -218,22 +307,41 @@ export class Call {
   }
   mute(e) { this.say('mute', e); this.store.say(`${this.store.first(e)} is muted, and can unmute themselves`); }
 
-  // ── who is talking ──
-  measure(stream) {
+  // ── who is talking (read from WebRTC directly, without an AudioContext that can glitch multi-party audio) ──
+  async listen() {
+    if (this.listening) return;
+    this.listening = true;
     try {
-      this.ctx ||= new AudioContext(); this.ctx.resume?.().catch(() => {});
-      const a = this.ctx.createAnalyser(); a.fftSize = 512; this.ctx.createMediaStreamSource(stream).connect(a);
-      return { a, buf: new Float32Array(a.fftSize) };
-    } catch { return null; }
-  }
-  listen() {
-    let best = null, top = speaks;
-    const level = (m) => { if (!m) return 0; m.a.getFloatTimeDomainData(m.buf); let t = 0; for (const x of m.buf) t += x * x; return Math.sqrt(t / m.buf.length); };
-    const hear = (e, m) => { if (this.muted(e)) return; const v = level(m); if (v > top) { top = v; best = e; } };
-    hear(this.store.me, this.meter); for (const [e, p] of this.peers) hear(e, p.meter);
-    if (best) this.heard = Date.now();
-    // stays on the last person for a moment, so it doesn't flicker between words
-    const next = best || (Date.now() - (this.heard || 0) < 900 && !this.muted(this.talk) ? this.talk : null);
-    if (next !== this.talk) { this.talk = next; this.bump(); }
+      let best = null, top = speaks;
+      const hear = (e, v) => { if (this.muted(e)) return; if (v > top) { top = v; best = e; } };
+      for (const [e, p] of this.peers) {
+        let v = 0;
+        if (p.audioReceiver?.getSynchronizationSources && !p.audioTrack?.muted) {
+          const src = p.audioReceiver.getSynchronizationSources()[0];
+          if (src && typeof src.audioLevel === 'number') v = src.audioLevel;
+        }
+        hear(e, v);
+      }
+      if (!this.muted(this.store.me)) {
+        const firstPeer = this.peers.values().next().value;
+        if (firstPeer && firstPeer.pc.signalingState !== 'closed') {
+          try {
+            const stats = await firstPeer.pc.getStats();
+            for (const r of stats.values()) {
+              if (r.type === 'media-source' && r.kind === 'audio' && typeof r.audioLevel === 'number') {
+                hear(this.store.me, r.audioLevel);
+                break;
+              }
+            }
+          } catch { /* peer closed mid-poll */ }
+        }
+      }
+      if (best) this.heard = Date.now();
+      // stays on the last person for a moment, so it doesn't flicker between words
+      const next = best || (Date.now() - (this.heard || 0) < 900 && !this.muted(this.talk) ? this.talk : null);
+      if (next !== this.talk) { this.talk = next; this.bump(); }
+    } finally {
+      this.listening = false;
+    }
   }
 }

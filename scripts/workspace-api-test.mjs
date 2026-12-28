@@ -101,6 +101,19 @@ ok('the email', [emails[1]?.to].flat().join() === V('ifeoma') && emails[1].html.
 await call({ job: 'mail' }, sign);
 ok('never twice', emails.length === 2, emails.length);
 
+// 2-minute Holler email alert
+await as(V('chris'), 'ws_holler_join', { p_group: dm });
+await db.query("update ws_holler_rings set created_at = now() - interval '2 minutes 10 seconds'");
+const hr = await call({ job: 'holler_mail' }, sign);
+ok('holler email sent after 2 mins if not joined', hr.code === 200 && hr.body.done === 1 && emails.length === 3 && /hollering/i.test(emails[2].subject) && emails[2].html.includes('Join the Holler'), emails[2]?.subject);
+await call({ job: 'holler_mail' }, sign);
+ok('holler email never sent twice', emails.length === 3, emails.length);
+
+// Link preview endpoint
+ok('preview needs sign-in', (await call({ action: 'preview', url: 'https://docs.google.com/document/d/abc123/edit' })).code === 401);
+const prBad = await call({ action: 'preview', url: 'http://127.0.0.1:8080/secret' }, { authorization: `Bearer ${V('chris')}` });
+ok('preview blocks private/non-https hosts', prBad.code === 400, prBad);
+
 ok('call details need a sign-in', (await call({ action: 'ice' })).code === 401);
 const ada = { authorization: `Bearer ${V('ada')}` };
 ok('and the workspace', (await call({ action: 'ice' }, ada)).body.iceServers?.length > 0);

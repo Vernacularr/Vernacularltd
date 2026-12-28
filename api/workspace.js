@@ -71,13 +71,22 @@ const fill = (c) => `background-color:${c};background-image:linear-gradient(${c}
 const time = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Africa/Lagos' }).replace(/\s?[ap]m/i, (x) => x.trim().toLowerCase());
 const place = (m) => (m.kind === 'dm' ? 'to you' : `in ${m.group}`);
 
+const stepMark = () => {
+  const step = [
+    [null, null, null, C.orange],
+    [null, null, '#373631', null],
+    [null, '#2D2C28', null, null],
+    ['#242320', null, null, null],
+  ];
+  return `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${step.map((r) => `<tr>${r.map((c) => `<td width="15" height="12" style="width:15px;height:12px;padding:0;font-size:0;line-height:0;${c ? fill(c) : ''}">&nbsp;</td>`).join('')}</tr>`).join('')}</table>`;
+};
+
 export function mailBody(to) {
   const urgent = to.list.filter((m) => m.urgent).length, n = to.list.length;
   const headline = urgent ? `${urgent > 1 ? `${urgent} urgent messages` : 'An urgent message'} for you` : n > 1 ? `${n} messages for you` : `A message from ${first(to.list[0].from)}`;
   const shown = to.list.slice(0, 12);
   const text = `${headline}\n\n${shown.map((m) => `${m.urgent ? 'URGENT. ' : ''}${m.from} ${place(m)}, ${time(m.at)}\n${said(m)}\n${linkTo(m.g, m.id)}`).join('\n\n')}${n > shown.length ? `\n\nAnd ${n - shown.length} more.` : ''}\n\nYou were marked out, so this came by email after 30 minutes.\n`;
-  const step = [[null, null, null, C.cyan], [null, null, C.green, null], [null, C.yellow, null, null], [C.orange, null, null, null]];
-  const squares = `<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${step.map((r) => `<tr>${r.map((c) => `<td width="16" height="16" style="width:16px;height:16px;padding:0;font-size:0;line-height:0;${c ? fill(c) : ''}">&nbsp;</td>`).join('')}</tr>`).join('')}</table>`;
+  const squares = stepMark();
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet"></head>
@@ -92,11 +101,39 @@ ${shown.map((m) => `<tr><td style="padding:0 24px"><table role="presentation" wi
 <div style="font-size:14px;line-height:20px;color:${C.mute}">${m.urgent ? `<span style="display:inline-block;width:10px;height:10px;${fill(C.orange)};vertical-align:middle;margin-right:6px"></span><b style="color:${C.red}">Urgent</b> ` : ''}<b style="color:${C.black}">${esc(m.from)}</b> ${esc(place(m))}, ${time(m.at)}</div>
 <div style="margin-top:4px;font-size:16px;line-height:24px;white-space:pre-wrap;word-break:break-word"><a href="${esc(linkTo(m.g, m.id))}" style="color:${C.black};text-decoration:none">${esc(said(m))}</a></div></td></tr></table></td></tr>`).join('')}
 ${n > shown.length ? `<tr><td style="padding:12px 24px;font-size:15px;color:${C.ink}">And ${n - shown.length} more.</td></tr>` : ''}
-<tr><td style="padding:20px 24px 12px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="${C.black}" style="${fill(C.black)};border-radius:4px"><a href="${esc(n > 1 ? `${SITE}/team?view=workspace` : linkTo(shown[0].g, shown[0].id))}" style="display:inline-block;padding:14px 22px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">${n > 1 ? 'Open the workspace' : 'Open and reply'}</a></td></tr></table></td></tr>
+<tr><td style="padding:20px 24px 12px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="${C.orange}" style="${fill(C.orange)};border-radius:4px"><a href="${esc(n > 1 ? `${SITE}/team?view=workspace` : linkTo(shown[0].g, shown[0].id))}" style="display:inline-block;padding:14px 22px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">${n > 1 ? 'Open the workspace' : 'Open and reply'}</a></td></tr></table></td></tr>
 <tr><td style="padding:8px 24px 32px;font-size:13px;line-height:19px;color:${C.mute}">You were marked out, so this came by email after 30 minutes. Replies to this email are not seen by anyone.</td></tr>
 </table></td></tr></table></body></html>`;
   const subject = n === 1 ? `${urgent ? 'Urgent: ' : ''}${to.list[0].from} ${place(to.list[0])}` : headline;
   return { subject, text, html };
+}
+
+export function hollerMailBody(item) {
+  const who = first(item.from);
+  const dm = item.kind === 'dm';
+  const headline = dm ? `${who} is hollering for you` : `${who} is hollering in ${item.group}`;
+  const detail = dm
+    ? `${item.from} started a direct Holler at ${time(item.at)} and is still waiting for you to join.`
+    : `${item.from} called you into the Holler in ${item.group} at ${time(item.at)} and is still on the line.`;
+  const url = linkTo(item.g);
+  const text = `${headline}\n\n${detail}\n\nJoin the Holler:\n${url}\n\nYou received this email because you hadn’t joined after 2 minutes.\n`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet"></head>
+<body style="margin:0;padding:0;background:${C.alabaster}"><div style="display:none;max-height:0;overflow:hidden">${esc(detail)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:${C.alabaster}"><tr><td align="center" style="padding:24px 8px">
+<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};font-family:${FONT};color:${C.black}">
+<tr><td bgcolor="${C.black}" style="${fill(C.black)};padding:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+<td style="padding:28px 24px;vertical-align:bottom"><img src="${SITE}/img/wordmark.png" width="167" height="40" alt="Vernacular" style="display:block;width:167px;height:auto;border:0"></td>
+<td align="right" style="padding:0;vertical-align:bottom">${stepMark()}</td></tr></table></td></tr>
+<tr><td style="padding:32px 24px 10px">
+<div style="font-size:13px;line-height:18px;font-weight:600;color:${C.orange}"><span style="display:inline-block;width:8px;height:8px;${fill(C.orange)};vertical-align:middle;margin-right:7px"></span>Live Holler</div>
+<div style="margin-top:8px;font-size:30px;line-height:34px;font-weight:700;letter-spacing:-.6px;color:${C.black}">${esc(headline)}</div></td></tr>
+<tr><td style="padding:4px 24px 20px;font-size:16px;line-height:24px;color:${C.ink}">${esc(detail)}</td></tr>
+<tr><td style="padding:4px 24px 16px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="${C.orange}" style="${fill(C.orange)};border-radius:4px"><a href="${esc(url)}" style="display:inline-block;padding:14px 24px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">Join the Holler</a></td></tr></table></td></tr>
+<tr><td style="padding:8px 24px 32px;font-size:13px;line-height:19px;color:${C.mute}">Sent automatically because you hadn’t joined after 2 minutes. Replies to this email are not seen by anyone.</td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject: headline, text, html };
 }
 
 async function mail(d) {
@@ -110,9 +147,23 @@ async function mail(d) {
   return all?.length || 0;
 }
 
+async function hollerMail(d) {
+  const all = await d.rpc('ws_job_holler_mail');
+  const failed = [];
+  for (const item of all || []) {
+    const m = hollerMailBody(item);
+    const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: FROM, to: [item.to], ...m }) }).catch((e) => ({ ok: false, status: e.message }));
+    if (!r.ok) { console.error('Holler email not sent', r.status); failed.push(item.id); }
+  }
+  if (failed.length) await d.rpc('ws_job_holler_mail_failed', { p_ids: failed }).catch(() => {});
+  return all?.length || 0;
+}
+
 async function job(d, s, b) {
   if (b.job === 'setup') { await setup(d, s); return 0; }
   if (b.job === 'mail') return mail(d);
+  if (b.job === 'holler_mail') return hollerMail(d);
   if (b.job === 'message') {
     const m = await d.rpc('ws_job_message', { p_id: b.id });
     if (!m) return 0;
@@ -132,11 +183,15 @@ async function job(d, s, b) {
   return null;
 }
 
+async function authWorkspace(d, token) {
+  if (!token) return false;
+  const r = await fetch(`${d.url}/rest/v1/rpc/ws_beat`, { method: 'POST', headers: { apikey: PUBLISHABLE, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' });
+  return r.ok;
+}
+
 // Connection details for a call. Without the Cloudflare keys, calls still work on most Wi-Fi and home networks.
 async function ice(d, token) {
-  if (!token) return null;
-  const r = await fetch(`${d.url}/rest/v1/rpc/ws_beat`, { method: 'POST', headers: { apikey: PUBLISHABLE, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: '{}' });
-  if (!r.ok) return null; // the database decides who is on the team
+  if (!await authWorkspace(d, token)) return null; // the database decides who is on the team
   const id = process.env.CLOUDFLARE_TURN_KEY_ID, key = process.env.CLOUDFLARE_TURN_TOKEN;
   if (!id || !key) return STUN;
   try {
@@ -146,6 +201,99 @@ async function ice(d, token) {
     // browsers refuse port 53 and wait on it, so those addresses are left out
     return [iceServers].flat().map((x) => ({ ...x, urls: [x.urls].flat().filter((y) => !/:53(\?|$)/.test(y)) })).filter((x) => x.urls.length);
   } catch (e) { console.error('TURN', e.message); return STUN; }
+}
+
+// Decode common HTML entities in titles and og: tags
+function unescHtml(s) {
+  return String(s || '')
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(parseInt(n, 10)))
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+function isSafePublicHost(h) {
+  const host = h.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    const [a, b] = host.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return false;
+  }
+  if (host.includes(':')) return false; // skip IPv6 literals
+  return host.includes('.');
+}
+function googleEmbed(u) {
+  const h = u.hostname.replace(/^www\./, ''), p = u.pathname;
+  if (h === 'docs.google.com') {
+    const m = /^\/(document|spreadsheets|presentation)\/d\/([a-zA-Z0-9_-]+)/.exec(p);
+    if (m) return `https://docs.google.com/${m[1]}/d/${m[2]}/preview`;
+    const f = /^\/forms\/d\/(e\/)?([a-zA-Z0-9_-]+)/.exec(p);
+    if (f) return `https://docs.google.com/forms/d/${f[1] || ''}${f[2]}/viewform?embedded=true`;
+  }
+  if (h === 'drive.google.com') {
+    const m = /^\/file\/d\/([a-zA-Z0-9_-]+)/.exec(p);
+    if (m) return `https://drive.google.com/file/d/${m[1]}/preview`;
+    const id = u.searchParams.get('id');
+    if (id && /^[a-zA-Z0-9_-]{10,}$/.test(id)) return `https://drive.google.com/file/d/${id}/preview`;
+  }
+  return null;
+}
+function extractMeta(html, prop) {
+  const rx = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]+content=["']([^"']+)["']|<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${prop}["']`, 'i');
+  const m = rx.exec(html);
+  return m ? unescHtml(m[1] || m[2]) : '';
+}
+const GOOGLE_GENERIC = /^(google docs|google sheets|google slides|google forms|google drive|google drive: sign-in|sign in - google accounts|google accounts|access denied|request access|meet google drive.*)$/i;
+
+export async function fetchLinkPreview(rawUrl) {
+  let u; try { u = new URL(String(rawUrl || '').trim()); } catch { return null; }
+  if (u.protocol !== 'https:' || !isSafePublicHost(u.hostname)) return null;
+  const embed = googleEmbed(u);
+  const isGoogle = /(^|\.)(docs|drive)\.google\.com$/i.test(u.hostname);
+  try {
+    const r = await fetch(u.href, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(4500),
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VernacularWorkspace/1.0)', Accept: 'text/html,application/xhtml+xml' },
+    });
+    const finalUrl = r.url ? new URL(r.url) : u;
+    if (finalUrl.protocol !== 'https:' || !isSafePublicHost(finalUrl.hostname)) return { title: '', image: null, embed, private: false };
+    if (isGoogle && /(^|\.)accounts\.google\.com$/i.test(finalUrl.hostname)) {
+      return { title: '', image: null, embed, private: true };
+    }
+    if (!r.ok) {
+      return { title: '', image: null, embed, private: r.status === 401 || r.status === 403 };
+    }
+    const ct = r.headers.get('content-type') || '';
+    if (!ct.includes('text/html')) return { title: '', image: null, embed, private: false };
+    const reader = r.body?.getReader();
+    let html = '';
+    if (reader) {
+      const dec = new TextDecoder();
+      while (html.length < 131072) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        html += dec.decode(value, { stream: true });
+        if (/<\/head>/i.test(html)) break;
+      }
+      reader.cancel().catch(() => {});
+    } else {
+      html = (await r.text()).slice(0, 131072);
+    }
+    let title = extractMeta(html, 'og:title') || extractMeta(html, 'twitter:title') || unescHtml((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html) || [])[1] || '');
+    const imgRaw = extractMeta(html, 'og:image') || extractMeta(html, 'twitter:image');
+    let image = null;
+    if (imgRaw) {
+      try { const iu = new URL(imgRaw, finalUrl.href); if (iu.protocol === 'https:') image = iu.href; } catch { /* ignore */ }
+    }
+    let priv = false;
+    if (isGoogle) {
+      if (GOOGLE_GENERIC.test(title)) { title = ''; priv = true; }
+      else title = title.replace(/\s*[-–—]\s*Google\s+(Docs|Sheets|Slides|Drive|Forms)\s*$/i, '').trim();
+    }
+    return { title: title.slice(0, 120), image, embed, private: priv };
+  } catch {
+    return { title: '', image: null, embed, private: false };
+  }
 }
 
 export default async function handler(req, res) {
@@ -158,6 +306,12 @@ export default async function handler(req, res) {
     if (b.action === 'ice') {
       const servers = await ice(d, (req.headers.authorization || '').replace(/^Bearer /, ''));
       return servers ? res.status(200).json({ iceServers: servers }) : res.status(401).json({ error: 'Sign in first' });
+    }
+    if (b.action === 'preview') {
+      const token = (req.headers.authorization || '').replace(/^Bearer /, '');
+      if (!await authWorkspace(d, token)) return res.status(401).json({ error: 'Sign in first' });
+      const meta = await fetchLinkPreview(b.url);
+      return meta ? res.status(200).json(meta) : res.status(400).json({ error: 'Invalid link' });
     }
     const s = await secrets(d);
     if (!same(req.headers['x-workspace-key'], s.job_key)) return res.status(401).json({ error: 'Not allowed' });

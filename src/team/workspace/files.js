@@ -18,14 +18,37 @@ const kindOf = (f) => {
   return 'file';
 };
 
+// Turn a Google Docs/Sheets/Slides/Forms/Drive link into an embeddable preview address when possible
+export function googlePreviewUrl(url) {
+  let u; try { u = new URL((url || '').trim()); } catch { return null; }
+  if (u.protocol !== 'https:') return null;
+  const h = u.hostname.replace(/^www\./, ''), p = u.pathname;
+  if (h === 'docs.google.com') {
+    const m = /^\/(document|spreadsheets|presentation)\/d\/([a-zA-Z0-9_-]+)/.exec(p);
+    if (m) return `https://docs.google.com/${m[1]}/d/${m[2]}/preview`;
+    const f = /^\/forms\/d\/(e\/)?([a-zA-Z0-9_-]+)/.exec(p);
+    if (f) return `https://docs.google.com/forms/d/${f[1] || ''}${f[2]}/viewform?embedded=true`;
+  }
+  if (h === 'drive.google.com') {
+    const m = /^\/file\/d\/([a-zA-Z0-9_-]+)/.exec(p);
+    if (m) return `https://drive.google.com/file/d/${m[1]}/preview`;
+    const id = u.searchParams.get('id');
+    if (id && /^[a-zA-Z0-9_-]{10,}$/.test(id)) return `https://drive.google.com/file/d/${id}/preview`;
+  }
+  return null;
+}
+
 // Google and Figma links get a name people recognise
-export function linkCard(url, name) {
+export function linkCard(url, name, meta = null) {
   let u; try { u = new URL(url.trim()); } catch { return null; }
   if (u.protocol !== 'https:') return null;
   const h = u.hostname.replace(/^www\./, ''), p = u.pathname;
   const [kind, ext] = h === 'docs.google.com' ? (p.startsWith('/spreadsheets') ? ['sheet', 'Google Sheet'] : p.startsWith('/presentation') ? ['slides', 'Google Slides'] : p.startsWith('/forms') ? ['doc', 'Google Form'] : ['doc', 'Google Doc'])
     : h === 'drive.google.com' ? ['link', p.includes('/folders') ? 'Google Drive folder' : 'Google Drive file'] : /(^|\.)figma\.com$/.test(h) ? ['link', 'Figma file'] : ['link', h];
-  return { kind, name: (name || '').trim() || ext, ext, url: u.href };
+  const embed = meta?.embed || googlePreviewUrl(u.href);
+  const thumb = meta?.image && /^https:\/\//.test(meta.image) ? meta.image : null;
+  const cleanName = (name || meta?.title || '').trim() || ext;
+  return { kind, name: cleanName.slice(0, 120), ext, url: u.href, ...(embed && { embed }), ...(thumb && { thumb }) };
 }
 
 async function preview(file) {

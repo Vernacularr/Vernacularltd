@@ -30,7 +30,7 @@ function Settings({ onClose }) {
   const s = useStore(), c = s.call, ref = useAway(true, onClose), [all, setAll] = useState([]);
   useEffect(() => { const f = () => navigator.mediaDevices.enumerateDevices().then(setAll); f(); navigator.mediaDevices.addEventListener?.('devicechange', f); return () => navigator.mediaDevices.removeEventListener?.('devicechange', f); }, []);
   const pick = (k, label, kind) => { const a = all.filter((d) => d.kind === kind && d.deviceId); return <label>{label}<select className="inp" value={c.devices[k]} onChange={(e) => c.pick(k, e.target.value)}>{!a.some((d) => d.deviceId === 'default') && <option value="">Default</option>}{a.map((d, i) => <option key={d.deviceId} value={d.deviceId === 'default' ? '' : d.deviceId}>{d.label || `${label} ${i + 1}`}</option>)}</select></label>; };
-  return <div className="pop snd" ref={ref}>{pick('mic', 'Microphone', 'audioinput')}{'setSinkId' in HTMLMediaElement.prototype && pick('speaker', 'Speaker', 'audiooutput')}{pick('cam', 'Camera', 'videoinput')}</div>;
+  return <div className="pop snd" ref={ref}>{pick('mic', 'Microphone', 'audioinput')}{'setSinkId' in HTMLMediaElement.prototype && pick('speaker', 'Speaker', 'audiooutput')}{pick('cam', 'Camera', 'videoinput')}<button type="button" className="btn snd-reset" onClick={() => { c.resetAudio(); onClose(); }}>Reset audio</button></div>;
 }
 export function CallClock() { const s = useStore(), [, t] = useState(0); useEffect(() => { const i = setInterval(() => t((x) => x + 1), 1000); return () => clearInterval(i); }, []); return <span className="num">{secs((Date.now() - s.call.from) / 1000)}</span>; }
 
@@ -49,8 +49,10 @@ function Beside({ g, onLeave, onClose }) {
 }
 
 export default function Holler() {
-  const s = useStore(), c = s.call, g = s.groups[c.group], box = useRef(null), [set, setSet] = useState(false), [burst, setBurst] = useState(null);
-  const close = () => { c.full = false; s.bump(); s.readSoon(); };
+  const s = useStore(), c = s.call, g = s.groups[c.group], box = useRef(null), scrRef = useRef(null);
+  const [set, setSet] = useState(false), [burst, setBurst] = useState(null);
+  const [expanded, setExpanded] = useState(false), [hideSelf, setHideSelf] = useState(false);
+  const close = () => { if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); setExpanded(false); c.full = false; s.bump(); s.readSoon(); };
   const beside = (x) => { c.side = c.side === x ? null : x; if (c.side === 'chat' && s.notice?.g === c.group) s.notice = null; s.bump(); };
   const hide = () => { c.side = null; s.bump(); box.current?.querySelector('.cht')?.focus(); };
   const copyJoin = () => {
@@ -58,25 +60,98 @@ export default function Holler() {
     navigator.clipboard?.writeText(url).then(() => s.say('Holler link copied'));
   };
   const pop = (emoji) => { setBurst({ emoji, k: Date.now() }); setTimeout(() => setBurst((b) => (b && Date.now() - b.k >= 1000 ? null : b)), 1050); };
-  useEffect(() => { box.current?.querySelector('.mic')?.focus({ preventScroll: true }); const k = (e) => { if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return; if (c.side === 'chat') hide(); else close(); }; document.addEventListener('keydown', k); return () => document.removeEventListener('keydown', k); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const toggleFull = () => {
+    if (expanded || document.fullscreenElement) {
+      if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+      setExpanded(false);
+    } else {
+      setExpanded(true);
+      const el = scrRef.current;
+      (el?.requestFullscreen || el?.webkitRequestFullscreen)?.call(el)?.catch?.(() => {});
+    }
+  };
+  useEffect(() => {
+    const onFs = () => { if (!document.fullscreenElement) setExpanded(false); };
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+  const sharer = c.sharer;
+  useEffect(() => {
+    if (!sharer) {
+      if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+      setExpanded(false);
+      setHideSelf(false);
+    }
+  }, [sharer]);
+  useEffect(() => {
+    box.current?.querySelector('.mic')?.focus({ preventScroll: true });
+    const k = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (expanded) { e.preventDefault(); toggleFull(); return; }
+      if (c.side === 'chat') hide(); else close();
+    };
+    document.addEventListener('keydown', k);
+    return () => document.removeEventListener('keydown', k);
+  }, [expanded]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!g) return null;
-  const here = c.here, rest = g.who.map((x) => s.person(x.e)).filter((p) => p.active && !here.includes(p.e)), alone = here.length < 2, dm = g.kind === 'dm', sharer = c.sharer, screen = sharer && sharer !== s.me && c.stream(sharer, 'screen');
+  const here = c.here, rest = g.who.map((x) => s.person(x.e)).filter((p) => p.active && !here.includes(p.e)), alone = here.length < 2, dm = g.kind === 'dm';
+  const myShare = sharer === s.me, screen = sharer && c.stream(sharer, 'screen');
   const ctl = (f, ic, t, on, cls) => <button type="button" className={cx('hc', cls)} aria-pressed={on ?? undefined} onClick={f}><Icon n={ic} /><span>{t}</span></button>;
   return (
-    <section className="hscr" role="dialog" aria-modal="true" aria-labelledby="holT" ref={box}>
+    <section className={cx('hscr', expanded && 'scr-full')} role="dialog" aria-modal="true" aria-labelledby="holT" ref={box}>
       <header>
-        <div className="t"><h1 className="trunc" id="holT">{dm ? `Holler with ${s.first(s.other(g).e)}` : `Holler in ${g.name}`}</h1><p><CallClock />{c.by && <span>Started by {s.first(c.by)}</span>}</p></div>
+        <div className="t">
+          <div className="ht-row">
+            <h1 className="trunc" id="holT">{dm ? `Holler with ${s.first(s.other(g).e)}` : `Holler in ${g.name}`}</h1>
+            {myShare && <span className="h-pres"><i aria-hidden="true" />Presenting</span>}
+          </div>
+          <p><CallClock />{c.by && <span>Started by {s.first(c.by)}</span>}</p>
+        </div>
+        {myShare && <button type="button" className="btn orange" onClick={() => c.toggleShare()}>Stop presenting</button>}
         <button type="button" className="btn copy-hol" onClick={copyJoin}><Icon n="link" /><span className="lab">Copy link</span></button>
         <button type="button" className="btn" onClick={close}><Icon n="caret-left" /><span>Back to workspace</span></button>
       </header>
-      <div className={cx('hb', c.side === 'people' && 'with', c.side === 'chat' && 'chat')}>
+      <div className={cx('hb', !expanded && c.side === 'people' && 'with', !expanded && c.side === 'chat' && 'chat')}>
         <div className={cx('stage', sharer && 'sharing', here.some((e) => c.stream(e, 'cam')) && 'cams')} data-n={Math.min(here.length + (alone && !sharer ? 1 : 0), 9)}>
-          {sharer && (screen ? <div className="scr on"><Video stream={screen} className="fit" /><p className="scrn">{s.first(sharer)} is sharing</p></div> : <div className="scr"><div><Icon n="monitor-arrow-up" /><strong>{sharer === s.me ? 'You are sharing your screen' : `${s.first(sharer)} is starting to share`}</strong><p>{sharer === s.me ? 'Everyone in this Holler can see it.' : 'It will show here in a moment.'}</p></div></div>)}
+          {c.audioBlocked && <div className="haudio-bar" role="alert"><span>Your browser paused sound from someone who just joined.</span><button type="button" className="btn orange" onClick={() => c.unlockAudio()}>Enable sound</button></div>}
+          {sharer && (screen && !(myShare && hideSelf) ? (
+            <div ref={scrRef} className={cx('scr on', myShare && 'mine')} onDoubleClick={toggleFull}>
+              <Video stream={screen} className="fit" />
+              <div className="scr-bar">
+                <p className={cx('scrn', myShare && 'live')}>
+                  {myShare && <i aria-hidden="true" />}
+                  {myShare ? 'You are presenting your screen' : `${s.first(sharer)} is presenting`}
+                </p>
+                <div className="scr-acts">
+                  {myShare && <button type="button" className="btn" onClick={() => setHideSelf(true)}>Hide preview</button>}
+                  {myShare && <button type="button" className="btn orange" onClick={() => c.toggleShare()}>Stop presenting</button>}
+                  <button type="button" className="btn scr-fs" aria-label={expanded ? 'Exit full screen' : 'Full screen'} title={expanded ? 'Exit full screen' : 'Full screen'} onClick={toggleFull}>
+                    <Icon n={expanded ? 'arrows-in' : 'arrows-out'} />
+                    <span>{expanded ? 'Exit full screen' : 'Full screen'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div ref={scrRef} className={cx('scr', myShare && 'mine')}>
+              <div className="scr-empty">
+                <Icon n="monitor-arrow-up" />
+                <strong>{myShare ? 'You are presenting your screen' : `${s.first(sharer)} is starting to share`}</strong>
+                <p>{myShare ? 'Everyone in this Holler can see what you’re sharing.' : 'It will show here in a moment.'}</p>
+                {myShare && (
+                  <div className="scr-empty-acts">
+                    {screen && <button type="button" className="btn" onClick={() => setHideSelf(false)}>Show preview</button>}
+                    <button type="button" className="btn orange" onClick={() => c.toggleShare()}>Stop presenting</button>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
           <div className="tiles">{here.map((e) => <Tile key={e} e={e} g={g} />)}{alone && !sharer && <div className="tile wait"><p>{c.asked.length || dm ? `${c.asked.length ? `Calling ${list(c.asked.map((e) => s.first(e)))}` : `Calling ${s.first(s.other(g).e)}`}` : 'Nobody else is here yet. Call someone in.'}</p></div>}</div>
           {burst && <span key={burst.k} className="h-burst" aria-hidden="true">{burst.emoji}</span>}
         </div>
-        {c.side === 'chat' && <Beside g={g} onLeave={close} onClose={hide} />}
-        {c.side === 'people' && <aside className="who-in" aria-label="Call someone in"><div className="ah"><h2>Call someone in</h2><button type="button" className="x" aria-label="Close list" onClick={() => beside('people')}><Icon n="x" /></button></div>{rest.length ? rest.map((p) => <div className="cp" key={p.e}><Av p={p} /><div><strong className="trunc">{p.name}</strong><small className="trunc">{statusText(p)}</small></div>{p.status !== 'off' && (c.asked.includes(p.e) ? <span className="cal">Calling</span> : <button type="button" className="btn" aria-label={`Call ${p.name}`} onClick={() => c.ask(p.e)}>Call</button>)}</div>) : <p>Everyone in this group is here.</p>}</aside>}
+        {!expanded && c.side === 'chat' && <Beside g={g} onLeave={close} onClose={hide} />}
+        {!expanded && c.side === 'people' && <aside className="who-in" aria-label="Call someone in"><div className="ah"><h2>Call someone in</h2><button type="button" className="x" aria-label="Close list" onClick={() => beside('people')}><Icon n="x" /></button></div><p className="who-note">Anyone you call is alerted right away and emailed if they haven’t joined in 2 minutes.</p>{rest.length ? rest.map((p) => <div className="cp" key={p.e}><Av p={p} /><div><strong className="trunc">{p.name}</strong><small className="trunc">{statusText(p)}</small></div>{c.asked.includes(p.e) ? <span className="cal">Calling</span> : <button type="button" className="btn" aria-label={`Call ${p.name}`} onClick={() => c.ask(p.e)}>Call</button>}</div>) : <p>Everyone in this group is here.</p>}</aside>}
       </div>
       <footer>
         <div className="hdock">
@@ -104,7 +179,9 @@ export function CallBar({ g }) {
   const s = useStore(), c = s.call, mine = c.group && s.groups[c.group];
   if (mine) {
     const L = c.here.slice(1), names = L.map((e) => s.first(e));
-    return <div className="call"><Faces who={c.here.slice(0, 4).map((e) => s.person(e))} /><p className="sh">Hollering</p><p className="lg">{L.length ? `${some(['You', ...names], 4)} are hollering` : 'You are hollering'} {mine.kind === 'dm' ? `with ${s.first(s.other(mine).e)}` : `in ${mine.name}`}</p>
+    return <div className="call"><Faces who={c.here.slice(0, 4).map((e) => s.person(e))} /><p className="sh">{c.sharing ? 'Presenting' : 'Hollering'}</p><p className="lg">{L.length ? `${some(['You', ...names], 4)} are hollering` : 'You are hollering'} {mine.kind === 'dm' ? `with ${s.first(s.other(mine).e)}` : `in ${mine.name}`}</p>
+      {c.sharing && <span className="call-pres"><i aria-hidden="true" />Presenting</span>}
+      {c.sharing && <button type="button" className="btn orange" onClick={() => c.toggleShare()}>Stop</button>}
       <button type="button" className="btn cm" aria-pressed={!c.mic} aria-label={`${c.mic ? 'Mute' : 'Unmute'} yourself`} title={c.mic ? 'Mute' : 'Unmute'} onClick={() => c.toggleMic()}><Icon n={c.mic ? 'microphone' : 'microphone-slash'} /></button>
       {c.camOn && <button type="button" className="btn cm" aria-pressed="true" aria-label="Stop your camera" title="Stop your camera" onClick={() => c.toggleCam()}><Icon n="video-camera" /></button>}
       <button type="button" className="btn" onClick={() => { c.full = true; s.bump(); }}>Open</button><button type="button" className="btn" onClick={() => c.leave()}>Leave</button></div>;

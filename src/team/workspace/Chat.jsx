@@ -2,7 +2,7 @@
 import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Av, Dialog, EMOJI, Faces, Icon, Rich, Steps, Time, clock, cx, dayName, dot, is, iso, list, secs, size, some, stamp, statusText, useLink, useStore } from './kit.jsx';
 import { Nav, routeUrl } from './nav.js';
-import { KIND_ICON, about, play } from './files.js';
+import { KIND_ICON, about, googlePreviewUrl, play } from './files.js';
 import Composer, { EmojiPop } from './Composer.jsx';
 import { Join } from './Group.jsx';
 
@@ -41,9 +41,39 @@ export function Sound({ f }) {
   if (f.voice && Array.isArray(f.peaks)) return <div className="voice">{button}<div className="wave" ref={wave} onClick={seek} style={{ '--at': `${100 - Math.min(100, at / (f.dur || 1) * 100)}%` }}><Bars peaks={f.peaks} /><Bars peaks={f.peaks} /></div><small className="num">{left}</small></div>;
   return <div className="aud">{button}<span className="ft"><strong className="trunc">{f.name}</strong><small className="num">{[left, size(f.size)].filter(Boolean).join(', ')}</small></span></div>;
 }
+export function LinkPreview({ f, onClose }) {
+  const embed = f.embed || googlePreviewUrl(f.url);
+  return (
+    <Dialog className="gprev" aria-label={f.name} onClose={onClose}>
+      <div className="lh">
+        <span className="trunc">{f.name}</span>
+        <span className="gp-ext">{f.ext}</span>
+        <a className="btn gp-open" href={f.url} target="_blank" rel="noopener noreferrer"><Icon n="arrow-square-out" /><span>Open</span></a>
+        <button type="button" className="x" onClick={onClose} aria-label="Close"><Icon n="x" /></button>
+      </div>
+      <div className="gp-frame">
+        {embed ? <iframe src={embed} title={f.name} allow="fullscreen" /> : <p className="hint">Preview is not available for this link.</p>}
+      </div>
+    </Dialog>
+  );
+}
 export function FileCard({ f }) {
   const s = useStore();
-  const inner = <><span className="ic"><Icon n={KIND_ICON[f.kind] || 'file-text'} /></span><span className="ft"><strong className="trunc">{f.name}</strong><small>{f.url ? f.ext : about(f)}</small></span></>;
+  const [prev, setPrev] = useState(false);
+  const embed = f.url ? (f.embed || googlePreviewUrl(f.url)) : null;
+  const icon = f.url && f.thumb ? <img className="fc-th" src={f.thumb} alt="" loading="lazy" /> : <Icon n={KIND_ICON[f.kind] || 'file-text'} />;
+  const inner = <><span className="ic">{icon}</span><span className="ft"><strong className="trunc">{f.name}</strong><small>{f.url ? f.ext : about(f)}</small></span></>;
+  if (f.url && embed) {
+    return (
+      <>
+        <div className="file-wrap">
+          <button type="button" className="file file-prev" onClick={() => setPrev(true)}>{inner}<span className="fp-tag">Preview</span></button>
+          <a className="file-ext" href={f.url} target="_blank" rel="noopener noreferrer" aria-label={`Open ${f.name} in a new tab`} title="Open in Google"><Icon n="arrow-square-out" /></a>
+        </div>
+        {prev && <LinkPreview f={f} onClose={() => setPrev(false)} />}
+      </>
+    );
+  }
   if (f.url) return <a className="file" href={f.url} target="_blank" rel="noopener noreferrer">{inner}</a>;
   return <button type="button" className="file" onClick={() => openFile(s, f)}>{inner}</button>;
 }
@@ -108,18 +138,43 @@ const gap = (a, b) => new Date(b) - new Date(a) < 15 * 60e3;
 export function Message({ m, before, g, inThread, hit }) {
   const s = useStore(), nav = useContext(Nav);
   const [pick, setPick] = useState(false), [sheet, setSheet] = useState(false), [sure, setSure] = useState(false);
-  const ref = useRef(null), hold = useRef(0);
+  const [editing, setEditing] = useState(false), [draft, setDraft] = useState(''), [saving, setSaving] = useState(false);
+  const ref = useRef(null), hold = useRef(0), edRef = useRef(null);
   useLayoutEffect(() => { if (hit) ref.current?.scrollIntoView({ block: 'center' }); }, [hit]);
+  useLayoutEffect(() => {
+    const t = edRef.current; if (!editing || !t) return;
+    t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`;
+  }, [editing, draft]);
+  useEffect(() => {
+    if (!editing) return;
+    const t = edRef.current; if (!t) return;
+    t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+  }, [editing]);
   if (m.event) return <p className="sysl"><EventText x={m.x} /></p>;
   const more = before && !before.event && !before.gone && before.u === m.u && !before.urgent && !m.urgent && !m.gone && gap(before.at, m.at) && iso(before.at) === iso(m.at);
   const p = s.person(m.u), shut = !!g.closed, can = !m.state && !m.gone && !shut;
   const thread = () => nav.setPanel({ thread: m.p || m.id });
   const react = (e) => { setPick(false); setSheet(false); s.react(m, e); };
-  const copy = () => { setSheet(false); navigator.clipboard?.writeText(m.x.replace(/@\[([^\]]+)\]/g, (_, e) => `@${s.person(e).name}`)).then(() => s.say('Copied')); };
+  const copy = () => { setSheet(false); navigator.clipboard?.writeText(s.decode(m.x)).then(() => s.say('Copied')); };
   const copyLink = () => {
     setSheet(false);
     const url = `${window.location.origin}${routeUrl({ g: g.id, m: m.id })}`;
     navigator.clipboard?.writeText(url).then(() => s.say('Link copied'));
+  };
+  const startEdit = () => { setSheet(false); setPick(false); setDraft(s.decode(m.x)); setEditing(true); };
+  const saveEdit = async (e) => {
+    e?.preventDefault();
+    if (saving) return;
+    const clean = draft.trim();
+    if (!clean && !(m.files && m.files.length)) { s.say('Write something first, or delete the message.'); return; }
+    setSaving(true);
+    const out = await s.edit(m, g, draft);
+    setSaving(false);
+    if (out) setEditing(false);
+  };
+  const editKeys = (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setEditing(false); }
+    else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && matchMedia('(hover:hover)').matches) saveEdit(e);
   };
   const remove = async () => {
     setSure(false);
@@ -127,17 +182,26 @@ export function Message({ m, before, g, inThread, hit }) {
   };
   // on a phone, press and hold for the same choices
   const touch = can || m.x ? {
-    onTouchStart: (e) => { if (e.target.closest('button,a,video')) return; const { clientX: x, clientY: y } = e.touches[0]; hold.current = { x, y, t: setTimeout(() => { navigator.vibrate?.(10); setSheet(true); }, 420) }; },
+    onTouchStart: (e) => { if (editing || e.target.closest('button,a,video,textarea')) return; const { clientX: x, clientY: y } = e.touches[0]; hold.current = { x, y, t: setTimeout(() => { navigator.vibrate?.(10); setSheet(true); }, 420) }; },
     onTouchMove: (e) => { const h = hold.current; if (h && Math.hypot(e.touches[0].clientX - h.x, e.touches[0].clientY - h.y) > 8) clearTimeout(h.t); },
     onTouchEnd: () => clearTimeout(hold.current?.t), onTouchCancel: () => clearTimeout(hold.current?.t), onContextMenu: (e) => { if (is('(hover:none)')) e.preventDefault(); },
   } : {};
-  const actions = [['Reply in thread', 'chat-teardrop-text', thread, can && !inThread], ['Copy link', 'link', copyLink, can], ['Copy text', 'file-text', copy, !!m.x], ['Delete message', 'trash', () => { setSheet(false); setSure(true); }, can && m.u === s.me]];
+  const actions = [['Reply in thread', 'chat-teardrop-text', thread, can && !inThread], ['Edit message', 'pencil-simple', startEdit, can && m.u === s.me], ['Copy link', 'link', copyLink, can], ['Copy text', 'file-text', copy, !!m.x], ['Delete message', 'trash', () => { setSheet(false); setSure(true); }, can && m.u === s.me]];
   return (
-    <article ref={ref} className={cx('m', more && 'more', m.urgent && !m.gone && 'urgent', hit && 'hit', m.state && 'wait-send')} {...touch}>
+    <article ref={ref} className={cx('m', more && 'more', m.urgent && !m.gone && 'urgent', hit && 'hit', m.state && 'wait-send', editing && 'editing')} {...touch}>
       {more ? <Time at={m.at} className="gut num" /> : <button type="button" className="avb" tabIndex={-1} aria-label={`${p.name}, profile`} onClick={() => nav.person(m.u)}><Av p={p} status={false} /></button>}
       <div>
-        {!more && <div className="who">{m.urgent && !m.gone && <span className="urg">Urgent</span>}<button type="button" className="nm" onClick={() => nav.person(m.u)}><strong>{p.name}</strong></button><span>{g.kind === 'dm' ? p.job : s.role(g, m.u)}</span><Time at={m.at} /></div>}
-        {m.gone ? <div className="body gone">Message deleted</div> : m.x && <div className="body"><Rich x={m.x} /></div>}
+        {!more && <div className="who">{m.urgent && !m.gone && <span className="urg">Urgent</span>}<button type="button" className="nm" onClick={() => nav.person(m.u)}><strong>{p.name}</strong></button><span>{g.kind === 'dm' ? p.job : s.role(g, m.u)}</span><Time at={m.at} />{m.edited && !m.gone && <span className="ed">(edited)</span>}</div>}
+        {editing ? (
+          <form className="edit-box" onSubmit={saveEdit}>
+            <textarea ref={edRef} rows={1} value={draft} maxLength={7000} aria-label="Edit message" onChange={(e) => setDraft(e.target.value)} onKeyDown={editKeys} />
+            <div className="edit-bar">
+              <span className="edit-hint">Enter to save · Esc to cancel</span>
+              <button type="button" className="btn" onClick={() => setEditing(false)} disabled={saving}>Cancel</button>
+              <button className="btn dark" disabled={saving || (!draft.trim() && !(m.files && m.files.length))}>{saving ? 'Saving…' : 'Save'}</button>
+            </div>
+          </form>
+        ) : m.gone ? <div className="body gone">Message deleted</div> : m.x && <div className="body"><Rich x={m.x} />{more && m.edited && <span className="ed"> (edited)</span>}</div>}
         {!m.gone && <ReachLine m={m} />}
         {m.urgent && !m.gone && !m.state && <Seen m={m} g={g} />}
         {m.files && <Files files={m.files} />}
@@ -146,10 +210,11 @@ export function Message({ m, before, g, inThread, hit }) {
         {m.r && <div className="reacts">{m.r.map(([e, who]) => { const on = who.includes(s.me); return <button key={e} type="button" className={cx('react num', on && 'on')} aria-pressed={on} title={list(who.map((x) => (x === s.me ? 'You' : s.first(x))))} aria-label={`${e} ${who.length}, from ${list(who.map((x) => (x === s.me ? 'you' : s.first(x))))}`} onClick={() => !shut && react(e)}><em>{e}</em>{who.length}</button>; })}</div>}
         {m.thr && !inThread && <button type="button" className="thr" onClick={thread}><Faces who={[...new Set(m.thr.map((x) => x.u))].slice(0, 3).map((e) => s.person(e))} /><strong>{m.thr.length} {m.thr.length > 1 ? 'replies' : 'reply'}</strong><span className="num">Last at {stamp(m.thr.at(-1).at)}</span></button>}
       </div>
-      {can && <div className={cx('tools', pick && 'open')}>
+      {can && !editing && <div className={cx('tools', pick && 'open')}>
         <button type="button" onClick={() => react('👍')} aria-label="React with thumbs up">👍</button><button type="button" onClick={() => react('🔥')} aria-label="React with fire">🔥</button>
         <button type="button" onClick={() => setPick(!pick)} aria-label="Another reaction" title="Another reaction" aria-expanded={pick}><Icon n="smiley" /></button>
         {!inThread && <button type="button" onClick={thread} aria-label="Reply in thread" title="Reply in thread"><Icon n="chat-teardrop-text" /></button>}
+        {m.u === s.me && <button type="button" onClick={startEdit} aria-label="Edit message" title="Edit message"><Icon n="pencil-simple" /></button>}
         <button type="button" onClick={copyLink} aria-label="Copy link to message" title="Copy link"><Icon n="link" /></button>
         {m.u === s.me && <button type="button" onClick={() => setSure(true)} aria-label="Delete message" title="Delete message"><Icon n="trash" /></button>}
         {pick && <EmojiPop className="emo-msg" onPick={react} onClose={() => setPick(false)} />}

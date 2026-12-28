@@ -2,8 +2,8 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Av, Dialog, Icon, Steps, Time, WsIllo, cx, dayName, linksIn, list, stamp, useLink, useStore } from './kit.jsx';
 import { Nav } from './nav.js';
-import { KIND, KIND_ICON, about, linkCard } from './files.js';
-import { Look, Sound, closedLine, openFile, subOf } from './Chat.jsx';
+import { KIND, KIND_ICON, about, googlePreviewUrl, linkCard } from './files.js';
+import { LinkPreview, Look, Sound, closedLine, openFile, subOf } from './Chat.jsx';
 
 // Accents and the dots under Yoruba letters do not have to be typed.
 const base = (c) => { const b = c.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase(); return b === '’' ? "'" : b; };
@@ -56,7 +56,6 @@ export function Jump({ onClose }) {
     { k: 'act:busy', label: 'Set status to In a meeting', sub: 'Status', do: () => { onClose(); s.status('busy', false); s.say('Marked as In a meeting'); } },
     { k: 'act:brk', label: 'Set status to On a break', sub: 'Status', do: () => { onClose(); s.status('brk', false); s.say('Marked as On a break'); } },
     { k: 'act:todo', label: 'Open Activity', sub: 'Workspace', do: () => go({ v: 'act' }) },
-    { k: 'act:hist', label: s.history ? 'Open Online history' : 'Open Your online history', sub: 'Workspace', do: () => go({ v: 'hist', ...(!s.history && { p: s.me }) }) },
   ].filter((a) => ws.length > 0 && ws.every((w) => flat(`${a.label} ${a.sub}`).s.includes(w)));
   const rows = [
     ...groups.slice(0, ws.length ? 5 : 8).map((g) => ({ k: g.id, do: () => go({ g: g.id }), el: <>{g.kind === 'dm' && <Av p={s.other(g)} />}<span className="trunc">{s.title(g)}</span><small>{g.kind === 'dm' ? s.other(g).job : g.closed ? 'Closed project' : g.kind === 'project' ? 'Project' : 'Team'}</small></> })),
@@ -122,12 +121,12 @@ const DOCS = ['pdf', 'doc', 'sheet', 'slides', 'file'];
 const FK = [['all', 'All', () => true], ['image', 'Photos', (x) => x.kind === 'image'], ['video', 'Videos', (x) => x.kind === 'video'], ['audio', 'Audio', (x) => x.kind === 'audio'], ['doc', 'Documents', (x) => DOCS.includes(x.kind)], ['link', 'Links', (x) => !!x.url]];
 const Thumb = ({ f }) => { const u = useLink(f.thumb || f.path); return u ? <img src={u} alt="" loading="lazy" /> : null; };
 export function Info({ g }) {
-  const s = useStore(), nav = useContext(Nav), [msgs, setMsgs] = useState(null), [kind, setKind] = useState('all'), [q, setQ] = useState(''), [look, setLook] = useState(null), [ask, setAsk] = useState(false), [played, setPlayed] = useState(null);
+  const s = useStore(), nav = useContext(Nav), [msgs, setMsgs] = useState(null), [kind, setKind] = useState('all'), [q, setQ] = useState(''), [look, setLook] = useState(null), [previewFile, setPreviewFile] = useState(null), [ask, setAsk] = useState(false), [played, setPlayed] = useState(null);
   useEffect(() => { let on = true; s.rpc('ws_files', { p_group: g.id }).then((m) => on && setMsgs(m), (e) => { if (on) { setMsgs([]); s.say(e.message); } }); return () => { on = false; }; }, [g.id, g.last]); // eslint-disable-line react-hooks/exhaustive-deps
   const files = useMemo(() => (msgs || []).flatMap((m) => [...(m.files || []), ...linksIn(m.x).map((u) => linkCard(u)).filter(Boolean)].map((f) => ({ ...f, m }))), [msgs]);
   const t = FK.find((x) => x[0] === kind), ws = words(q), shown = files.filter((x) => t[2](x) && ws.every((w) => flat(`${x.name} ${s.person(x.m.u).name}`).s.includes(w)));
   const pics = shown.filter((x) => x.kind === 'image'), project = g.kind === 'project', others = g.who.length - 1, waiting = s.waiting.filter((x) => x.g === g.id).length;
-  const open = (x) => { if (x.kind === 'image') setLook(pics.indexOf(x)); else if (x.kind === 'audio' || x.kind === 'video') setPlayed(played === x ? null : x); else openFile(s, x); };
+  const open = (x) => { if (x.kind === 'image') setLook(pics.indexOf(x)); else if (x.kind === 'audio' || x.kind === 'video') setPlayed(played === x ? null : x); else if (x.url && (x.embed || googlePreviewUrl(x.url))) setPreviewFile(x); else openFile(s, x); };
   const close = async () => { setAsk(false); if (s.call.group === g.id) s.call.leave(true); if (await s.run(s.rpc('ws_close', { p_group: g.id, p_closed: true }).then(() => s.boot()).then(() => true))) { s.say(`${g.name} is closed`); nav.go({ v: 'closed' }); } };
   return (
     <div className="log"><div className="info">
@@ -147,6 +146,7 @@ export function Info({ g }) {
         {s.manager && <div className="acts2">{!g.closed && <button type="button" className="btn" onClick={() => nav.go({ g: g.id, v: 'edit' })}>Edit details</button>}{project && <button type="button" className="btn" onClick={() => (g.closed ? nav.reopen(g) : setAsk(true))}>{g.closed ? 'Reopen project' : 'Close project'}</button>}</div>}</section>
         <section><h3>People <span className="num">{g.who.length}</span></h3>{g.who.map(({ e }) => <button type="button" className="pp" key={e} onClick={() => nav.person(e)}><Av p={s.person(e)} /><div><strong className="trunc">{s.person(e).name}{e === s.me ? ' (you)' : ''}</strong><small className="trunc">{s.role(g, e)}</small></div></button>)}</section></div></div></div>
       {look !== null && <Look files={pics} start={look} onClose={() => setLook(null)} />}
+      {previewFile && <LinkPreview f={previewFile} onClose={() => setPreviewFile(null)} />}
       {ask && <Dialog className="ask shutd" aria-labelledby="shT" onClose={() => setAsk(false)}><form onSubmit={(e) => { e.preventDefault(); close(); }}><header><div><h2 id="shT">Close {g.name}?</h2></div></header>
         <ul><li>It leaves the sidebar for all {others + 1} people, and the chat says you closed it.</li><li>Every message and file stays. You can still read and search them.</li><li>Nobody can send messages here until a line manager reopens it.</li></ul>
         {waiting > 0 && <p className="warn">{waiting} {waiting > 1 ? 'messages' : 'message'} here {waiting > 1 ? 'are' : 'is'} still waiting for you in Activity. Closing takes {waiting > 1 ? 'them' : 'it'} off that list.</p>}

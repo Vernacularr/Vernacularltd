@@ -8,7 +8,6 @@ import { alertState, later, ready, refresh, turnOff, turnOn } from './alerts.js'
 import Chat, { PeoplePanel, ThreadPanel, closedLine, subOf } from './Chat.jsx';
 import GroupForm, { FormHead } from './Group.jsx';
 import Me, { PersonPanel } from './Profile.jsx';
-import History, { AccessPanel, useSeers } from './History.jsx';
 import Todo from './Todo.jsx';
 import Find, { Closed, Info, Jump } from './Find.jsx';
 import Holler, { CallBar, Ringing } from './Holler.jsx';
@@ -59,7 +58,7 @@ function Shell({ onDashboard, onSignOut }) {
   }), [go, s]);
 
   // where to start: the address, the last group opened, or General
-  const v = route.v, wanted = s.groups[route.g], start = !v && !phone && !wanted ? s.groups[lastGroup()] || Object.values(s.groups).find((g) => g.auto === 'all') : null;
+  const v = route.v === 'hist' ? undefined : route.v, wanted = s.groups[route.g], start = !v && !phone && !wanted ? s.groups[lastGroup()] || Object.values(s.groups).find((g) => g.auto === 'all') : null;
   const g = wanted || start, view = v || (g ? 'chat' : 'list');
   useEffect(() => { if (s.ready && !s.mine.job && !sessionStorage.getItem('vws-hello') && !route.g) { sessionStorage.setItem('vws-hello', '1'); go({ v: 'me' }, true); } }, [s.ready]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (s.ready) { if (!narrow && view === 'chat' && g?.kind !== 'dm' && !panel) setPanelNow({ people: true }); refresh(s); } }, [s.ready]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -90,11 +89,11 @@ function Shell({ onDashboard, onSignOut }) {
     );
   }
   const ask = s.reach.find((r) => r.to === s.me && r.state === 'asked');
-  const ok = { chat: !!g, info: !!g && g.kind !== 'dm', edit: !!g && s.manager && !g.closed, new: s.manager, me: true, hist: true, act: true, closed: true, find: true }[view] ? view : phone ? 'list' : 'lost';
-  const show = ['chat', 'info'].includes(ok) || panel?.person || (panel?.access && ok === 'hist') ? panel : null;
-  const aside = !show ? null : show.person ? <PersonPanel key={show.person} e={show.person} g={ok === 'chat' || ok === 'info' ? g : null} /> : show.access ? <AccessPanel /> : ok !== 'chat' ? null : show.thread ? <ThreadPanel key={show.thread} g={g} id={show.thread} at={show.at} /> : g.kind !== 'dm' && show.people ? <PeoplePanel g={g} /> : null;
+  const ok = { chat: !!g, info: !!g && g.kind !== 'dm', edit: !!g && s.manager && !g.closed, new: s.manager, me: true, act: true, closed: true, find: true }[view] ? view : phone ? 'list' : 'lost';
+  const show = ['chat', 'info'].includes(ok) || panel?.person ? panel : null;
+  const aside = !show ? null : show.person ? <PersonPanel key={show.person} e={show.person} g={ok === 'chat' || ok === 'info' ? g : null} /> : ok !== 'chat' ? null : show.thread ? <ThreadPanel key={show.thread} g={g} id={show.thread} at={show.at} /> : g.kind !== 'dm' && show.people ? <PeoplePanel g={g} /> : null;
   const inCall = s.call.group && s.call.full;
-  const body = { chat: () => <Chat key={g.id + (route.m || '')} g={g} at={route.m} />, info: () => <Info key={g.id} g={g} />, edit: () => <GroupForm key={g.id} g={g} />, new: () => <GroupForm />, me: () => <Me />, hist: () => <History key={route.p || ''} who={route.p} />, act: () => <Todo />, closed: () => <Closed />, find: () => <Find start={route.q} />,
+  const body = { chat: () => <Chat key={g.id + (route.m || '')} g={g} at={route.m} />, info: () => <Info key={g.id} g={g} />, edit: () => <GroupForm key={g.id} g={g} />, new: () => <GroupForm />, me: () => <Me />, act: () => <Todo />, closed: () => <Closed />, find: () => <Find start={route.q} />,
     lost: () => <div className="log"><p className="sysl first">You can’t open that, or it is not here any more.</p></div> }[ok];
   const toast = <div className={cx('toast', s.toast && 'show')} role="status">{s.toast?.text}</div>;
   return (
@@ -124,8 +123,8 @@ function Shell({ onDashboard, onSignOut }) {
 }
 
 // ── the top line of each screen ──
-function Head({ view, g, p, panel }) {
-  const s = useStore(), nav = useNavIn(), seers = useSeers(p);
+function Head({ view, g, panel }) {
+  const s = useStore(), nav = useNavIn();
   if (view === 'act') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Activity</h1><p className="trunc">What needs you, from every group</p></div></>;
   if (view === 'new') return <FormHead title="New group" sub="Only line managers can create groups" onBack={nav.home} />;
   if (view === 'edit') return <FormHead title="Edit details" sub={g.name} onBack={() => nav.go({ g: g.id, v: 'info' })} />;
@@ -133,10 +132,6 @@ function Head({ view, g, p, panel }) {
   if (view === 'closed') return <FormHead title="Closed projects" sub="Finished work, kept to read and search" onBack={nav.home} />;
   if (view === 'find') return <FormHead title="Search" sub="Messages in every group you are in, and your direct messages" onBack={nav.home} />;
   if (view === 'info') return <><button type="button" className="back keep" aria-label="Back to the chat" onClick={() => nav.go({ g: g.id })}><Icon n="caret-left" /></button><div className="t"><h1 className="trunc">{g.name}</h1><p className="trunc">{g.kind === 'project' ? 'Project details' : 'Group details'}</p></div><button type="button" className="x close" aria-label="Close" onClick={() => nav.go({ g: g.id })}><Icon n="x" /></button></>;
-  if (view === 'hist') {
-    const one = s.history && p;
-    return <><button type="button" className={cx('back', one && 'keep')} aria-label={one ? 'Back to the whole team' : 'Back to groups'} onClick={() => (one ? nav.go({ v: 'hist' }) : nav.home())}><Icon n="caret-left" /></button><div className="t"><h1 className="trunc">{!s.history ? 'Your online history' : p ? s.person(p).name : 'Online history'}</h1><p className="trunc">{one ? 'Online history. ' : ''}{seers}</p></div>{s.history && <button type="button" className="btn" aria-label="Who can see this" aria-pressed={!!panel?.access} onClick={() => nav.setPanel(panel?.access ? null : { access: true })}><Icon n="lock-simple" /><span className="lab">Who can see this</span></button>}<button type="button" className="x close" aria-label="Close" onClick={nav.home}><Icon n="x" /></button></>;
-  }
   if (view !== 'chat') return <div className="t"><h1>Not found</h1></div>;
   const who = g.who.map((x) => s.person(x.e)), inn = who.filter((x) => x.status !== 'off').length, joining = s.joining(g), live = s.hollers[g.id]?.length, other = g.kind === 'dm' && s.other(g);
   return (
@@ -187,7 +182,6 @@ function Side({ view, g, onJump, onDashboard, onSignOut }) {
       <button type="button" className="find" onClick={onJump}><Icon n="magnifying-glass" /><span>Search</span><kbd>Ctrl K</kbd></button>
       <nav className="lists" aria-label="Groups and people">
         <button type="button" className={cx('row act-row', waiting > 0 && 'unread', view === 'act' && 'on')} aria-current={view === 'act' ? 'page' : undefined} onClick={() => nav.go({ v: 'act' })}><span className="trunc">Activity</span>{waiting > 0 && <b className="num" aria-label={`${waiting} waiting for you`}>{waiting}</b>}</button>
-        <button type="button" className={cx('row act-row', view === 'hist' && 'on')} aria-current={view === 'hist' ? 'page' : undefined} onClick={() => nav.go({ v: 'hist', ...(!s.history && { p: s.me }) })}><span className="trunc">{s.history ? 'Online history' : 'Your online history'}</span></button>
         {(s.manager || closed > 0 || groups.some((x) => x.kind === 'project')) && <div className="sec">Projects{s.manager && <button type="button" aria-label="New group" title="New group" onClick={() => nav.go({ v: 'new' })}><Icon n="plus" /></button>}</div>}
         {groups.filter((x) => x.kind === 'project').sort(order).map(row)}
         {closed > 0 && <button type="button" className={cx('row shutr', view === 'closed' && 'on')} aria-current={view === 'closed' ? 'page' : undefined} onClick={() => nav.go({ v: 'closed' })}><span className="trunc">Closed projects</span><b className="num">{closed}</b></button>}
@@ -213,7 +207,7 @@ function StatusMenu({ close, onDashboard, onSignOut }) {
     <div className="pop stat" role="menu">
       {ST.map(([st, site, t, c]) => <button type="button" key={t} role="menuitem" className={cx('opt', p.status === st && !!p.site === site && !p.back && (st !== 'off' || statusText(p) === t) && 'cur')} onClick={() => { close(); s.status(st, site); }}><span className={cx('sq', c)} />{t}</button>)}
       <button type="button" role="menuitem" className={cx('opt', p.leave && 'cur')} onClick={() => setLeave('')}><span className="sq off" />On leave</button>
-      <hr />{opt('Your profile', () => nav.go({ v: 'me' }))}{opt(s.history ? 'Online history' : 'Your online history', () => nav.go({ v: 'hist', ...(!s.history && { p: s.me }) }))}
+      <hr />{opt('Your profile', () => nav.go({ v: 'me' }))}
       {['on', 'off', 'ask'].includes(al) && opt('Alerts on this device', () => (al === 'on' ? turnOff(s) : turnOn(s)), <small>{al === 'on' ? 'On' : 'Off'}</small>)}
       {al === 'blocked' && opt('Alerts on this device', () => s.say('Alerts are blocked for this site. Allow them in your browser settings.'), <small>Blocked</small>)}
       <hr />{onDashboard && opt('Team dashboard', onDashboard)}{onSignOut && opt('Sign out', onSignOut)}

@@ -78,6 +78,12 @@ export function liveClient(sb, me) {
       if (!r.ok) throw new Error('No call details');
       return (await r.json()).iceServers;
     },
+    async preview(url) {
+      const { data } = await sb.auth.getSession();
+      const r = await fetch('/api/workspace', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token}` }, body: JSON.stringify({ action: 'preview', url }) });
+      if (!r.ok) return null;
+      return r.json();
+    },
   };
 }
 
@@ -116,5 +122,6 @@ export function localClient(me) {
     link: linkCache(async (path) => `${base}/file/${encodeURIComponent(path)}`),
     remove: (paths) => { paths.forEach((p) => fetch(`${base}/file/${encodeURIComponent(p)}${q}`, { method: 'DELETE' })); },
     ice: async () => [],
+    preview: (url) => json(`${base}/preview${q}`, { url }).catch(() => null),
   };
 }

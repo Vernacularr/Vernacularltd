@@ -41,7 +41,6 @@ export default function Me() {
           <div className="cols"><div>
             <fieldset><legend>Photo</legend><div className="ph"><label className="btn up"><input type="file" accept="image/*" onChange={(e) => { choose(e.target.files[0]); e.target.value = ''; }} />{f.photo ? 'Change photo' : 'Choose a photo'}</label>{f.photo && <button type="button" className="btn" onClick={() => put('photo', '')}>Remove</button>}<span>A clear picture of your face works best.</span></div><Err>{pic}</Err></fieldset>
             <div className="two even">{field('name', 'Name', 50)}{field('job', 'Job title', 50, { placeholder: 'Designer' })}{field('phone', 'Phone or WhatsApp', 20, { inputMode: 'tel' })}{field('about', 'Come to me for', 60)}</div>
-            <fieldset><legend>Your online history</legend><div className="rows"><div className="lrow"><div><p>See the days and times recorded for you. Your teammates cannot see them unless the app admin gives them access.</p></div><button type="button" className="btn" onClick={() => nav.go({ v: 'hist', p: s.me })}>Open</button></div></div></fieldset>
           </div>
           {groups.length > 0 && <fieldset><legend>Your role in each group</legend><p className="hint">Shown next to your name in that group.</p><div className="rows">{groups.map((g) => <label className="rl" key={g.id}><span className="trunc">{g.name}</span><input className="inp" list="roleList" maxLength={40} value={f.roles[g.id] ?? ''} onChange={(e) => put('roles', { ...f.roles, [g.id]: e.target.value })} /></label>)}</div><datalist id="roleList">{ROLES.map((r) => <option key={r} value={r} />)}</datalist></fieldset>}
           </div></form>
@@ -65,7 +64,6 @@ export function PersonPanel({ e, g }) {
         {p.active && e !== s.me && <div className="act"><button type="button" className="btn dark" onClick={async () => { const id = await s.dm(e); if (id) nav.go({ g: id }); }}>Message</button><button type="button" className="btn" onClick={async () => { const id = await s.dm(e); if (id) { nav.go({ g: id }); s.call.join(s.groups[id]); } }}><Icon n="headphones" />Holler</button></div>}
         <dl>{p.about && <><dt>Come to {nm} for</dt><dd>{p.about}</dd></>}{p.phone && <><dt>Phone or WhatsApp</dt><dd className="num"><a href={`tel:${tel}`}>{p.phone}</a></dd></>}<dt>Email</dt><dd className="brk-all"><a href={`mailto:${p.e}`}>{p.e}</a></dd></dl>
         <h3>Groups you share</h3>{s.shared(e).map((x) => <button type="button" className="gr" key={x.id} onClick={() => nav.go({ g: x.id })}><span className="trunc">{x.name}</span><small className="trunc">{s.role(x, e)}</small></button>)}
-        {s.history && <button type="button" className="gr adm" onClick={() => nav.go({ v: 'hist', p: e })}><span>Online history</span><Icon n="caret-right" /></button>}
       </div>
     </>
   );

@@ -4,6 +4,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
+import { fetchLinkPreview } from '../api/workspace.js';
 
 const db = new PGlite();
 const sql = (f) => readFileSync(new URL(`../supabase/${f}`, import.meta.url), 'utf8');
@@ -131,6 +132,12 @@ export const server = createServer(async (req, res) => {
       const end = r && r[2] ? +r[2] : f[1].length - 1;
       res.writeHead(r ? 206 : 200, { 'Content-Type': f[0] || 'application/octet-stream', 'Accept-Ranges': 'bytes', ...(r && { 'Content-Range': `bytes ${r[1]}-${end}/${f[1].length}` }) });
       return res.end(r ? f[1].subarray(+r[1], end + 1) : f[1]);
+    }
+    if (u.pathname === '/preview') {
+      await as(email, 'ws_beat');
+      const body = JSON.parse((await read(req)).toString() || '{}');
+      const meta = await fetchLinkPreview(body.url);
+      return meta ? send(200, meta) : send(400, { message: 'Invalid link' });
     }
     if (u.pathname === '/sql') { const { rows } = await db.query((await read(req)).toString()); await flush(); return send(200, rows); }
     return send(404);

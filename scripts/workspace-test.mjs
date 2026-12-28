@@ -77,12 +77,17 @@ await no('no threads inside threads', say(chris, rev, 'x', { p: r1.id }), /threa
 await no('no replies from another group', say(tunde, gen, 'x', { p: a1.id }), /thread/);
 ok('threads come with the message', (await list(zainab, rev)).find((x) => x.id === a1.id).thr.length === 1);
 
-// reactions, deleting
+// reactions, editing, deleting
 await as(tunde, 'ws_react', { p_id: a1.id, p_emoji: '🔥' }); await as(zainab, 'ws_react', { p_id: a1.id, p_emoji: '🔥' });
 ok('reactions', JSON.stringify((await list(chris, rev)).find((x) => x.id === a1.id).r) === JSON.stringify([['🔥', [tunde, zainab]]]));
 await as(tunde, 'ws_react', { p_id: a1.id, p_emoji: '🔥' });
 ok('and taking one back', (await list(chris, rev)).find((x) => x.id === a1.id).r[0][1].join() === zainab);
 await no('outsiders cannot react', as(ada, 'ws_react', { p_id: a1.id, p_emoji: '🔥' }), /not here/);
+await no('only your own messages can be edited', as(chris, 'ws_edit', { p_id: a1.id, p_body: 'nope' }), /your own/);
+const ed = await as(samuel, 'ws_edit', { p_id: a1.id, p_body: `We are on site now. @[${chris}] can you check?` });
+ok('editing updates body and sets edited timestamp', ed.x === `We are on site now. @[${chris}] can you check?` && !!ed.edited, ed);
+ok('edited text is searchable', (await as(chris, 'ws_search', { p_q: 'site now' })).n === 1);
+await no('cannot edit to empty without files', as(samuel, 'ws_edit', { p_id: a1.id, p_body: '   ' }), /Write something/);
 await no('only your own messages can go', as(chris, 'ws_unsend', { p_id: a1.id }), /your own/);
 const gone = await say(tunde, rev, 'secret oops'); await as(tunde, 'ws_unsend', { p_id: gone.id });
 ok('a deleted message is gone', !(await list(chris, rev)).some((x) => x.id === gone.id) && (await as(chris, 'ws_search', { p_q: 'oops' })).n === 0);
@@ -210,6 +215,16 @@ await no('outsiders cannot join', as(ada, 'ws_holler_join', { p_group: rev }), /
 await as(chris, 'ws_holler_join', { p_group: gen });
 ok('one Holler at a time', !(await boot(zainab)).hollers[rev]);
 await no('only from inside', as(zainab, 'ws_holler_call', { p_group: gen, p_email: ada }), /Join the Holler/);
+await as(chris, 'ws_holler_call', { p_group: gen, p_email: ada });
+ok('holler call queues a ring, not emailed immediately', (await q('select ws_job_holler_mail() j'))[0].j.length === 0);
+await q("update ws_holler_rings set created_at=now()-interval '2 minutes 5 seconds' where group_id=$1 and email=$2", [gen, ada]);
+const hm = (await q('select ws_job_holler_mail() j'))[0].j;
+ok('holler email fires after 2 minutes if not joined', hm.length === 1 && hm[0].to === ada && hm[0].group === 'General', hm);
+ok('holler email is not sent twice', (await q('select ws_job_holler_mail() j'))[0].j.length === 0);
+await as(chris, 'ws_holler_call', { p_group: gen, p_email: zainab });
+await as(zainab, 'ws_holler_join', { p_group: gen });
+await q("update ws_holler_rings set created_at=now()-interval '3 minutes' where group_id=$1 and email=$2", [gen, zainab]);
+ok('joining cancels the 2-minute holler email', (await q('select ws_job_holler_mail() j'))[0].j.length === 0);
 await q("update ws_holler set beat_at=now()-interval '2 minutes'"); await db.query('select ws_tick()');
 ok('a dropped person leaves', (await q('select * from ws_holler')).length === 0);
 

@@ -73,8 +73,10 @@ create table if not exists public.ws_messages (
   everyone   boolean not null default false,
   plain      text not null default '',                               -- for searching: no accents, lower case
   deleted    boolean not null default false,
+  edited_at  timestamptz,
   created_at timestamptz not null default clock_timestamp()
 );
+alter table public.ws_messages add column if not exists edited_at timestamptz;
 create index if not exists ws_messages_group_idx on public.ws_messages (group_id, created_at desc);
 create index if not exists ws_messages_parent_idx on public.ws_messages (parent_id, created_at);
 
@@ -125,6 +127,15 @@ create table if not exists public.ws_holler (
   email text not null, joined_at timestamptz not null default clock_timestamp(), beat_at timestamptz not null default now(),
   primary key (group_id, email)
 );
+create table if not exists public.ws_holler_rings (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid not null references public.ws_groups (id) on delete cascade,
+  caller text not null,
+  email text not null,
+  created_at timestamptz not null default now(),
+  emailed_at timestamptz
+);
+create index if not exists ws_holler_rings_waiting_idx on public.ws_holler_rings (created_at) where emailed_at is null;
 create table if not exists public.ws_push (
   endpoint text primary key check (endpoint like 'https://%' and length(endpoint) < 1000),
   email text not null, keys jsonb not null, added_at timestamptz not null default now()
@@ -136,7 +147,7 @@ insert into public.ws_secrets values ('api_url', 'https://www.vernacularltd.com/
 -- closed to everyone except the functions below and the website's server
 do $$ declare t text; begin
   foreach t in array array['ws_people','ws_groups','ws_members','ws_messages','ws_reactions','ws_seen','ws_done','ws_alerts',
-                           'ws_reach','ws_log','ws_leave','ws_history_access','ws_holler','ws_push','ws_secrets'] loop
+                           'ws_reach','ws_log','ws_leave','ws_history_access','ws_holler','ws_holler_rings','ws_push','ws_secrets'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select, insert, update, delete on public.%I to service_role', t);
@@ -224,6 +235,7 @@ language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', m.id, 'g', m.group_id, 'p', m.parent_id, 'u', m.author, 'at', m.created_at, 'x', case when m.deleted then '' else m.body end)
     || case when m.kind = 'event' then '{"event":true}'::jsonb else '{}' end
     || case when m.deleted then '{"gone":true}'::jsonb else '{}' end
+    || case when m.edited_at is not null and not m.deleted then jsonb_build_object('edited', m.edited_at) else '{}' end
     || case when jsonb_array_length(m.files) > 0 and not m.deleted then jsonb_build_object('files', m.files) else '{}' end
     || case when m.urgent then jsonb_build_object('urgent', true, 'seen', coalesce((select jsonb_agg(s.email) from ws_seen s where s.message_id = m.id), '[]')) else '{}' end
     || coalesce((select jsonb_build_object('r', jsonb_agg(jsonb_build_array(q.emoji, q.who) order by q.first))
@@ -268,6 +280,7 @@ begin
     -- no alerts, calls or emails from now on, and shown as out
     delete from ws_push where email = p_email;
     delete from ws_alerts where email = p_email and emailed_at is null;
+    delete from ws_holler_rings where email = p_email and emailed_at is null;
     update ws_reach set state = 'dropped' where email = p_email and state = 'asked';
     for h in delete from ws_holler where email = p_email returning group_id loop perform ws_holler_tell(h); end loop;
     if exists (select 1 from ws_people where email = p_email and status <> 'off') then perform ws_set_status(p_email, 'off', false, true, now()); end if;
@@ -410,6 +423,32 @@ begin
   return j;
 end $$;
 
+create or replace function public.ws_edit(p_id uuid, p_body text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); m ws_messages; g ws_groups; mem text[]; j jsonb;
+begin
+  select * into m from ws_messages where id = p_id and author = me and kind = 'message' and not deleted;
+  if not found then raise exception 'You can only edit your own messages'; end if;
+  if not ws_in(m.group_id) then raise exception 'You are not in this group'; end if;
+  select * into g from ws_groups where id = m.group_id;
+  if g.closed_at is not null then raise exception 'This project is closed. Ask a line manager to reopen it.'; end if;
+  p_body := trim(both E' \n\t' from coalesce(p_body, ''));
+  if p_body = '' and m.files = '[]' then raise exception 'Write something first'; end if;
+  if length(p_body) > 8000 then raise exception 'That message is too long'; end if;
+  if p_body = m.body then return ws_message_json(m); end if;
+  mem := ws_members_of(m.group_id);
+  update ws_messages set
+    body = p_body,
+    mentions = (select coalesce(array_agg(distinct x[1]), '{}') from regexp_matches(p_body, '@\[([^\]\s]+)\]', 'g') x where x[1] = any (mem) and x[1] <> me),
+    everyone = g.kind <> 'dm' and p_body ~ '(^|\s)@all\y',
+    plain = ws_plain(ws_words(p_body) || ' ' || coalesce((select string_agg(x ->> 'name', ' ') from jsonb_array_elements(m.files) x), '')),
+    edited_at = now()
+  where id = p_id returning * into m;
+  j := ws_message_json(m);
+  perform ws_tell(mem, 'message', j);
+  return j;
+end $$;
+
 create or replace function public.ws_unsend(p_id uuid) returns void
 language plpgsql security definer set search_path = public as $$
 declare me text := ws_me(); m ws_messages;
@@ -501,6 +540,7 @@ begin
         perform ws_event(p_id, me, '@[' || me || '] removed ' || ws_names(minus) || '.');
         delete from ws_members where group_id = p_id and email = any (minus);
         delete from ws_holler where group_id = p_id and email = any (minus);
+        delete from ws_holler_rings where group_id = p_id and email = any (minus) and emailed_at is null;
         delete from ws_alerts a using ws_messages x where x.id = a.message_id and x.group_id = p_id and a.email = any (minus);
         perform ws_tell(minus, 'boot', '{}');
       end if;
@@ -533,7 +573,10 @@ begin
   update ws_groups set closed_at = case when p_closed then now() end, closed_by = case when p_closed then me end
     where id = p_group and kind = 'project' and (closed_at is null) = p_closed;
   if not found then return; end if;
-  if p_closed then delete from ws_holler where group_id = p_group; end if;
+  if p_closed then
+    delete from ws_holler where group_id = p_group;
+    delete from ws_holler_rings where group_id = p_group and emailed_at is null;
+  end if;
   perform ws_event(p_group, me, '@[' || me || case when p_closed then '] closed this project.' else '] reopened this project.' end);
   perform ws_tell(ws_members_of(p_group), 'boot', '{}');
 end $$;
@@ -779,6 +822,7 @@ begin
   select count(*) into n from ws_holler where group_id = p_group and email <> me;
   if n >= 8 then raise exception 'This Holler is full. Up to 8 people can join.'; end if;
   insert into ws_holler (group_id, email) values (p_group, me) on conflict (group_id, email) do update set beat_at = now(), joined_at = clock_timestamp();
+  delete from ws_holler_rings where group_id = p_group and email = me and emailed_at is null;
   perform ws_holler_tell(p_group);
   -- a Holler in a direct chat rings the other person
   if n = 0 and exists (select 1 from ws_groups where id = p_group and kind = 'dm') then
@@ -800,6 +844,10 @@ declare me text := ws_me();
 begin
   if not exists (select 1 from ws_holler where group_id = p_group and email = me) then raise exception 'Join the Holler first'; end if;
   if not ws_in(p_group, p_email) then raise exception 'They are not in this group'; end if;
+  if not exists (select 1 from ws_holler where group_id = p_group and email = p_email and beat_at > now() - interval '70 seconds')
+     and not exists (select 1 from ws_holler_rings where group_id = p_group and email = p_email and emailed_at is null and created_at > now() - interval '5 minutes') then
+    insert into ws_holler_rings (group_id, caller, email) values (p_group, me, p_email);
+  end if;
   perform ws_tell(array[p_email], 'ring', jsonb_build_object('g', p_group, 'by', me));
   perform ws_job(jsonb_build_object('job', 'ring', 'group', p_group, 'to', jsonb_build_array(p_email), 'by', me));
 end $$;
@@ -859,6 +907,33 @@ end $$;
 create or replace function public.ws_job_mail_failed(p_email text, p_ids uuid[]) returns void language sql security definer set search_path = public as $$
   update ws_alerts set emailed_at = null where email = p_email and message_id = any (p_ids)
 $$;
+-- who was called into a Holler and still has not joined after 2 minutes while the Holler is still live
+create or replace view public.ws_holler_mail_waiting as
+  select r.id, r.group_id, r.caller, r.email, r.created_at from public.ws_holler_rings r
+  join public.ws_team t on t.email = r.email
+  join public.ws_members b on b.group_id = r.group_id and b.email = r.email
+  join public.ws_groups g on g.id = r.group_id and g.closed_at is null
+  where r.emailed_at is null
+    and r.created_at <= now() - interval '2 minutes'
+    and r.created_at > now() - interval '30 minutes'
+    and exists (select 1 from public.ws_holler h where h.group_id = r.group_id and h.beat_at > now() - interval '70 seconds')
+    and not exists (select 1 from public.ws_holler h where h.group_id = r.group_id and h.email = r.email and h.beat_at > now() - interval '70 seconds');
+revoke all on public.ws_holler_mail_waiting from anon, authenticated;
+create or replace function public.ws_job_holler_mail() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare out jsonb;
+begin
+  with took as (
+    update ws_holler_rings r set emailed_at = now() from ws_holler_mail_waiting w where w.id = r.id and r.emailed_at is null
+    returning r.id, r.group_id, r.caller, r.email, r.created_at)
+  select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'to', t.email, 'name', ws_first(t.email), 'g', g.id, 'kind', g.kind, 'group', g.name,
+    'from', (select name from ws_people where email = t.caller), 'at', t.created_at) order by t.created_at), '[]') into out
+  from took t join ws_groups g on g.id = t.group_id;
+  return out;
+end $$;
+create or replace function public.ws_job_holler_mail_failed(p_ids uuid[]) returns void language sql security definer set search_path = public as $$
+  update ws_holler_rings set emailed_at = null where id = any (p_ids)
+$$;
 
 -- ── Every minute ────────────────────────────────────────────────────────────────────────────
 create or replace function public.ws_tick() returns void
@@ -898,6 +973,8 @@ begin
   end if;
   -- reasons are cleared at the end of the day
   update ws_reach set why = null where why is not null and (asked_at at time zone 'Africa/Lagos')::date < t::date;
+  delete from ws_holler_rings where emailed_at is null and created_at < now() - interval '30 minutes';
+  if exists (select 1 from ws_holler_mail_waiting) then perform ws_job('{"job":"holler_mail"}'); end if;
   if exists (select 1 from ws_mail_waiting) then perform ws_job('{"job":"mail"}'); end if;
   if not exists (select 1 from ws_secrets where key = 'vapid_public') then perform ws_job('{"job":"setup"}'); end if;
 end $$;
@@ -907,7 +984,7 @@ do $$ declare f record; begin
   for f in select p.oid::regprocedure s, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'ws\_%' loop
     execute format('revoke all on function %s from public, anon, authenticated', f.s);
     execute format('grant execute on function %s to service_role', f.s);
-    if f.proname in ('ws_boot', 'ws_photos', 'ws_beat', 'ws_messages_in', 'ws_send', 'ws_unsend', 'ws_react', 'ws_read', 'ws_got', 'ws_group_save', 'ws_role', 'ws_close', 'ws_dm',
+    if f.proname in ('ws_boot', 'ws_photos', 'ws_beat', 'ws_messages_in', 'ws_send', 'ws_edit', 'ws_unsend', 'ws_react', 'ws_read', 'ws_got', 'ws_group_save', 'ws_role', 'ws_close', 'ws_dm',
                      'ws_profile', 'ws_status', 'ws_go_on_leave', 'ws_history', 'ws_history_allow', 'ws_activity', 'ws_mark_done', 'ws_search', 'ws_files', 'ws_answer',
                      'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_push_save', 'ws_push_drop', 'ws_in', 'ws_in_text', 'ws_ok') then
       execute format('grant execute on function %s to authenticated', f.s);

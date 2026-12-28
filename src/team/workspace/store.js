@@ -216,6 +216,16 @@ export class Store {
     const who = g.who.map((x) => this.person(x.e)).sort((a, b) => b.name.length - a.name.length);
     return who.reduce((t, p) => t.replace(new RegExp(`@${esc(p.name)}(?![\\p{L}\\p{M}])`, 'gu'), () => `@[${p.e}]`), text);
   }
+  decode(text) {
+    return (text || '').replace(/@\[([^\]\s]+)\]/g, (_, e) => `@${this.person(e).name}`);
+  }
+  async edit(m, g, text) {
+    const body = this.encode(text.trim(), g);
+    if (body === m.x) return m;
+    const out = await this.run(this.rpc('ws_edit', { p_id: m.id, p_body: body }));
+    if (out) { this.put(out); this.bump(); this.reActivity(); }
+    return out;
+  }
   send(g, text, { parent = null, files = [], urgent = false } = {}) {
     const m = { id: crypto.randomUUID(), g: g.id, p: parent, u: this.me, at: new Date(Date.now() + this.skew).toISOString(), x: this.encode(text.trim(), g), files: files.length ? files : undefined, ...(urgent && { urgent, seen: [] }), state: 'sending' };
     this.put(m); this.bump();

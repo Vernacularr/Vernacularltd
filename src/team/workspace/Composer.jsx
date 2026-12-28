@@ -1,7 +1,7 @@
 // The message box: text, tags, emoji, files, voice notes, urgent, and a line that says who it will reach before it is sent.
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { Av, EMOJI, Icon, cx, list, resting, secs, some, useAway, useStore } from './kit.jsx';
-import { KIND_ICON, MAX_MB, about, add, linkCard, record } from './files.js';
+import { KIND_ICON, MAX_MB, about, add, googlePreviewUrl, linkCard, record } from './files.js';
 
 const PICK = [
   ['image/*,video/*', 'image', 'Photos and videos', 'Choose as many as you like'], ['audio/*', 'music-notes', 'Audio', 'Music, interviews, voice recordings'],
@@ -38,7 +38,8 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
   const ta = useRef(null), form = useRef(null);
   const [urgent, setUrgent] = useState(false);
   const [menu, setMenu] = useState(null); // add | emoji
-  const [link, setLink] = useState(null);
+  const [link, setLink] = useState(null); // { url, name, rename, loading, meta, err }
+  const linkReq = useRef(0);
   const [bad, setBad] = useState('');
   const [rec, setRec] = useState(null);
   const stop = useRef(null);
@@ -75,15 +76,49 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
   };
   const choose = (kind) => {
     setMenu(null);
-    if (kind === 'link') { setLink({ url: '', name: '', err: '' }); return; }
+    if (kind === 'link') { setLink({ url: '', name: '', rename: false, loading: false, meta: null, err: '' }); return; }
     const i = document.createElement('input'); i.type = 'file'; i.accept = kind === 'camera' ? 'image/*' : kind;
     if (kind === 'camera') i.capture = 'environment'; else i.multiple = true;
     i.onchange = () => take([...i.files]); i.click();
   };
+  useEffect(() => {
+    if (!link) return undefined;
+    const raw = link.url.trim();
+    const base = linkCard(raw);
+    if (!base) { setLink((cur) => (cur && (cur.loading || cur.meta) ? { ...cur, loading: false, meta: null } : cur)); return undefined; }
+    const id = ++linkReq.current;
+    const t = setTimeout(() => {
+      setLink((cur) => (cur && cur.url.trim() === raw ? { ...cur, loading: true } : cur));
+      s.api.preview?.(raw).then((meta) => {
+        if (!alive.current || linkReq.current !== id) return;
+        setLink((cur) => {
+          if (!cur || cur.url.trim() !== raw) return cur;
+          return { ...cur, loading: false, meta: meta || null, ...(meta?.private && !cur.name ? { rename: true } : {}) };
+        });
+      }).catch(() => {
+        if (!alive.current || linkReq.current !== id) return;
+        setLink((cur) => (cur && cur.url.trim() === raw ? { ...cur, loading: false, meta: null } : cur));
+      });
+    }, 220);
+    return () => clearTimeout(t);
+  }, [link?.url]); // eslint-disable-line react-hooks/exhaustive-deps
   const addLink = () => {
-    const c = linkCard(link.url, link.name);
+    const c = linkCard(link.url, link.name, link.meta);
     if (!c) { setLink({ ...link, err: 'Paste the full link, starting with https://' }); return; }
     box.files.push({ id: crypto.randomUUID(), done: true, part: 1, file: c, drop() {} }); setLink(null); ta.current?.focus();
+  };
+  const attachGoogleLink = (raw) => {
+    const base = linkCard(raw);
+    if (!base || box.files.length >= 20) return;
+    const item = { id: crypto.randomUUID(), done: false, part: 0.5, fetching: true, file: base, drop() { this.gone = true; } };
+    box.files.push(item);
+    changed();
+    Promise.resolve(s.api.preview?.(raw)).catch(() => null).then((meta) => {
+      if (item.gone) return;
+      item.file = linkCard(raw, '', meta) || base;
+      item.done = true; item.part = 1; item.fetching = false;
+      changed();
+    });
   };
   const voice = async () => {
     try {
@@ -140,23 +175,45 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
         {(box.files.length > 0 || bad) && <div className="tray">
           {box.files.map((x) => (
             <div className="tf" key={x.id}>
-              {x.file.kind === 'image' ? <img src={x.url} alt="" /> : x.file.kind === 'video' ? <video src={x.url} muted preload="metadata" /> : <span className="ic"><Icon n={KIND_ICON[x.file.kind]} /></span>}
-              <span className="ft"><strong className="trunc">{x.file.name}</strong><small className={cx('trunc', x.failed && 'fail')}>{x.failed ? 'Didn’t upload' : x.done ? about(x.file) : `Uploading, ${Math.round(x.part * 100)}%`}</small></span>
+              {x.file.kind === 'image' ? <img src={x.url} alt="" /> : x.file.kind === 'video' ? <video src={x.url} muted preload="metadata" /> : x.file.url && x.file.thumb ? <span className="ic"><img className="fc-th" src={x.file.thumb} alt="" /></span> : <span className="ic"><Icon n={KIND_ICON[x.file.kind]} /></span>}
+              <span className="ft"><strong className="trunc">{x.fetching ? 'Loading file name…' : x.file.name}</strong><small className={cx('trunc', x.failed && 'fail')}>{x.fetching ? x.file.ext : x.failed ? 'Didn’t upload' : x.done ? about(x.file) : `Uploading, ${Math.round(x.part * 100)}%`}</small></span>
               {x.failed && <button type="button" className="again" onClick={x.retry}>Try again</button>}
               <button type="button" aria-label={`Remove ${x.file.name}`} onClick={() => { x.drop(); box.files = box.files.filter((y) => y !== x); redraw(); }}><Icon n="x" /></button>
             </div>))}
           {bad && <p className="err" role="alert">{bad}</p>}
         </div>}
-        {link && <div className="lnk">
-          <label className="sl">Link<input className="inp" autoFocus inputMode="url" autoComplete="off" placeholder="https://docs.google.com/…" value={link.url} onChange={(e) => setLink({ ...link, url: e.target.value, err: '' })} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addLink(); } }} /></label>
-          <label className="sl">What is it called?<input className="inp" autoComplete="off" maxLength={80} value={link.name} onChange={(e) => setLink({ ...link, name: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addLink(); } }} /></label>
-          {link.err && <p className="err" role="alert">{link.err}</p>}
-          <p className="hint">For Google files, check that your team has been given access in Google.</p>
-          <div className="lb"><button type="button" className="btn" onClick={() => setLink(null)}>Cancel</button><button type="button" className="btn dark" onClick={addLink}>Add link</button></div>
-        </div>}
+        {link && (() => {
+          const card = linkCard(link.url, link.name, link.meta);
+          return (
+            <div className="lnk">
+              <label className="sl">Paste a Google Drive, Docs, Sheets, Slides or web link<input className="inp" autoFocus inputMode="url" autoComplete="off" placeholder="https://docs.google.com/…" value={link.url} onChange={(e) => setLink({ ...link, url: e.target.value, err: '', meta: null })} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addLink(); } else if (e.key === 'Escape') { e.stopPropagation(); setLink(null); } }} /></label>
+              {card && (
+                <div className="lnk-prev">
+                  <span className="ic">{card.thumb ? <img className="fc-th" src={card.thumb} alt="" /> : <Icon n={KIND_ICON[card.kind] || 'link'} />}</span>
+                  <div className="ft">
+                    <strong className="trunc">{link.loading ? 'Loading file name…' : card.name}</strong>
+                    <small className="trunc">{link.loading ? `Fetching preview from ${card.ext}` : link.meta?.private ? `${card.ext} · Private file (enter a name below if you like)` : card.embed ? `${card.ext} · Preview ready` : card.ext}</small>
+                  </div>
+                  {!link.loading && <button type="button" className="lnk-ren" onClick={() => setLink((cur) => ({ ...cur, rename: !cur.rename, name: cur.name || cur.meta?.title || '' }))}>{link.rename ? 'Hide name' : 'Rename'}</button>}
+                </div>
+              )}
+              {link.rename && (
+                <label className="sl">Optional custom name<input className="inp" autoComplete="off" maxLength={80} placeholder={card?.ext || 'File name'} value={link.name} onChange={(e) => setLink({ ...link, name: e.target.value })} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addLink(); } }} /></label>
+              )}
+              {link.err && <p className="err" role="alert">{link.err}</p>}
+              <p className="hint">We load the file name and preview automatically. For Google files, check that your team has access in Google.</p>
+              <div className="lb"><button type="button" className="btn" onClick={() => setLink(null)}>Cancel</button><button type="button" className="btn dark" disabled={!card || link.loading} onClick={addLink}>{link.loading ? 'Loading…' : 'Add link'}</button></div>
+            </div>
+          );
+        })()}
         <textarea ref={ta} rows={1} placeholder={label} aria-label={label} value={box.text} maxLength={7000} enterKeyHint="send"
           onChange={(e) => { write(e.target.value); look(); }} onClick={look} onKeyDown={keys} onBlur={() => setTimeout(() => alive.current && setAt(null), 150)}
-          onPaste={(e) => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); take(f); } }} />
+          onPaste={(e) => {
+            const f = [...e.clipboardData.files];
+            if (f.length) { e.preventDefault(); take(f); return; }
+            const pasted = (e.clipboardData.getData('text/plain') || '').trim();
+            if (!box.text.trim() && pasted && !/\s/.test(pasted) && googlePreviewUrl(pasted)) { e.preventDefault(); attachGoogleLink(pasted); }
+          }} />
         {rec !== null && <div className="recb"><span className="dot" /><span>Recording</span><span className="num rt">{secs(rec)}</span><button type="button" className="btn" onClick={() => endVoice(false)}>Delete</button><button type="button" className="btn dark" onClick={() => endVoice(true)}>Done</button></div>}
         <div className="bar">
           <button type="button" aria-label="Add photos, video, audio or files" title="Add photos, video, audio or files" aria-expanded={menu === 'add'} onClick={() => setMenu(menu === 'add' ? null : 'add')}><Icon n="plus" /></button>
@@ -167,7 +224,7 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
           <button className={cx('send', ready && 'go')} aria-label="Send"><Icon n="paper-plane-right-fill" /></button>
         </div>
       </form>
-      <p className="reach">{busy.length && !failed ? `Uploading ${busy.length > 1 ? `${busy.length} files` : '1 file'}, ${pct}%. You can send once it is done.` : <Reach g={g} text={box.text} urgent={urgent} thread={!!parent} />}</p>
+      <p className="reach">{busy.length && !failed ? (busy.every((x) => x.fetching) ? 'Loading link preview…' : `Uploading ${busy.length > 1 ? `${busy.length} files` : '1 file'}, ${pct}%. You can send once it is done.`) : <Reach g={g} text={box.text} urgent={urgent} thread={!!parent} />}</p>
     </>
   );
 }
