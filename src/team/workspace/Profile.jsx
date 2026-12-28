@@ -5,7 +5,8 @@ import { Nav } from './nav.js';
 import { Err, useProblems } from './Group.jsx';
 
 const STAGE = 280;
-const OUT = 320;
+const OUT = 640;
+const MAX_PHOTO_CHARS = 240000;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function bounds(img, zoom, rot, size = STAGE) {
@@ -24,6 +25,8 @@ function drawCrop(ctx, size, img, { ox, oy, zoom, rot }) {
   const nw = img.naturalWidth, nh = img.naturalHeight;
   const { scale } = bounds(img, zoom, rot, size);
   const ratio = size / STAGE;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#171715';
   ctx.fillRect(0, 0, size, size);
   ctx.save();
@@ -38,9 +41,15 @@ function exportCrop(img, crop) {
   c.width = c.height = OUT;
   const g = c.getContext('2d');
   drawCrop(g, OUT, img, crop);
-  for (const q of [0.85, 0.65, 0.45]) {
-    const d = c.toDataURL('image/jpeg', q);
-    if (d.length < 58000) return d;
+  // Prefer crisp WebP when supported, falling back to high-quality JPEG
+  for (const mime of ['image/webp', 'image/jpeg']) {
+    const test = c.toDataURL(mime, 0.92);
+    if (!test.startsWith(`data:${mime};base64,`)) continue;
+    if (test.length < MAX_PHOTO_CHARS) return test;
+    for (const q of [0.88, 0.82, 0.75, 0.68]) {
+      const d = c.toDataURL(mime, q);
+      if (d.length < MAX_PHOTO_CHARS) return d;
+    }
   }
   throw new Error('too big');
 }

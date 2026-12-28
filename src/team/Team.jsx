@@ -1,6 +1,6 @@
 // Vernacular team dashboard (/team): every enquiry sent through the website, with status,
 // owner, tags, notes, creator details for campaign shortlists, and CSV export.
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { getApi } from './api.js';
 import { fmtDate, ago, who, badgeCount } from './shared.js';
@@ -14,8 +14,45 @@ import Insights from './Insights.jsx';
 import LinksArea from './LinksArea.jsx';
 import './team.css';
 
-const Workspace = lazy(() => import('./workspace/Workspace.jsx'));
+const loadWorkspace = () => import('./workspace/Workspace.jsx').catch((err) => {
+  try {
+    if (!sessionStorage.getItem('v-chunk-reload')) {
+      sessionStorage.setItem('v-chunk-reload', '1');
+      window.location.reload();
+      return new Promise(() => {});
+    }
+  } catch { /* ignore */ }
+  throw err;
+});
+const Workspace = lazy(loadWorkspace);
 const inWorkspace = () => new URLSearchParams(window.location.search).get('view') === 'workspace';
+
+class WorkspaceBoundary extends Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(err) { console.error('Workspace load error:', err); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="tm tm-loader" role="alert">
+        <div className="tm-loader-inner">
+          <svg className="tm-step-mark" width="60" height="48" viewBox="0 0 60 48" aria-hidden="true">
+            <rect x="0" y="36" width="10" height="12" fill="#F2EEE3" />
+            <rect x="10" y="24" width="12" height="12" fill="#F2EEE3" />
+            <rect x="22" y="12" width="24" height="12" fill="#F2EEE3" />
+            <rect x="46" y="0" width="14" height="12" fill="#F75115" />
+          </svg>
+          <span className="tm-logo" role="img" aria-label="Vernacular" />
+          <p className="tm-loader-label">The workspace didn’t finish loading.</p>
+          <div className="tm-loader-acts">
+            <button type="button" className="tm-btn tm-btn-dark" onClick={() => window.location.reload()}>Reload workspace</button>
+            {this.props.onDashboard && <button type="button" className="tm-btn" onClick={() => { this.setState({ error: null }); this.props.onDashboard(); }}>Back to dashboard</button>}
+          </div>
+        </div>
+      </div>
+    );
+  }
+}
 
 const VIEWS = ['enquiries', 'insights', 'links', 'requests', 'invoices', 'activity', 'people'];
 
@@ -157,7 +194,7 @@ function SignedIn() {
       </Gate>
     );
   }
-  if (ws && client) return <Suspense fallback={<TeamLoader label="Opening the workspace…" />}><Workspace client={client} onDashboard={toDashboard} onSignOut={() => api.signOut()} /></Suspense>;
+  if (ws && client) return <WorkspaceBoundary onDashboard={toDashboard}><Suspense fallback={<TeamLoader label="Opening the workspace…" />}><Workspace client={client} onDashboard={toDashboard} onSignOut={() => api.signOut()} /></Suspense></WorkspaceBoundary>;
   return <Dashboard onWorkspace={!team.workspace ? null : client ? toWorkspace : import.meta.env.DEV && api.demo ? () => window.location.assign('/team?view=workspace&as=chris@vernacularltd.com') : null} api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} insights={team.insights || {}} links={!!team.links} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
 }
 
@@ -292,11 +329,11 @@ function TeamLoader({ label = 'Loading…' }) {
   return (
     <div className="tm tm-loader" role="status" aria-live="polite">
       <div className="tm-loader-inner">
-        {/* Official 4-piece Vernacular step motif (pieces 6-9 of the 16-piece unit, exact 60x48 proportions) */}
+        {/* Official 4-piece Vernacular step motif (Studio Dark unified loader across Team & Workspace) */}
         <svg className="tm-step-mark" width="60" height="48" viewBox="0 0 60 48" aria-hidden="true">
-          <rect className="tm-step s1" x="0" y="36" width="10" height="12" fill="#171715" />
-          <rect className="tm-step s2" x="10" y="24" width="12" height="12" fill="#171715" />
-          <rect className="tm-step s3" x="22" y="12" width="24" height="12" fill="#171715" />
+          <rect className="tm-step s1" x="0" y="36" width="10" height="12" fill="#F2EEE3" />
+          <rect className="tm-step s2" x="10" y="24" width="12" height="12" fill="#F2EEE3" />
+          <rect className="tm-step s3" x="22" y="12" width="24" height="12" fill="#F2EEE3" />
           <rect className="tm-step s4" x="46" y="0" width="14" height="12" fill="#F75115" />
         </svg>
         <span className="tm-logo" role="img" aria-label="Vernacular" />
@@ -468,7 +505,7 @@ function Dashboard({ onWorkspace, api, me, admin, canEnquiries, insights, links,
           {navItems.map((item) => {
             const on = view === item.id;
             return (
-              <button key={item.id} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => (item.id === 'workspace' ? onWorkspace() : go(item.id))}>
+              <button key={item.id} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onMouseEnter={item.id === 'workspace' ? () => loadWorkspace().catch(() => {}) : undefined} onFocus={item.id === 'workspace' ? () => loadWorkspace().catch(() => {}) : undefined} onClick={() => (item.id === 'workspace' ? onWorkspace() : go(item.id))}>
                 <span>{item.label}</span>
                 {item.badge > 0 && <b title={item.title}>{badgeCount(item.badge)}</b>}
               </button>
@@ -504,7 +541,7 @@ function Dashboard({ onWorkspace, api, me, admin, canEnquiries, insights, links,
           {navItems.map((item) => {
             const on = view === item.id;
             return (
-              <button key={item.id} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onClick={() => (item.id === 'workspace' ? onWorkspace() : go(item.id))}>
+              <button key={item.id} type="button" className={on ? 'on' : ''} aria-current={on ? 'page' : undefined} onMouseEnter={item.id === 'workspace' ? () => loadWorkspace().catch(() => {}) : undefined} onFocus={item.id === 'workspace' ? () => loadWorkspace().catch(() => {}) : undefined} onClick={() => (item.id === 'workspace' ? onWorkspace() : go(item.id))}>
                 <span>{item.label}</span>
                 {item.badge > 0 && <b>{badgeCount(item.badge)}</b>}
               </button>

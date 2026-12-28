@@ -133,11 +133,19 @@ export class Call {
     this.local.mic = st; this.noMic = false; this.put('mic');
   }
   put(line) { for (const p of this.peers.values()) p.lines?.[LINES.indexOf(line)]?.sender.replaceTrack(this.tracks[line] || null).catch(() => {}); }
-  async toggleMic() {
-    if (this.noMic) { try { this.mic = true; await this.openMic(); } catch { this.mic = false; this.store.say('Your microphone is blocked or not connected. Allow it in your browser, then try again.'); return; } } else this.mic = !this.mic;
+  async setMic(on) {
+    const want = !!on;
+    if (want === this.mic && !this.noMic) return;
+    if (want && this.noMic) {
+      try { this.mic = true; await this.openMic(); }
+      catch { this.mic = false; this.store.say('Your microphone is blocked or not connected. Allow it in your browser, then try again.'); return; }
+    } else {
+      this.mic = want;
+    }
     if (this.tracks.mic) this.tracks.mic.enabled = this.mic;
     this.tell();
   }
+  async toggleMic() { return this.setMic(!this.mic); }
   async toggleCam(flip, id) {
     const run = this.run;
     if (this.camOn && !flip && !id) { this.tracks.cam.stop(); this.tracks.cam = null; this.camOn = false; this.put('cam'); this.tell(); return; }

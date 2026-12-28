@@ -21,7 +21,7 @@ create table if not exists public.ws_people (
   job        text not null default '' check (length(job) <= 60),
   phone      text not null default '' check (length(phone) <= 24),
   about      text not null default '' check (length(about) <= 80),
-  photo      text check (photo is null or (photo like 'data:image/jpeg;base64,%' and length(photo) < 60000)),
+  photo      text check (photo is null or ((photo like 'data:image/jpeg;base64,%' or photo like 'data:image/webp;base64,%') and length(photo) < 260000)),
   status     text not null default 'off' check (status in ('in', 'busy', 'brk', 'off')),
   site       boolean not null default false,
   since      timestamptz,          -- when this status started
@@ -32,6 +32,9 @@ create table if not exists public.ws_people (
   leave_to   date,
   active_at  timestamptz           -- last time the app was open in front of them
 );
+alter table public.ws_people drop constraint if exists ws_people_photo_check;
+alter table public.ws_people add constraint ws_people_photo_check
+  check (photo is null or ((photo like 'data:image/jpeg;base64,%' or photo like 'data:image/webp;base64,%') and length(photo) < 260000));
 
 create table if not exists public.ws_groups (
   id         uuid primary key default gen_random_uuid(),
@@ -409,8 +412,8 @@ begin
   returning * into m;
   update ws_members set last_read = m.created_at where group_id = p_group and email = me;
 
-  -- who this has to reach
-  al := case when g.kind = 'dm' or p_urgent or m.everyone or (g.kind = 'project' and p_parent is null) then mem
+  -- who this has to reach: every top-level message alerts everyone in the group; thread replies alert the thread + anyone tagged
+  al := case when g.kind = 'dm' or p_urgent or m.everyone or p_parent is null then mem
     when p_parent is not null then m.mentions || (select coalesce(array_agg(distinct author), '{}') from ws_messages where id = p_parent or (parent_id = p_parent and not deleted))
     else m.mentions end;
   insert into ws_alerts (message_id, email) select m.id, e from (select distinct unnest(al) e) q where e <> me and e = any (mem);
@@ -429,6 +432,7 @@ declare me text := ws_me(); m ws_messages; g ws_groups; mem text[]; j jsonb;
 begin
   select * into m from ws_messages where id = p_id and author = me and kind = 'message' and not deleted;
   if not found then raise exception 'You can only edit your own messages'; end if;
+  if m.created_at < now() - interval '1 hour' then raise exception 'Messages can only be edited within 1 hour of sending'; end if;
   if not ws_in(m.group_id) then raise exception 'You are not in this group'; end if;
   select * into g from ws_groups where id = m.group_id;
   if g.closed_at is not null then raise exception 'This project is closed. Ask a line manager to reopen it.'; end if;

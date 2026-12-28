@@ -25,7 +25,16 @@ import Preview from './pages/Preview.jsx';
 import Links from './pages/Links.jsx';
 
 // The team dashboard loads separately, so visitors never download it.
-const Team = lazy(() => import('./team/Team.jsx'));
+const Team = lazy(() => import('./team/Team.jsx').catch((err) => {
+  try {
+    if (!sessionStorage.getItem('v-chunk-reload')) {
+      sessionStorage.setItem('v-chunk-reload', '1');
+      window.location.reload();
+      return new Promise(() => {});
+    }
+  } catch { /* ignore */ }
+  throw err;
+}));
 
 // Any click on an internal link (href starting with "/") plays the page-change animation,
 // then moves to the new page without a full reload.
@@ -56,7 +65,7 @@ function useInternalLinks() {
 export default function App() {
   const location = useLocation();
   useInternalLinks();
-  if (location.pathname === '/team') return <Suspense fallback={<div style={{ minHeight: '100dvh', background: '#F2EEE3' }} />}><Team /></Suspense>;
+  if (location.pathname === '/team') return <Suspense fallback={<div style={{ minHeight: '100dvh', background: '#171715' }} />}><Team /></Suspense>;
   // the page in the social bios: always on, even while the rest of the site shows the holding page
   if (location.pathname.replace(/\/$/, '') === '/links') return <Links />;
   // the preview the form editor in /team shows in a frame

@@ -233,22 +233,41 @@ body.tm-body {
   display: none;
 }
 
-/* ── Initial boot loader (compositor-only 4-step Vernacular wave on Alabaster) ── */
+/* ── Unified Studio Dark boot loader (4-step Vernacular wave across Team & Workspace) ── */
 .tm-loader {
   min-height: 100dvh;
   display: grid;
   place-items: center;
   padding: 24px;
-  background-color: var(--alabaster);
-  background-image: var(--pat-alabaster);
+  background-color: var(--black);
+  background-image: var(--pat-dark);
   background-size: 145px 209px;
+  color: #D9D5CC;
 }
 .tm-loader-inner {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 20px;
+  gap: 14px;
   animation: tm-rise 200ms var(--ease-out) both;
+}
+.tm-loader .tm-logo {
+  filter: brightness(0) invert(1);
+}
+.tm-loader-acts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+.tm-loader-acts .tm-btn:not(.tm-btn-dark) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #F2EEE3;
+}
+.tm-loader-acts .tm-btn:not(.tm-btn-dark):hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #FFFFFF;
 }
 .tm-step-mark {
   display: block;
@@ -280,10 +299,10 @@ body.tm-body {
   50% { opacity: 1; }
 }
 .tm-loader-label {
-  margin: -6px 0 0;
-  font-size: 13px;
+  margin: 0;
+  font-size: 14px;
   font-weight: 500;
-  color: var(--mute);
+  color: #A8A49B;
   letter-spacing: -0.01em;
 }
 

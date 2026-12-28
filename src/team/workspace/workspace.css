@@ -595,8 +595,9 @@ dialog:focus{outline:0}
 @keyframes vws-burst{0%{opacity:0;transform:translateY(12px) scale(.8)}22%{opacity:1;transform:translateY(-8px) scale(1.12)}100%{opacity:0;transform:translateY(-54px) scale(1)}}
 @keyframes vws-step-climb{0%,100%{opacity:.22;transform:translateY(3px) scale(.95)}40%,60%{opacity:1;transform:translateY(0) scale(1)}}
 
-/* Boot screen with animated 4-piece Vernacular STEP motif */
+/* Boot screen with animated 4-piece Vernacular STEP motif (identical to TeamLoader) */
 .boot{background-color:var(--black);background-image:var(--pat-dark);background-size:145px 209px;gap:14px}
+.boot p{font-size:14px;font-weight:500;color:#A8A49B;letter-spacing:-.01em}
 .boot-step{display:block;overflow:visible}
 .boot-step .bs{transform-box:fill-box;transform-origin:center;animation:vws-step-climb 960ms var(--out) infinite both}
 .boot-step .s1{animation-delay:0ms}.boot-step .s2{animation-delay:80ms}.boot-step .s3{animation-delay:145ms}.boot-step .s4{animation-delay:195ms}
@@ -720,7 +721,12 @@ dialog:focus{outline:0}
 .tk-step{display:inline-flex;flex:none;margin-right:4px}
 .tk-step svg{width:24px;height:19px}
 .h-burst{position:absolute;left:50%;bottom:28px;z-index:8;font-size:40px;pointer-events:none;animation:vws-burst 1s var(--out) forwards}
-.hscr>footer{padding:14px 24px 22px}
+.hscr>footer{padding:14px 24px 22px;flex-direction:column;align-items:center;gap:8px}
+.hptt{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:4px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);color:#A8A49B;font-size:12.5px;font-weight:500;line-height:1.2}
+.hptt.live{background:rgba(247,81,21,.18);border-color:rgba(247,81,21,.55);color:#fff}
+.hptt.live i{width:7px;height:7px;border-radius:50%;background:var(--orange);flex:none}
+.hptt kbd{padding:1px 5px;border-radius:3px;background:rgba(255,255,255,.12);color:#F2EEE3;font:600 11.5px/1.2 Outfit,system-ui,sans-serif}
+@media (hover:none){.hptt:not(.live){display:none}}
 .hdock{display:inline-flex;align-items:center;gap:6px;padding:6px;border-radius:8px;background:#22221F;border:1px solid rgba(255,255,255,.1);box-shadow:0 18px 40px rgba(0,0,0,.38)}
 .hdock .hc{height:42px;padding:0 14px;border-radius:5px;background:rgba(255,255,255,.06);color:#F2EEE3;transition:background-color 140ms ease,color 140ms ease,transform 140ms var(--out)}
 .hdock .hc:active{transform:scale(.96)}

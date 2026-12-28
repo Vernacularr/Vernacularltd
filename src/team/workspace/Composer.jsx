@@ -19,8 +19,7 @@ function Reach({ g, text, urgent, thread }) {
   if (g.kind === 'dm') return <>Goes to <strong>{s.first(others[0]?.e || s.me)}</strong>.{mail(others)}</>;
   if (urgent || all) return <>Alerts <strong>{n > 1 ? `all ${n} people` : '1 person'}</strong> right away{urgent ? ', marked urgent' : ''}.</>;
   if (thread) return <>Goes to the people in this thread{tagged.length ? <> and <strong>{list(tagged.map((p) => p.name.split(' ')[0]))}</strong></> : ''}.</>;
-  if (g.kind === 'project') return <>Goes to <strong>{n} {n === 1 ? 'person' : 'people'}</strong>.{mail(others)}</>;
-  return tagged.length ? <>Alerts <strong>{list(tagged.map((p) => p.name.split(' ')[0]))}</strong>.{mail(tagged)}</> : 'Nobody is alerted unless you tag them.';
+  return <>Alerts <strong>{n} {n === 1 ? 'person' : 'people'}</strong>.{mail(others)}</>;
 }
 
 export function EmojiPop({ onPick, onClose, className }) {

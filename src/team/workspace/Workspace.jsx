@@ -171,7 +171,8 @@ function Side({ view, g, onJump, onDashboard, onSignOut }) {
   const order = (a, b) => !!b.auto - !!a.auto || (a.auto && b.auto ? (a.auto === 'all' ? -1 : 1) : new Date(b.at) - new Date(a.at));
   const row = (x) => {
     const on = view === 'chat' && g?.id === x.id, dm = x.kind === 'dm', fresh = !x.opened && s.joining(x), mine = s.call.group === x.id, title = s.title(x);
-    return <button type="button" key={x.id} className={cx('row', dm ? 'person' : 'group', (x.unread > 0 || fresh) && !on && 'unread', on && 'on')} aria-current={on ? 'page' : undefined} onClick={() => nav.go({ g: x.id })}>{dm && <Av p={s.other(x)} size={22} />}<span className="trunc">{title}</span>{(s.hollers[x.id]?.length > 0 || mine) && <Icon n="headphones" className="hol" label="Holler on now" />}{fresh && <span className="fresh">New</span>}{x.auto === 'managers' && <Icon n="lock-simple" className="lock" />}{x.tags > 0 && !on && <b className="num" aria-label={`${x.tags} for you`}>{x.tags}</b>}</button>;
+    const badge = x.tags || x.unread;
+    return <button type="button" key={x.id} className={cx('row', dm ? 'person' : 'group', (x.unread > 0 || fresh) && !on && 'unread', on && 'on')} aria-current={on ? 'page' : undefined} onClick={() => nav.go({ g: x.id })}>{dm && <Av p={s.other(x)} size={22} />}<span className="trunc">{title}</span>{(s.hollers[x.id]?.length > 0 || mine) && <Icon n="headphones" className="hol" label="Holler on now" />}{fresh && <span className="fresh">New</span>}{x.auto === 'managers' && <Icon n="lock-simple" className="lock" />}{badge > 0 && !on && <b className="num" aria-label={`${badge} unread`}>{badge}</b>}</button>;
   };
   // leaving the page would end a Holler, so during one the dashboard opens in a new tab
   const home = onDashboard && (() => (s.call.group ? window.open(import.meta.env.DEV ? '/team?demo' : '/team') : onDashboard()));

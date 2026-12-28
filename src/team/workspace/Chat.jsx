@@ -153,6 +153,7 @@ export function Message({ m, before, g, inThread, hit }) {
   if (m.event) return <p className="sysl"><EventText x={m.x} /></p>;
   const more = before && !before.event && !before.gone && before.u === m.u && !before.urgent && !m.urgent && !m.gone && gap(before.at, m.at) && iso(before.at) === iso(m.at);
   const p = s.person(m.u), shut = !!g.closed, can = !m.state && !m.gone && !shut;
+  const canEdit = can && m.u === s.me && (Date.now() + s.skew - new Date(m.at).getTime() < 3600e3);
   const thread = () => nav.setPanel({ thread: m.p || m.id });
   const react = (e) => { setPick(false); setSheet(false); s.react(m, e); };
   const copy = () => { setSheet(false); navigator.clipboard?.writeText(s.decode(m.x)).then(() => s.say('Copied')); };
@@ -186,7 +187,7 @@ export function Message({ m, before, g, inThread, hit }) {
     onTouchMove: (e) => { const h = hold.current; if (h && Math.hypot(e.touches[0].clientX - h.x, e.touches[0].clientY - h.y) > 8) clearTimeout(h.t); },
     onTouchEnd: () => clearTimeout(hold.current?.t), onTouchCancel: () => clearTimeout(hold.current?.t), onContextMenu: (e) => { if (is('(hover:none)')) e.preventDefault(); },
   } : {};
-  const actions = [['Reply in thread', 'chat-teardrop-text', thread, can && !inThread], ['Edit message', 'pencil-simple', startEdit, can && m.u === s.me], ['Copy link', 'link', copyLink, can], ['Copy text', 'file-text', copy, !!m.x], ['Delete message', 'trash', () => { setSheet(false); setSure(true); }, can && m.u === s.me]];
+  const actions = [['Reply in thread', 'chat-teardrop-text', thread, can && !inThread], ['Edit message', 'pencil-simple', startEdit, canEdit], ['Copy link', 'link', copyLink, can], ['Copy text', 'file-text', copy, !!m.x], ['Delete message', 'trash', () => { setSheet(false); setSure(true); }, can && m.u === s.me]];
   return (
     <article ref={ref} className={cx('m', more && 'more', m.urgent && !m.gone && 'urgent', hit && 'hit', m.state && 'wait-send', editing && 'editing')} {...touch}>
       {more ? <Time at={m.at} className="gut num" /> : <button type="button" className="avb" tabIndex={-1} aria-label={`${p.name}, profile`} onClick={() => nav.person(m.u)}><Av p={p} status={false} /></button>}
@@ -214,7 +215,7 @@ export function Message({ m, before, g, inThread, hit }) {
         <button type="button" onClick={() => react('👍')} aria-label="React with thumbs up">👍</button><button type="button" onClick={() => react('🔥')} aria-label="React with fire">🔥</button>
         <button type="button" onClick={() => setPick(!pick)} aria-label="Another reaction" title="Another reaction" aria-expanded={pick}><Icon n="smiley" /></button>
         {!inThread && <button type="button" onClick={thread} aria-label="Reply in thread" title="Reply in thread"><Icon n="chat-teardrop-text" /></button>}
-        {m.u === s.me && <button type="button" onClick={startEdit} aria-label="Edit message" title="Edit message"><Icon n="pencil-simple" /></button>}
+        {canEdit && <button type="button" onClick={startEdit} aria-label="Edit message" title="Edit message"><Icon n="pencil-simple" /></button>}
         <button type="button" onClick={copyLink} aria-label="Copy link to message" title="Copy link"><Icon n="link" /></button>
         {m.u === s.me && <button type="button" onClick={() => setSure(true)} aria-label="Delete message" title="Delete message"><Icon n="trash" /></button>}
         {pick && <EmojiPop className="emo-msg" onPick={react} onClose={() => setPick(false)} />}

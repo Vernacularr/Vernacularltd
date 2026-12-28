@@ -49,9 +49,9 @@ function Beside({ g, onLeave, onClose }) {
 }
 
 export default function Holler() {
-  const s = useStore(), c = s.call, g = s.groups[c.group], box = useRef(null), scrRef = useRef(null);
+  const s = useStore(), c = s.call, g = s.groups[c.group], box = useRef(null), scrRef = useRef(null), pttRef = useRef(false);
   const [set, setSet] = useState(false), [burst, setBurst] = useState(null);
-  const [expanded, setExpanded] = useState(false), [hideSelf, setHideSelf] = useState(false);
+  const [expanded, setExpanded] = useState(false), [hideSelf, setHideSelf] = useState(false), [ptt, setPtt] = useState(false);
   const close = () => { if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); setExpanded(false); c.full = false; s.bump(); s.readSoon(); };
   const beside = (x) => { c.side = c.side === x ? null : x; if (c.side === 'chat' && s.notice?.g === c.group) s.notice = null; s.bump(); };
   const hide = () => { c.side = null; s.bump(); box.current?.querySelector('.cht')?.focus(); };
@@ -83,6 +83,40 @@ export default function Holler() {
       setHideSelf(false);
     }
   }, [sharer]);
+  useEffect(() => {
+    const typing = (el) => !!el?.closest?.('input,textarea,select,[contenteditable="true"],[contenteditable=""]');
+    const endPtt = () => {
+      if (!pttRef.current) return;
+      pttRef.current = false;
+      setPtt(false);
+      c.setMic(false);
+    };
+    const onDown = (e) => {
+      if (e.code !== 'Space' || e.ctrlKey || e.metaKey || e.altKey || typing(e.target) || document.querySelector('dialog[open]')) return;
+      if (pttRef.current) { e.preventDefault(); return; }
+      if (!c.mic) {
+        e.preventDefault();
+        if (e.target?.tagName === 'BUTTON') e.target.blur?.();
+        pttRef.current = true;
+        setPtt(true);
+        c.setMic(true);
+      }
+    };
+    const onUp = (e) => {
+      if (e.code !== 'Space' || !pttRef.current) return;
+      e.preventDefault();
+      endPtt();
+    };
+    document.addEventListener('keydown', onDown, true);
+    document.addEventListener('keyup', onUp, true);
+    window.addEventListener('blur', endPtt);
+    return () => {
+      document.removeEventListener('keydown', onDown, true);
+      document.removeEventListener('keyup', onUp, true);
+      window.removeEventListener('blur', endPtt);
+      endPtt();
+    };
+  }, [c]);
   useEffect(() => {
     box.current?.querySelector('.mic')?.focus({ preventScroll: true });
     const k = (e) => {
@@ -154,6 +188,11 @@ export default function Holler() {
         {!expanded && c.side === 'people' && <aside className="who-in" aria-label="Call someone in"><div className="ah"><h2>Call someone in</h2><button type="button" className="x" aria-label="Close list" onClick={() => beside('people')}><Icon n="x" /></button></div><p className="who-note">Anyone you call is alerted right away and emailed if they haven’t joined in 2 minutes.</p>{rest.length ? rest.map((p) => <div className="cp" key={p.e}><Av p={p} /><div><strong className="trunc">{p.name}</strong><small className="trunc">{statusText(p)}</small></div>{c.asked.includes(p.e) ? <span className="cal">Calling</span> : <button type="button" className="btn" aria-label={`Call ${p.name}`} onClick={() => c.ask(p.e)}>Call</button>}</div>) : <p>Everyone in this group is here.</p>}</aside>}
       </div>
       <footer>
+        {(ptt || !c.mic) && (
+          <div className={cx('hptt', ptt && 'live')} role="status" aria-live="polite">
+            {ptt ? <><i aria-hidden="true" />Talking — release <kbd>Space</kbd> to mute</> : <>Hold <kbd>Space</kbd> to talk</>}
+          </div>
+        )}
         <div className="hdock">
           {ctl(() => c.toggleMic(), c.mic ? 'microphone' : 'microphone-slash', c.mic ? 'Mute' : 'Unmute', !c.mic, 'mic')}
           {ctl(() => c.toggleCam(), c.camOn ? 'video-camera' : 'video-camera-slash', c.camOn ? 'Stop camera' : 'Camera', c.camOn, 'cam')}

@@ -114,7 +114,12 @@ export class Store {
       const fresh = new Date(m.at) > new Date(g.last || 0);
       if (fresh) g.last = m.at;
       if (this.looking(m.g)) this.readSoon();
-      else if (fresh) { g.unread++; const here = m.g === this.call.group && this.call.full; if (here) this.note(m, g, true); if (g.kind === 'dm' || m.urgent || m.x.includes(`@[${this.me}]`) || /(^|\s)@all\b/.test(m.x)) { g.tags++; if (!here) this.note(m, g); } }
+      else if (fresh) {
+        g.unread++;
+        const here = m.g === this.call.group && this.call.full;
+        if (g.kind === 'dm' || m.urgent || m.x.includes(`@[${this.me}]`) || /(^|\s)@all\b/.test(m.x)) g.tags++;
+        this.note(m, g, here);
+      }
     } else if (this.looking(m.g) && m.u !== this.me && m.event) this.readSoon();
     this.bump(); this.reActivity();
     return undefined;
