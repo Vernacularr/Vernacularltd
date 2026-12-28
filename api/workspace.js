@@ -233,6 +233,34 @@ async function reminderMail(d, s) {
   return all?.length || 0;
 }
 
+export function accessRequestMailBody(item) {
+  const who = first(item.from);
+  const headline = `${who} requested access to ${item.label}`;
+  const url = `${SITE}/team?view=workspace&v=hq`;
+  const text = `${headline}\n\n${item.from} asked for access to ${item.label}.${item.note ? `\n\nNote: "${item.note}"` : ''}\n\nReview and approve in Vernacular HQ:\n${url}\n`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet"></head>
+<body style="margin:0;padding:0;background:${C.alabaster}"><div style="display:none;max-height:0;overflow:hidden">${esc(headline)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:${C.alabaster}"><tr><td align="center" style="padding:24px 8px">
+<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};font-family:${FONT};color:${C.black}">
+<tr><td bgcolor="${C.black}" style="${fill(C.black)};padding:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+<td style="padding:28px 24px;vertical-align:bottom"><img src="${SITE}/img/wordmark.png" width="167" height="40" alt="Vernacular" style="display:block;width:167px;height:auto;border:0"></td>
+<td align="right" style="padding:0;vertical-align:bottom">${stepMark()}</td></tr></table></td></tr>
+<tr><td style="padding:32px 24px 10px">
+<div style="font-size:13px;font-weight:600;color:${C.orange};margin-bottom:6px">Access request</div>
+<div style="font-size:28px;line-height:33px;font-weight:700;letter-spacing:-.5px">${esc(headline)}</div>
+</td></tr>
+<tr><td style="padding:0 24px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr><td style="padding:16px 0;border-top:1px solid ${C.line}">
+<div style="font-size:15px;line-height:23px;color:${C.ink}"><b>${esc(item.from)}</b> requested access to <b>${esc(item.label)}</b>.</div>
+${item.note ? `<div style="margin-top:10px;padding:12px 14px;background:${C.alabaster};border-left:3px solid ${C.orange};font-size:15px;line-height:22px;color:${C.black}">“${esc(item.note)}”</div>` : ''}
+</td></tr></table></td></tr>
+<tr><td style="padding:16px 24px 12px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="${C.orange}" style="${fill(C.orange)};border-radius:4px"><a href="${esc(url)}" style="display:inline-block;padding:14px 22px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">Review in Vernacular HQ</a></td></tr></table></td></tr>
+<tr><td style="padding:8px 24px 32px;font-size:13px;line-height:19px;color:${C.mute}">Sent to Vernacular Workspace admins.</td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject: headline, text, html };
+}
+
 async function job(d, s, b) {
   if (b.job === 'setup') { await setup(d, s); return 0; }
   if (b.job === 'mail') return mail(d);
@@ -263,6 +291,26 @@ async function job(d, s, b) {
     const pushed = await push(d, s, x.to, { title, body, url: `${SITE}/team?view=workspace&v=office&t=${b.id}`, tag: `task-${b.id}` });
     if (b.kind === 'comment' && b.text && process.env.RESEND_API_KEY && x.emails?.length) {
       const m = taskCommentMailBody({ from: x.from || 'A teammate', title: b.title, text: b.text, id: b.id });
+      await Promise.all(x.emails.map((rec) => fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: FROM, to: [rec.email], ...m }),
+      }).catch(() => {})));
+    }
+    return pushed;
+  }
+  if (b.job === 'access_request') {
+    const x = await d.rpc('ws_job_task_devices', { p_to: b.to || [], p_by: b.who });
+    if (!x) return 0;
+    const fromName = x.from || String(b.who || '').split('@')[0];
+    const pushed = await push(d, s, x.to, {
+      title: `${first(fromName)} requested access`,
+      body: `${b.label}${b.note ? ` — ${b.note}` : ''}`,
+      url: `${SITE}/team?view=workspace&v=hq`,
+      tag: `access-${b.id}`,
+    });
+    if (process.env.RESEND_API_KEY && x.emails?.length) {
+      const m = accessRequestMailBody({ from: fromName, label: b.label, note: b.note });
       await Promise.all(x.emails.map((rec) => fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },

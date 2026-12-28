@@ -15,6 +15,7 @@ export class Store {
     this.people = {}; this.groups = {}; this.msgs = {}; this.hollers = {}; this.reach = []; this.activity = null;
     this.tasks = null; this.taskDetails = {}; this.taskRules = null; this.deliverables = null;
     this.pages = null; this.pageDetails = {}; this.hq = null;
+    this.spaces = []; this.myRequests = []; this.accessRequests = []; this.teamSpaces = [];
     this.drafts = {}; this.newFrom = {}; this.toast = null; this.ring = null; this.skew = 0;
     this.open = null; // the group on screen
     this.v = 0; this.subs = new Set();
@@ -70,6 +71,10 @@ export class Store {
     const b = await this.rpc('ws_boot');
     this.last = Date.now(); this.skew = new Date(b.now) - Date.now();
     this.manager = b.manager; this.admin = b.admin; this.allTasks = !!b.all_tasks; this.history = b.history; this.pushKey = b.push;
+    this.spaces = Array.isArray(b.spaces) ? b.spaces : [];
+    this.myRequests = Array.isArray(b.my_requests) ? b.my_requests : [];
+    this.accessRequests = Array.isArray(b.access_requests) ? b.access_requests : [];
+    this.teamSpaces = Array.isArray(b.team_spaces) ? b.team_spaces : [];
     this.people = Object.fromEntries(b.people.map((p) => [p.e, p]));
     this.groups = Object.fromEntries(b.groups.map((g) => [g.id, g]));
     this.hollers = b.hollers; this.reach = b.reach;
@@ -129,6 +134,22 @@ export class Store {
       }
     } else if (event === 'hq') {
       this.loadHq();
+    } else if (event === 'access_request') {
+      if (this.admin) {
+        this.accessRequests = [d, ...this.accessRequests.filter((r) => r.id !== d.id)];
+        const id = Math.random();
+        this.notice = { id, hq: true, from: d.who, where: 'Access request', text: `Asked for access to ${d.label}${d.note ? ` — ${d.note}` : ''}` };
+        clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
+        if (document.hasFocus() || alertState() !== 'on') chime();
+        this.bump();
+      }
+    } else if (event === 'access_resolved') {
+      this.myRequests = this.myRequests.filter((r) => r.id !== d.id);
+      const id = Math.random();
+      this.notice = { id, hq: true, from: d.by || this.me, where: '', text: d.approved ? `Approved your access to ${d.label}` : `Request for ${d.label} was not approved` };
+      clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
+      if (d.approved) { this.reboot(); this.loadPages(); }
+      this.bump();
     } else if (event === 'task_comment') {
       const det = this.taskDetails[d.task];
       if (det) {
@@ -459,8 +480,73 @@ export class Store {
   }
   async loadHq() {
     const d = await this.rpc('ws_hq_get').catch(() => null);
-    if (d) { this.hq = d; this.bump(); }
+    if (d) {
+      this.hq = d;
+      if (Array.isArray(d.my_requests)) this.myRequests = d.my_requests;
+      if (this.admin && Array.isArray(d.access_requests)) this.accessRequests = d.access_requests;
+      this.bump();
+    }
     return d;
+  }
+  hasSpace(id) {
+    if (!id) return true;
+    if (this.admin) return true;
+    if (id === 'all_tasks') return !!this.allTasks || this.spaces.includes('all_tasks');
+    return this.spaces.includes(id);
+  }
+  pendingRequest(type, key) {
+    return this.myRequests.find((r) => r.type === type && r.key === key && r.status === 'pending') || null;
+  }
+  async requestAccess(type, key, note = '') {
+    const out = await this.run(this.rpc('ws_access_request', { p_type: type, p_key: key, p_note: note }));
+    if (out) {
+      this.myRequests = [out, ...this.myRequests.filter((r) => r.id !== out.id)];
+      this.bump();
+    }
+    return out;
+  }
+  async resolveAccessRequest(id, approve) {
+    const out = await this.run(this.rpc('ws_access_resolve', { p_id: id, p_approve: !!approve }));
+    if (out) {
+      this.accessRequests = this.accessRequests.filter((r) => r.id !== id);
+      this.bump();
+      this.boot().catch(() => {});
+    }
+    return out;
+  }
+  async setSpaceAccess(email, space, allow) {
+    const out = await this.run(this.rpc('ws_space_access_set', { p_email: email, p_space: space, p_allow: !!allow }));
+    if (out) {
+      this.teamSpaces = this.teamSpaces.map((t) => (t.email === email ? { ...t, spaces: out.spaces } : t));
+      this.accessRequests = this.accessRequests.filter((r) => !(allow && r.who === email && r.type === 'space' && r.key === space));
+      this.bump();
+    }
+    return out;
+  }
+  async setSpaceAccessBulk(email, spaces) {
+    const out = await this.run(this.rpc('ws_space_access_bulk', { p_email: email, p_spaces: spaces }));
+    if (out) {
+      this.teamSpaces = this.teamSpaces.map((t) => (t.email === email ? { ...t, spaces: out.spaces } : t));
+      this.accessRequests = this.accessRequests.filter((r) => !(r.who === email && r.type === 'space' && out.spaces.includes(r.key)));
+      this.bump();
+    }
+    return out;
+  }
+  async saveProjectPage(id, patch) {
+    const out = await this.run(this.rpc('ws_project_page_save', { p_id: id, p: patch }));
+    if (out && this.groups[id]) {
+      this.groups = { ...this.groups, [id]: { ...this.groups[id], ...out } };
+      this.bump();
+    }
+    return out;
+  }
+  async saveHqProfile(patch) {
+    const out = await this.run(this.rpc('ws_hq_profile_save', { p: patch }));
+    if (out) {
+      this.hq = { ...(this.hq || {}), profile: out };
+      this.bump();
+    }
+    return out;
   }
   async saveAnnouncement(id, patch) {
     const out = await this.run(this.rpc('ws_hq_announce', { p_id: id || null, p: patch }));

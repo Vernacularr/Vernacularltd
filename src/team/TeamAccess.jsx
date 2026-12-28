@@ -9,14 +9,27 @@ import { ChromeEmblem, HoldButton } from './BrandArt.jsx';
 
 const FIN = ['can_request', 'can_approve', 'can_pay', 'can_invoice'];
 const TEAM = ['can_workspace', 'can_all_tasks', 'can_enquiries', 'can_write_insights', 'can_approve_insights', 'can_edit_links', 'is_line_manager', 'is_admin'];
+const SPACE_ITEMS = [
+  ['space:projects', 'Projects & Deliverables', 'Client project pages, timelines, and deliverables tracker (off by default)'],
+  ['space:playbook', 'Playbook', 'SOPs, templates, contracts & company tools (off by default)'],
+  ['space:meetings', 'Meeting Notes', 'Agendas, attendees & synced action tasks (off by default)'],
+  ['space:news', 'Daily News', 'Morning briefings & industry updates (off by default)'],
+  ['space:hr_legal', 'HR & Legal', 'Employee policies, contracts & internal docs (off by default)'],
+  ['space:ideas', 'Stupid Ideas', 'Creative pitches & experimental ideas (off by default)'],
+  ['space:trends', 'Trend Spotting', 'Cultural signals & platform shifts (off by default)'],
+  ['space:resources', 'Resources', 'Brand assets, creator tools & onboarding guides (off by default)'],
+  ['space:shared', 'Shared Docs & Notes', 'Team working docs & personal scratchpads (off by default)'],
+];
+const ALL_DEFAULT_SPACES = [];
 
 const GROUPS = [
   {
     title: 'Workspace',
     color: 'var(--blue)',
     items: [
-      ['can_workspace', 'Workspace', 'Opens the team chat, personal Office desk, files and Hollers. Off until you turn it on, for admins too'],
+      ['can_workspace', 'Workspace', 'Opens Vernacular HQ, personal Office desk, chat, files and Hollers. Off until you turn it on, for admins too'],
       ['can_all_tasks', 'All Tasks', 'Sees the company All Tasks sheet and Automations. Admins always have this'],
+      ...SPACE_ITEMS,
     ],
   },
   {
@@ -115,20 +128,33 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
   };
 
   // the value a box shows: approvers and finance can always request payment
+  const spacesOf = (a) => (Array.isArray(a.ws_spaces) ? a.ws_spaces : ALL_DEFAULT_SPACES);
   const value = (a, k) => {
-    if (k === 'can_all_tasks') return !!(a.is_admin || a.can_all_tasks);
+    if (k.startsWith('space:')) return !!(a.is_admin || spacesOf(a).includes(k.slice(6)));
+    if (k === 'can_all_tasks') return !!(a.is_admin || a.can_all_tasks || spacesOf(a).includes('all_tasks'));
     if (TEAM.includes(k)) return !!a[k];
     const f = fin[a.email];
     if (k === 'can_request') return !!(f && (f.can_request || f.can_approve || f.can_pay));
     return !!f?.[k];
   };
-  const locked = (a, k) => (k === 'can_all_tasks' && !!a.is_admin) || (k === 'can_request' && !!(fin[a.email]?.can_approve || fin[a.email]?.can_pay));
+  const locked = (a, k) => ((k === 'can_all_tasks' || k.startsWith('space:')) && !!a.is_admin) || (k === 'can_request' && !!(fin[a.email]?.can_approve || fin[a.email]?.can_pay));
 
   const toggle = async (a, k) => {
     setErr(''); setBusy(a.email + k);
     try {
-      if (TEAM.includes(k)) {
-        const next = await api.team.update(a.email, { [k]: !a[k] });
+      if (k.startsWith('space:')) {
+        const sid = k.slice(6);
+        const cur = spacesOf(a);
+        const nextSpaces = cur.includes(sid) ? cur.filter((x) => x !== sid) : [...cur, sid];
+        const next = await api.team.update(a.email, { ws_spaces: nextSpaces });
+        setTeam((l) => l.map((x) => (x.email === a.email ? next : x)));
+      } else if (TEAM.includes(k)) {
+        const patch = { [k]: !a[k] };
+        if (k === 'can_all_tasks') {
+          const cur = spacesOf(a);
+          patch.ws_spaces = !a[k] ? (cur.includes('all_tasks') ? cur : [...cur, 'all_tasks']) : cur.filter((x) => x !== 'all_tasks');
+        }
+        const next = await api.team.update(a.email, patch);
         setTeam((l) => l.map((x) => (x.email === a.email ? next : x)));
       } else {
         const f = fin[a.email];
@@ -315,7 +341,7 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
                         <input type="checkbox" checked={checked} disabled={disabled} onChange={() => toggle(active, k)} />
                         <div>
                           <b>{label}</b>
-                          <small>{isLocked ? 'Approvers and finance can always request payment.' : hint}</small>
+                          <small>{isLocked ? (a.is_admin ? 'Admins always have access to every Workspace space.' : 'Approvers and finance can always request payment.') : hint}</small>
                         </div>
                       </label>
                     );

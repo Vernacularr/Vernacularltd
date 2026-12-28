@@ -188,14 +188,65 @@ function SignedIn() {
     );
   }
   if (ws && client && !team.workspace) {
-    return (
-      <Gate title="You don't have the workspace yet" text="Ask an admin to turn on Workspace for you under Team access.">
-        <button className="tm-btn tm-btn-dark" type="button" onClick={toDashboard}>Go to the dashboard</button>
-      </Gate>
-    );
+    return <WorkspaceRequestGate client={client} onDashboard={toDashboard} />;
   }
   if (ws && client) return <WorkspaceBoundary onDashboard={toDashboard}><Suspense fallback={<TeamLoader label="Opening the workspace…" />}><Workspace client={client} onDashboard={toDashboard} onSignOut={() => api.signOut()} /></Suspense></WorkspaceBoundary>;
   return <Dashboard onWorkspace={!team.workspace ? null : client ? toWorkspace : import.meta.env.DEV && api.demo ? () => window.location.assign('/team?view=workspace&as=chris@vernacularltd.com') : null} api={api} me={session.user} admin={team.admin} canEnquiries={team.enquiries} insights={team.insights || {}} links={!!team.links} onTeamChanged={() => api.myTeam().then(setTeam).catch(() => {})} />;
+}
+
+function WorkspaceRequestGate({ client, onDashboard }) {
+  const [req, setReq] = useState(null);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    client.rpc('ws_access_my_status').then((list) => {
+      const hit = (list || []).find((r) => r.type === 'workspace' && r.status === 'pending');
+      if (hit) setReq(hit);
+    }).catch(() => {});
+  }, [client]);
+  const ask = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true); setErr('');
+    try {
+      const out = await client.rpc('ws_access_request', { p_type: 'workspace', p_key: 'workspace', p_note: note.trim() });
+      setReq(out);
+    } catch (e2) { setErr(e2.message); }
+    setBusy(false);
+  };
+  return (
+    <Gate
+      title={req ? 'Workspace access requested' : 'Request access to Vernacular Workspace'}
+      text={req
+        ? 'Your request has been sent to Vernacular admins. As soon as they approve it, you’ll be able to enter Vernacular HQ, Office, Projects, Playbook & Docs, and Team Chat.'
+        : 'Vernacular Workspace is our shared home for Office desks, active client Projects, Playbook & Docs, Meeting Notes, and Team Chat. Request access below and an admin will unlock your seat.'}
+    >
+      {err && <p className="tm-error" role="alert" style={{ marginBottom: 10 }}>{err}</p>}
+      {!req ? (
+        <form onSubmit={ask} style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>
+          <input
+            type="text"
+            className="tm-input"
+            maxLength={300}
+            placeholder="Optional note for the admin (e.g. your team or role)…"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            style={{ width: '100%', height: 38, padding: '0 12px', border: '1px solid #CFCBC0', borderRadius: 4, font: 'inherit' }}
+          />
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button className="tm-btn tm-btn-dark" type="submit" disabled={busy}>{busy ? 'Sending request…' : 'Request workspace access'}</button>
+            <button className="tm-btn" type="button" onClick={onDashboard}>Back to dashboard</button>
+          </div>
+        </form>
+      ) : (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button className="tm-btn tm-btn-dark" type="button" onClick={() => window.location.reload()}>Check access again</button>
+          <button className="tm-btn" type="button" onClick={onDashboard}>Back to dashboard</button>
+        </div>
+      )}
+    </Gate>
+  );
 }
 
 function GoogleMark() {

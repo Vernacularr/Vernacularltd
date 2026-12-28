@@ -11,7 +11,9 @@
 -- ── Who can open it ─────────────────────────────────────────────────────────────────────────
 alter table public.team_access add column if not exists can_workspace boolean not null default false;
 alter table public.team_access add column if not exists can_all_tasks boolean not null default false;
-create or replace view public.ws_team as select email, is_admin, is_line_manager, can_all_tasks from public.team_access where can_workspace;
+alter table public.team_access add column if not exists ws_spaces text[] not null default '{}';
+alter table public.team_access alter column ws_spaces set default '{}';
+create or replace view public.ws_team as select email, is_admin, is_line_manager, can_all_tasks, ws_spaces from public.team_access where can_workspace;
 revoke all on public.ws_team from anon, authenticated;
 
 -- ── Tables ──────────────────────────────────────────────────────────────────────────────────
@@ -57,6 +59,9 @@ alter table public.ws_groups add column if not exists manager_assigned text;
 alter table public.ws_groups add column if not exists timeline_start date;
 alter table public.ws_groups add column if not exists timeline_end date;
 alter table public.ws_groups add column if not exists template text check (template is null or template in ('chorus','smm','brand'));
+alter table public.ws_groups add column if not exists studio_checklist jsonb not null default '[]'::jsonb;
+alter table public.ws_groups add column if not exists studio_info text not null default '';
+alter table public.ws_groups add column if not exists studio_agendas text not null default '';
 
 create table if not exists public.ws_members (
   group_id  uuid not null references public.ws_groups (id) on delete cascade,
@@ -261,7 +266,7 @@ create table if not exists public.ws_pages (
   id           uuid primary key default gen_random_uuid(),
   parent_id    uuid references public.ws_pages (id) on delete cascade,
   group_id     uuid references public.ws_groups (id) on delete set null,
-  scope        text not null default 'playbook' check (scope in ('hq','playbook','project','meeting','news','shared','private')),
+  scope        text not null default 'playbook' check (scope in ('hq','playbook','project','meeting','news','hr_legal','ideas','trends','resources','shared','private')),
   title        text not null default 'Untitled' check (length(title) <= 200),
   icon         text not null default '' check (length(icon) <= 24),
   content_html text not null default '',
@@ -277,6 +282,9 @@ create table if not exists public.ws_pages (
   updated_at   timestamptz not null default clock_timestamp(),
   updated_by   text not null
 );
+alter table public.ws_pages drop constraint if exists ws_pages_scope_check;
+alter table public.ws_pages add constraint ws_pages_scope_check
+  check (scope in ('hq','playbook','project','meeting','news','hr_legal','ideas','trends','resources','shared','private'));
 create index if not exists ws_pages_scope_idx on public.ws_pages (scope, parent_id) where not archived;
 create index if not exists ws_pages_group_idx on public.ws_pages (group_id) where not archived;
 alter table public.ws_tasks add column if not exists meeting_id uuid references public.ws_pages (id) on delete set null;
@@ -299,6 +307,32 @@ create table if not exists public.ws_hq_announcements (
   created_by text not null,
   created_at timestamptz not null default clock_timestamp()
 );
+create table if not exists public.ws_hq_settings (
+  id              int primary key default 1 check (id = 1),
+  tagline         text not null default 'We help brands be believed, not just seen.',
+  welcome_title   text not null default 'Welcome to Vernacular.',
+  welcome_body    text not null default 'Vernacular is a brand, marketing and studio company in Lagos. We find the language your people already trust and build your brand around it — then we make work that stops the scroll, and move it through the communities who inspired it.',
+  contact_email   text not null default 'contact@vernacularltd.com',
+  contact_phone   text not null default '',
+  contact_address text not null default 'Lagos, Nigeria',
+  updated_by      text,
+  updated_at      timestamptz not null default now()
+);
+insert into public.ws_hq_settings (id) values (1) on conflict (id) do nothing;
+create table if not exists public.ws_access_requests (
+  id           uuid primary key default gen_random_uuid(),
+  requester    text not null,
+  target_type  text not null check (target_type in ('workspace','space','project')),
+  target_key   text not null check (length(trim(target_key)) between 1 and 80),
+  target_label text not null default '' check (length(target_label) <= 120),
+  note         text not null default '' check (length(note) <= 400),
+  status       text not null default 'pending' check (status in ('pending','approved','declined')),
+  reviewed_by  text,
+  reviewed_at  timestamptz,
+  created_at   timestamptz not null default clock_timestamp()
+);
+create index if not exists ws_access_requests_status_idx on public.ws_access_requests (status, created_at desc);
+create index if not exists ws_access_requests_req_idx on public.ws_access_requests (requester, status);
 create table if not exists public.ws_secrets (key text primary key, value text not null); -- only the server reads this
 insert into public.ws_secrets values ('job_key', replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '')) on conflict do nothing;
 insert into public.ws_secrets values ('api_url', 'https://www.vernacularltd.com/api/workspace') on conflict do nothing;
@@ -308,7 +342,7 @@ do $$ declare t text; begin
   foreach t in array array['ws_people','ws_groups','ws_members','ws_messages','ws_reactions','ws_seen','ws_done','ws_alerts',
                            'ws_reach','ws_log','ws_leave','ws_history_access','ws_holler','ws_holler_rings','ws_push','ws_secrets',
                            'ws_tasks','ws_task_due_log','ws_task_comments','ws_task_rules','ws_reminders','ws_deliverables',
-                           'ws_pages','ws_page_comments','ws_hq_announcements'] loop
+                           'ws_pages','ws_page_comments','ws_hq_announcements','ws_hq_settings','ws_access_requests'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select, insert, update, delete on public.%I to service_role', t);
@@ -373,6 +407,51 @@ $$;
 create or replace function public.ws_managers() returns text[] language sql stable security definer set search_path = public as $$
   select coalesce(array_agg(email), '{}') from ws_team where is_line_manager
 $$;
+create or replace function public.ws_admins() returns text[] language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(email), '{}') from public.team_access where is_admin
+$$;
+create or replace function public.ws_all_spaces() returns text[] language sql immutable as $$
+  select array['projects','all_tasks','playbook','meetings','news','hr_legal','ideas','trends','resources','shared']
+$$;
+create or replace function public.ws_space_label(p_space text) returns text language sql immutable as $$
+  select case p_space
+    when 'workspace' then 'Vernacular Workspace'
+    when 'projects'  then 'Projects'
+    when 'all_tasks' then 'All Tasks'
+    when 'playbook'  then 'Playbook'
+    when 'meetings'  then 'Meeting Notes'
+    when 'news'      then 'Daily News'
+    when 'hr_legal'  then 'HR & Legal'
+    when 'ideas'     then 'Stupid Ideas'
+    when 'trends'    then 'Trend Spotting'
+    when 'resources' then 'Resources'
+    when 'shared'    then 'Shared Docs & Notes'
+    else p_space
+  end
+$$;
+create or replace function public.ws_has_space(p_space text, p_email text default null) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from ws_team t
+    where t.email = coalesce(p_email, public.current_email())
+      and (
+        t.is_admin
+        or (p_space = 'all_tasks' and (t.can_all_tasks or 'all_tasks' = any (t.ws_spaces)))
+        or (p_space <> 'all_tasks' and p_space = any (t.ws_spaces))
+      )
+  )
+$$;
+create or replace function public.ws_user_spaces(p_email text default null) returns text[]
+language sql stable security definer set search_path = public as $$
+  select coalesce((
+    select case
+      when t.is_admin then ws_all_spaces()
+      when t.can_all_tasks and not ('all_tasks' = any (t.ws_spaces)) then array_append(t.ws_spaces, 'all_tasks')
+      else t.ws_spaces
+    end
+    from ws_team t where t.email = coalesce(p_email, public.current_email())
+  ), '{}')
+$$;
 -- asks the website's server to send phone alerts or emails; never holds up the message itself
 create or replace function public.ws_job(p_body jsonb) returns void
 language plpgsql security definer set search_path = public as $$
@@ -412,6 +491,7 @@ language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', g.id, 'kind', g.kind, 'auto', g.auto, 'name', g.name, 'client', g.client, 'services', to_jsonb(g.services),
     'about', g.about, 'by', g.created_by, 'at', g.created_at,
     'stage', g.stage, 'lead', g.project_lead, 'mgr', g.manager_assigned, 'start', g.timeline_start, 'end', g.timeline_end, 'tpl', g.template,
+    'checks', g.studio_checklist, 'info', g.studio_info, 'agendas', g.studio_agendas,
     'open_tasks', case when g.kind = 'project' then (select count(*)::int from ws_tasks t where t.group_id = g.id and t.parent_id is null and not t.archived and t.status <> 'done') else 0 end,
     'deliv_open', case when g.kind = 'project' then (select count(*)::int from ws_deliverables d where d.group_id = g.id and not d.archived and not d.live) else 0 end,
     'deliv_live', case when g.kind = 'project' then (select count(*)::int from ws_deliverables d where d.group_id = g.id and not d.archived and d.live) else 0 end,
@@ -486,7 +566,7 @@ begin
   return null;
 end $$;
 drop trigger if exists ws_team_changed on public.team_access;
-create trigger ws_team_changed after insert or delete or update of is_line_manager, can_workspace, can_all_tasks, is_admin on public.team_access
+create trigger ws_team_changed after insert or delete or update of is_line_manager, can_workspace, can_all_tasks, ws_spaces, is_admin on public.team_access
   for each row execute function public.ws_team_changed();
 
 -- ── Opening the app ─────────────────────────────────────────────────────────────────────────
@@ -497,7 +577,8 @@ begin
   if not exists (select 1 from ws_people where email = me) then perform ws_sync_person(me); end if;
   update ws_people set active_at = now() where email = me;
   return jsonb_build_object('me', me, 'manager', mgr, 'admin', admin,
-    'all_tasks', admin or exists (select 1 from ws_team where email = me and can_all_tasks),
+    'all_tasks', ws_has_space('all_tasks', me),
+    'spaces', to_jsonb(ws_user_spaces(me)),
     'history', admin or exists (select 1 from ws_history_access where email = me),
     'now', now(),
     'people', (select jsonb_agg(ws_person_json(p) order by p.name) from ws_people p),
@@ -506,6 +587,18 @@ begin
     'reach', (select coalesce(jsonb_agg(ws_reach_json(r)), '[]') from ws_reach r
               where r.asked_at > now() - interval '20 hours' and (r.asked_at at time zone 'Africa/Lagos')::date = ws_today()
                 and r.state <> 'dropped' and (r.sender = me or r.email = me or (mgr and r.state = 'said'))),
+    'my_requests', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'type', r.target_type, 'key', r.target_key, 'label', r.target_label, 'note', r.note, 'status', r.status, 'at', r.created_at) order by r.created_at desc), '[]')
+              from ws_access_requests r where r.requester = me and r.status = 'pending'),
+    'access_requests', case when admin then (
+              select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'who', r.requester, 'type', r.target_type, 'key', r.target_key, 'label', r.target_label, 'note', r.note, 'at', r.created_at) order by r.created_at desc), '[]')
+              from ws_access_requests r where r.status = 'pending') else '[]'::jsonb end,
+    'team_spaces', case when admin then (
+              select coalesce(jsonb_agg(jsonb_build_object(
+                'email', ta.email, 'name', coalesce(p.name, split_part(ta.email, '@', 1)),
+                'admin', ta.is_admin, 'workspace', ta.can_workspace,
+                'spaces', case when ta.is_admin then to_jsonb(ws_all_spaces()) when ta.can_all_tasks and not ('all_tasks' = any (ta.ws_spaces)) then to_jsonb(array_append(ta.ws_spaces, 'all_tasks')) else to_jsonb(ta.ws_spaces) end
+              ) order by ta.is_admin desc, coalesce(p.name, ta.email)), '[]')
+              from public.team_access ta left join ws_people p on p.email = ta.email) else '[]'::jsonb end,
     'push', (select value from ws_secrets where key = 'vapid_public'));
 end $$;
 
@@ -1093,11 +1186,11 @@ $$;
 -- ── Tasks, subtasks, accountability and recurring rules ─────────────────────────────────────
 create or replace function public.ws_can_all_tasks(p_email text default null) returns boolean
 language sql stable security definer set search_path = public as $$
-  select exists (select 1 from ws_team where email = coalesce(p_email, public.current_email()) and (is_admin or can_all_tasks))
+  select ws_has_space('all_tasks', p_email)
 $$;
 create or replace function public.ws_all_tasks_users() returns text[]
 language sql stable security definer set search_path = public as $$
-  select coalesce(array_agg(email), '{}') from ws_team where is_admin or can_all_tasks
+  select coalesce(array_agg(email), '{}') from ws_team where is_admin or can_all_tasks or 'all_tasks' = any (ws_spaces)
 $$;
 create or replace function public.ws_task_ok(t public.ws_tasks, p_email text default null) returns boolean
 language sql stable security definer set search_path = public as $$
@@ -1438,6 +1531,20 @@ begin
   perform ws_tell(ws_members_of(p_id), 'boot', '{}');
   return ws_group_json(g, me);
 end $$;
+create or replace function public.ws_project_page_save(p_id uuid, p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); g ws_groups; v_checks jsonb; v_info text; v_agendas text;
+begin
+  select * into g from ws_groups where id = p_id and kind = 'project';
+  if not found or (not ws_in(p_id) and not ws_can_all_tasks(me)) then raise exception 'Project not found'; end if;
+  if g.closed_at is not null then raise exception 'This project is closed'; end if;
+  v_checks := case when p ? 'checks' and jsonb_typeof(p -> 'checks') = 'array' then p -> 'checks' else g.studio_checklist end;
+  v_info := case when p ? 'info' then left(coalesce(p ->> 'info', ''), 4000) else g.studio_info end;
+  v_agendas := case when p ? 'agendas' then left(coalesce(p ->> 'agendas', ''), 4000) else g.studio_agendas end;
+  update ws_groups set studio_checklist = v_checks, studio_info = v_info, studio_agendas = v_agendas where id = p_id returning * into g;
+  perform ws_tell(ws_members_of(p_id), 'boot', '{}');
+  return ws_group_json(g, me);
+end $$;
 create or replace function public.ws_deliverable_json(d public.ws_deliverables) returns jsonb
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object(
@@ -1510,11 +1617,28 @@ begin
 end $$;
 
 -- ── Phase 3: Collaborative Page-in-a-Page Docs, Playbook, Meeting Notes & Vernacular HQ ────
+create or replace function public.ws_scope_space(p_scope text) returns text
+language sql immutable as $$
+  select case p_scope
+    when 'playbook'  then 'playbook'
+    when 'meeting'   then 'meetings'
+    when 'news'      then 'news'
+    when 'hr_legal'  then 'hr_legal'
+    when 'ideas'     then 'ideas'
+    when 'trends'    then 'trends'
+    when 'resources' then 'resources'
+    when 'shared'    then 'shared'
+    when 'private'   then 'shared'
+    else null
+  end
+$$;
 create or replace function public.ws_page_ok(p public.ws_pages, p_email text default null) returns boolean
 language sql stable security definer set search_path = public as $$
   select ws_ok() and case
-    when p.scope = 'private' then p.created_by = coalesce(p_email, public.current_email())
+    when p.scope = 'private' then p.created_by = coalesce(p_email, public.current_email()) and ws_has_space('shared', coalesce(p_email, public.current_email()))
     when p.scope = 'project' and p.group_id is not null then ws_in(p.group_id, coalesce(p_email, public.current_email())) or ws_can_all_tasks(coalesce(p_email, public.current_email()))
+    when p.scope = 'meeting' and p.group_id is not null then ws_has_space('meetings', coalesce(p_email, public.current_email())) or ws_in(p.group_id, coalesce(p_email, public.current_email()))
+    when ws_scope_space(p.scope) is not null then ws_has_space(ws_scope_space(p.scope), coalesce(p_email, public.current_email()))
     else true
   end
 $$;
@@ -1529,6 +1653,7 @@ language sql stable security definer set search_path = public as $$
   select case
     when p.scope = 'private' then array[p.created_by]
     when p.scope = 'project' and p.group_id is not null then (select coalesce(array_agg(distinct e), '{}') from unnest(ws_members_of(p.group_id) || ws_all_tasks_users()) e where exists (select 1 from ws_team x where x.email = e))
+    when ws_scope_space(p.scope) is not null then (select coalesce(array_agg(t.email), '{}') from ws_team t where ws_has_space(ws_scope_space(p.scope), t.email))
     else ws_everyone()
   end
 $$;
@@ -1583,7 +1708,12 @@ begin
     if not found or not ws_page_ok(had, me) then raise exception 'That page is not here any more'; end if;
   end if;
   v_scope := coalesce(nullif(trim(coalesce(p ->> 'scope', '')), ''), had.scope, 'playbook');
-  if v_scope not in ('hq','playbook','project','meeting','news','shared','private') then raise exception 'Choose a valid page scope'; end if;
+  if v_scope not in ('hq','playbook','project','meeting','news','hr_legal','ideas','trends','resources','shared','private') then raise exception 'Choose a valid page scope'; end if;
+  if ws_scope_space(v_scope) is not null and not ws_has_space(ws_scope_space(v_scope), me) then
+    if not (v_scope = 'meeting' and nullif(p ->> 'g', '') is not null and ws_in((p ->> 'g')::uuid, me)) then
+      raise exception 'You do not have access to this space. Request access from Vernacular HQ.';
+    end if;
+  end if;
   v_parent := case when p ? 'p' then nullif(p ->> 'p', '')::uuid else had.parent_id end;
   if v_parent is not null then
     if v_parent = p_id then raise exception 'A page cannot be inside itself'; end if;
@@ -1658,13 +1788,146 @@ begin
 end $$;
 create or replace function public.ws_hq_get() returns jsonb
 language plpgsql stable security definer set search_path = public as $$
-declare me text := ws_me();
+declare me text := ws_me(); admin boolean := is_team_admin();
 begin
   return jsonb_build_object(
+    'profile', (select jsonb_build_object(
+      'tagline', s.tagline, 'welcome_title', s.welcome_title, 'welcome_body', s.welcome_body,
+      'contact_email', s.contact_email, 'contact_phone', s.contact_phone, 'contact_address', s.contact_address,
+      'updated_by', s.updated_by, 'updated_at', s.updated_at) from ws_hq_settings s where s.id = 1),
     'announcements', (select coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'kind', a.kind, 'title', a.title, 'body', a.body, 'by', a.created_by, 'at', a.created_at) order by (a.kind = 'urgent') desc, a.created_at desc), '[]')
       from ws_hq_announcements a where a.active),
     'recent_pages', (select coalesce(jsonb_agg(ws_page_meta(p) order by p.updated_at desc), '[]')
-      from (select * from ws_pages p where not p.archived and ws_page_ok(p, me) order by p.updated_at desc limit 8) p));
+      from (select * from ws_pages p where not p.archived and ws_page_ok(p, me) order by p.updated_at desc limit 8) p),
+    'my_requests', (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'type', r.target_type, 'key', r.target_key, 'label', r.target_label, 'note', r.note, 'status', r.status, 'at', r.created_at) order by r.created_at desc), '[]')
+      from ws_access_requests r where r.requester = me and r.status = 'pending'),
+    'access_requests', case when admin then (
+      select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'who', r.requester, 'type', r.target_type, 'key', r.target_key, 'label', r.target_label, 'note', r.note, 'at', r.created_at) order by r.created_at desc), '[]')
+      from ws_access_requests r where r.status = 'pending') else '[]'::jsonb end);
+end $$;
+create or replace function public.ws_hq_profile_save(p jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); s ws_hq_settings;
+begin
+  if not is_team_admin() then raise exception 'Only admins can edit the Vernacular HQ intro'; end if;
+  update ws_hq_settings set
+    tagline = coalesce(nullif(trim(p ->> 'tagline'), ''), tagline),
+    welcome_title = coalesce(nullif(trim(p ->> 'welcome_title'), ''), welcome_title),
+    welcome_body = case when p ? 'welcome_body' then left(coalesce(p ->> 'welcome_body', ''), 4000) else welcome_body end,
+    contact_email = case when p ? 'contact_email' then left(trim(coalesce(p ->> 'contact_email', '')), 120) else contact_email end,
+    contact_phone = case when p ? 'contact_phone' then left(trim(coalesce(p ->> 'contact_phone', '')), 60) else contact_phone end,
+    contact_address = case when p ? 'contact_address' then left(trim(coalesce(p ->> 'contact_address', '')), 200) else contact_address end,
+    updated_by = me, updated_at = now()
+  where id = 1 returning * into s;
+  perform ws_tell(ws_everyone(), 'hq', '{}');
+  return jsonb_build_object('tagline', s.tagline, 'welcome_title', s.welcome_title, 'welcome_body', s.welcome_body,
+    'contact_email', s.contact_email, 'contact_phone', s.contact_phone, 'contact_address', s.contact_address,
+    'updated_by', s.updated_by, 'updated_at', s.updated_at);
+end $$;
+-- Works for any signed-in team member (even before can_workspace is enabled) so they can check pending requests
+create or replace function public.ws_access_my_status() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := public.current_email();
+begin
+  if not public.is_team() then raise exception 'You are not on the team'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object('id', r.id, 'type', r.target_type, 'key', r.target_key, 'label', r.target_label, 'note', r.note, 'status', r.status, 'at', r.created_at) order by r.created_at desc), '[]')
+    from ws_access_requests r where r.requester = me and r.status = 'pending');
+end $$;
+create or replace function public.ws_access_request(p_type text, p_key text, p_note text default '') returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := public.current_email(); r ws_access_requests; lbl text; g ws_groups; v_note text := left(trim(coalesce(p_note, '')), 400); j jsonb;
+begin
+  if not public.is_team() then raise exception 'You are not on the team'; end if;
+  if p_type not in ('workspace','space','project') then raise exception 'Invalid access request type'; end if;
+  if p_type <> 'workspace' and not ws_ok() then raise exception 'You do not have access to the workspace yet'; end if;
+  if p_type = 'workspace' then
+    p_key := 'workspace'; lbl := 'Vernacular Workspace';
+    if ws_ok() then raise exception 'You already have access to Vernacular Workspace'; end if;
+  elsif p_type = 'space' then
+    if not (p_key = any (ws_all_spaces())) then raise exception 'Unknown workspace space'; end if;
+    if ws_has_space(p_key, me) then raise exception 'You already have access to this space'; end if;
+    lbl := ws_space_label(p_key);
+  elsif p_type = 'project' then
+    select * into g from ws_groups where id = nullif(p_key, '')::uuid and kind = 'project' and closed_at is null;
+    if not found then raise exception 'Project not found'; end if;
+    if ws_in(g.id, me) then raise exception 'You are already in this project'; end if;
+    lbl := g.name;
+  end if;
+  select * into r from ws_access_requests where requester = me and target_type = p_type and target_key = p_key and status = 'pending' limit 1;
+  if found then
+    if v_note <> '' and v_note <> r.note then
+      update ws_access_requests set note = v_note where id = r.id returning * into r;
+    end if;
+  else
+    insert into ws_access_requests (requester, target_type, target_key, target_label, note)
+    values (me, p_type, p_key, lbl, v_note) returning * into r;
+    perform ws_tell(ws_admins(), 'access_request', jsonb_build_object(
+      'id', r.id, 'who', r.requester, 'name', coalesce((select name from ws_people where email = me), split_part(me, '@', 1)),
+      'type', r.target_type, 'key', r.target_key, 'label', r.target_label, 'note', r.note, 'at', r.created_at));
+    perform ws_job(jsonb_build_object('job', 'access_request', 'id', r.id, 'who', r.requester, 'type', r.target_type, 'key', r.target_key, 'label', r.target_label, 'note', r.note, 'to', to_jsonb(ws_admins())));
+  end if;
+  j := jsonb_build_object('id', r.id, 'type', r.target_type, 'key', r.target_key, 'label', r.target_label, 'note', r.note, 'status', r.status, 'at', r.created_at);
+  return j;
+end $$;
+create or replace function public.ws_access_resolve(p_id uuid, p_approve boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); r ws_access_requests; cur text[];
+begin
+  if not is_team_admin() then raise exception 'Only admins can review access requests'; end if;
+  select * into r from ws_access_requests where id = p_id and status = 'pending';
+  if not found then raise exception 'Access request already handled'; end if;
+  update ws_access_requests set status = case when p_approve then 'approved' else 'declined' end, reviewed_by = me, reviewed_at = now() where id = p_id returning * into r;
+  if p_approve then
+    if r.target_type = 'workspace' then
+      update public.team_access set can_workspace = true where email = r.requester;
+    elsif r.target_type = 'space' then
+      select coalesce(ws_spaces, '{}') into cur from public.team_access where email = r.requester;
+      if not (r.target_key = any (cur)) then cur := array_append(cur, r.target_key); end if;
+      update public.team_access set ws_spaces = cur, can_all_tasks = case when r.target_key = 'all_tasks' then true else can_all_tasks end where email = r.requester;
+    elsif r.target_type = 'project' then
+      insert into ws_members (group_id, email, added_by) values (r.target_key::uuid, r.requester, me) on conflict do nothing;
+    end if;
+  end if;
+  perform ws_tell(array[r.requester], 'access_resolved', jsonb_build_object('id', r.id, 'type', r.target_type, 'key', r.target_key, 'label', r.target_label, 'approved', p_approve, 'by', me));
+  perform ws_tell(array[r.requester], 'boot', '{}');
+  perform ws_tell(ws_admins(), 'boot', '{}');
+  return jsonb_build_object('id', r.id, 'status', r.status, 'approved', p_approve, 'who', r.requester, 'key', r.target_key, 'label', r.target_label);
+end $$;
+create or replace function public.ws_space_access_set(p_email text, p_space text, p_allow boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); e text := lower(trim(coalesce(p_email, ''))); cur text[]; adm boolean;
+begin
+  if not is_team_admin() then raise exception 'Only admins can change space permissions'; end if;
+  if not (p_space = any (ws_all_spaces())) then raise exception 'Unknown workspace space'; end if;
+  select coalesce(ws_spaces, '{}'), is_admin into cur, adm from public.team_access where email = e;
+  if not found then raise exception 'Person is not on the team'; end if;
+  if adm then raise exception 'Admins always have access to every space'; end if;
+  if p_allow then
+    if not (p_space = any (cur)) then cur := array_append(cur, p_space); end if;
+    update ws_access_requests set status = 'approved', reviewed_by = me, reviewed_at = now() where requester = e and target_type = 'space' and target_key = p_space and status = 'pending';
+  else
+    cur := array_remove(cur, p_space);
+  end if;
+  update public.team_access set ws_spaces = cur, can_all_tasks = case when p_space = 'all_tasks' then p_allow else can_all_tasks end where email = e;
+  perform ws_tell(array[e], 'boot', '{}');
+  perform ws_tell(ws_admins(), 'boot', '{}');
+  return jsonb_build_object('email', e, 'space', p_space, 'allow', p_allow, 'spaces', to_jsonb(cur));
+end $$;
+create or replace function public.ws_space_access_bulk(p_email text, p_spaces text[]) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); e text := lower(trim(coalesce(p_email, ''))); clean text[]; adm boolean;
+begin
+  if not is_team_admin() then raise exception 'Only admins can change space permissions'; end if;
+  select is_admin into adm from public.team_access where email = e;
+  if not found then raise exception 'Person is not on the team'; end if;
+  if adm then raise exception 'Admins always have access to every space'; end if;
+  select coalesce(array_agg(distinct s), '{}') into clean from unnest(coalesce(p_spaces, '{}')) s where s = any (ws_all_spaces());
+  update public.team_access set ws_spaces = clean, can_all_tasks = ('all_tasks' = any (clean)) where email = e;
+  update ws_access_requests set status = 'approved', reviewed_by = me, reviewed_at = now()
+    where requester = e and target_type = 'space' and target_key = any (clean) and status = 'pending';
+  perform ws_tell(array[e], 'boot', '{}');
+  perform ws_tell(ws_admins(), 'boot', '{}');
+  return jsonb_build_object('email', e, 'spaces', to_jsonb(clean));
 end $$;
 create or replace function public.ws_hq_announce(p_id uuid, p jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -1878,9 +2141,11 @@ do $$ declare f record; begin
                      'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_push_save', 'ws_push_drop',
                      'ws_tasks_list', 'ws_task_detail', 'ws_task_save', 'ws_task_delete', 'ws_task_comment', 'ws_task_comment_delete',
                      'ws_reminder_delete', 'ws_task_rules_list', 'ws_task_rule_save', 'ws_task_rule_delete',
-                     'ws_project_meta', 'ws_deliverables_list', 'ws_deliverable_save', 'ws_deliverable_delete',
+                     'ws_project_meta', 'ws_project_page_save', 'ws_deliverables_list', 'ws_deliverable_save', 'ws_deliverable_delete',
                      'ws_pages_list', 'ws_page_get', 'ws_page_save', 'ws_page_delete', 'ws_page_comment', 'ws_page_comment_delete',
-                     'ws_hq_get', 'ws_hq_announce', 'ws_hq_announce_delete', 'ws_page_in_text', 'ws_in', 'ws_in_text', 'ws_ok') then
+                     'ws_hq_get', 'ws_hq_announce', 'ws_hq_announce_delete', 'ws_hq_profile_save',
+                     'ws_access_my_status', 'ws_access_request', 'ws_access_resolve', 'ws_space_access_set', 'ws_space_access_bulk',
+                     'ws_page_in_text', 'ws_in', 'ws_in_text', 'ws_ok') then
       execute format('grant execute on function %s to authenticated', f.s);
     end if;
   end loop;

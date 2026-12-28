@@ -322,6 +322,12 @@ await as(chris, 'ws_deliverable_delete', { p_id: dl1.id });
 ok('deliverable archived', !(await as(chris, 'ws_deliverables_list', { p_group: pTpl })).some((x) => x.id === dl1.id));
 
 // ── Phase 3: Page-in-a-Page hierarchy, Yjs snapshot save, comments, Meeting -> Task sync & HQ announcements
+const bAdaZero = await boot(ada);
+ok('regular teammate starts with ALL extra spaces locked by default (only HQ, General & Office open)', Array.isArray(bAdaZero.spaces) && bAdaZero.spaces.length === 0, bAdaZero.spaces);
+await no('locked teammate cannot create playbook page until admin grants access', as(zainab, 'ws_page_save', { p_id: null, p: { scope: 'playbook', title: 'Blocked' } }), /do not have access/);
+await as(chris, 'ws_space_access_bulk', { p_email: zainab, p_spaces: ['projects', 'playbook', 'meetings', 'shared'] });
+const ppSaved = await as(zainab, 'ws_project_page_save', { p_id: pTpl, p: { checks: [{ id: 'c1', text: 'Brief locked', done: true }], info: 'Q2 Lagos creator push', agendas: 'Weekly Thu 10am' } });
+ok('standalone project page studio checklist & brief save cleanly', ppSaved.checks?.[0]?.done === true && ppSaved.info === 'Q2 Lagos creator push' && ppSaved.agendas === 'Weekly Thu 10am', ppSaved);
 const pgRoot = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'playbook', title: 'Vernacular SOPs', html: '<h2>Operating Manual</h2><p>Standard process</p>', ydoc: 'AQID' } });
 const pgChild = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'playbook', p: pgRoot.id, title: 'Creator Onboarding', html: '<p>Step 1</p>' } });
 const pgGrand = await as(zainab, 'ws_page_save', { p_id: null, p: { scope: 'playbook', p: pgChild.id, title: 'Contract Checklist', html: '<p>Sign NDA</p>' } });
@@ -344,6 +350,27 @@ await no('non-managers cannot post HQ announcements', as(ada, 'ws_hq_announce', 
 await as(chris, 'ws_hq_announce_delete', { p_id: ann.id });
 await as(chris, 'ws_page_delete', { p_id: pgRoot.id });
 ok('deleting parent page archives nested subpages too', !(await as(chris, 'ws_pages_list')).some((x) => [pgRoot.id, pgChild.id, pgGrand.id].includes(x.id)));
+
+// ── Vernacular HQ Profile, Space Access Control & Request Access workflow
+const hqInit = await as(ada, 'ws_hq_get');
+ok('HQ returns default Vernacular company intro', hqInit.profile?.welcome_title?.includes('Vernacular') && hqInit.profile?.contact_email === 'contact@vernacularltd.com', hqInit.profile);
+await no('non-admin cannot edit HQ intro', as(ada, 'ws_hq_profile_save', { p: { welcome_title: 'Hacked' } }), /Only admins/);
+const hqUpd = await as(chris, 'ws_hq_profile_save', { p: { tagline: 'Culture first.', contact_phone: '+234 800 000 0000' } });
+ok('admin can update HQ intro & contact details', hqUpd.tagline === 'Culture first.' && hqUpd.contact_phone === '+234 800 000 0000', hqUpd);
+const bAdaSpaces = await boot(ada);
+ok('regular teammate still has zero extra spaces until granted', bAdaSpaces.spaces.length === 0, bAdaSpaces.spaces);
+const hrPg = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'hr_legal', title: 'Employee Handbook 2026', html: '<p>Confidential</p>' } });
+ok('hr_legal page hidden from teammates without hr_legal access', !(await as(ada, 'ws_pages_list', { p_scope: 'hr_legal' })).some((x) => x.id === hrPg.id));
+await no('teammate without hr_legal cannot open or write hr_legal page', as(ada, 'ws_page_get', { p_id: hrPg.id }), /not here/);
+await no('teammate without hr_legal cannot create hr_legal page', as(ada, 'ws_page_save', { p_id: null, p: { scope: 'hr_legal', title: 'Test' } }), /do not have access/);
+const req1 = await as(ada, 'ws_access_request', { p_type: 'space', p_key: 'hr_legal', p_note: 'Need onboarding contract template' });
+ok('teammate can request access to restricted space and admins see it', req1.status === 'pending' && (await boot(chris)).access_requests.some((r) => r.id === req1.id && r.who === ada && r.key === 'hr_legal'), req1);
+await no('non-admin cannot approve access request', as(ada, 'ws_access_resolve', { p_id: req1.id, p_approve: true }), /Only admins/);
+const res1 = await as(chris, 'ws_access_resolve', { p_id: req1.id, p_approve: true });
+ok('admin approval immediately grants space access & unlocks pages', res1.approved === true && (await boot(ada)).spaces.includes('hr_legal') && (await as(ada, 'ws_pages_list', { p_scope: 'hr_legal' })).some((x) => x.id === hrPg.id), res1);
+await as(chris, 'ws_space_access_set', { p_email: ada, p_space: 'hr_legal', p_allow: false });
+ok('admin can revoke space access live via ws_space_access_set', !(await boot(ada)).spaces.includes('hr_legal') && !(await as(ada, 'ws_pages_list', { p_scope: 'hr_legal' })).some((x) => x.id === hrPg.id));
+await as(chris, 'ws_page_delete', { p_id: hrPg.id });
 
 // ── switched off and on under Team access
 const set = (e, on) => q('update team_access set can_workspace=$2 where email=$1', [e, on]);
