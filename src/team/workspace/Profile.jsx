@@ -1,16 +1,161 @@
 // Your own profile page, and someone else's beside the chat.
-import { useContext, useState } from 'react';
-import { Big, Icon, ROLES, Steps, cx, dot, statusText, useStore } from './kit.jsx';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { Big, Dialog, Icon, ROLES, Steps, cx, dot, statusText, useStore } from './kit.jsx';
 import { Nav } from './nav.js';
 import { Err, useProblems } from './Group.jsx';
 
-// cropped square from the middle and kept small
-async function square(file) {
-  const b = await createImageBitmap(file), z = Math.min(b.width, b.height), c = document.createElement('canvas');
-  c.width = c.height = 320;
-  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 320, 320); g.drawImage(b, (b.width - z) / 2, (b.height - z) * 0.35, z, z, 0, 0, 320, 320);
-  for (const q of [0.82, 0.6, 0.4]) { const d = c.toDataURL('image/jpeg', q); if (d.length < 58000) return d; }
+const STAGE = 280;
+const OUT = 320;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function bounds(img, zoom, rot, size = STAGE) {
+  const nw = img.naturalWidth, nh = img.naturalHeight;
+  const swap = rot % 180 !== 0;
+  const rw = swap ? nh : nw, rh = swap ? nw : nh;
+  const scale = Math.max(size / rw, size / rh) * zoom;
+  return {
+    maxX: Math.max(0, (rw * scale - size) / 2),
+    maxY: Math.max(0, (rh * scale - size) / 2),
+    scale,
+  };
+}
+
+function drawCrop(ctx, size, img, { ox, oy, zoom, rot }) {
+  const nw = img.naturalWidth, nh = img.naturalHeight;
+  const { scale } = bounds(img, zoom, rot, size);
+  const ratio = size / STAGE;
+  ctx.fillStyle = '#171715';
+  ctx.fillRect(0, 0, size, size);
+  ctx.save();
+  ctx.translate(size / 2 + ox * ratio, size / 2 + oy * ratio);
+  ctx.rotate((rot * Math.PI) / 180);
+  ctx.drawImage(img, -(nw * scale) / 2, -(nh * scale) / 2, nw * scale, nh * scale);
+  ctx.restore();
+}
+
+function exportCrop(img, crop) {
+  const c = document.createElement('canvas');
+  c.width = c.height = OUT;
+  const g = c.getContext('2d');
+  drawCrop(g, OUT, img, crop);
+  for (const q of [0.85, 0.65, 0.45]) {
+    const d = c.toDataURL('image/jpeg', q);
+    if (d.length < 58000) return d;
+  }
   throw new Error('too big');
+}
+
+function PhotoEditor({ src, onApply, onClose }) {
+  const canvasRef = useRef(null);
+  const drag = useRef(null);
+  const [img, setImg] = useState(null);
+  const [err, setErr] = useState('');
+  const [crop, setCrop] = useState({ ox: 0, oy: 0, zoom: 1, rot: 0 });
+  const [dragging, setDragging] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const im = new Image();
+    im.onload = () => {
+      if (!alive) return;
+      // gently bias initial portrait crop slightly upward toward the face
+      const b = bounds(im, 1, 0, STAGE);
+      setImg(im);
+      setCrop({ ox: 0, oy: clamp(b.maxY * 0.25, -b.maxY, b.maxY), zoom: 1, rot: 0 });
+    };
+    im.onerror = () => { if (alive) setErr('That file would not open as a picture. Try a JPG or PNG.'); };
+    im.src = src;
+    return () => { alive = false; };
+  }, [src]);
+
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (!c || !img) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    c.width = STAGE * dpr;
+    c.height = STAGE * dpr;
+    const g = c.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawCrop(g, STAGE, img, crop);
+  }, [img, crop]);
+
+  const updateCrop = (fn) => setCrop((cur) => {
+    const next = fn(cur);
+    if (!img) return next;
+    const b = bounds(img, next.zoom, next.rot, STAGE);
+    return { ...next, ox: clamp(next.ox, -b.maxX, b.maxX), oy: clamp(next.oy, -b.maxY, b.maxY) };
+  });
+
+  const onDown = (e) => {
+    if (!img) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { x: e.clientX, y: e.clientY, ox: crop.ox, oy: crop.oy };
+    setDragging(true);
+  };
+  const onMove = (e) => {
+    const d = drag.current;
+    if (!d || !img) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    updateCrop((cur) => ({ ...cur, ox: d.ox + dx, oy: d.oy + dy }));
+  };
+  const onUp = () => { drag.current = null; setDragging(false); };
+  const onWheel = (e) => {
+    if (!img) return;
+    e.preventDefault();
+    const step = e.deltaY < 0 ? 0.12 : -0.12;
+    updateCrop((cur) => ({ ...cur, zoom: clamp(+(cur.zoom + step).toFixed(2), 1, 3) }));
+  };
+
+  const apply = (e) => {
+    e.preventDefault();
+    if (!img) return;
+    try {
+      onApply(exportCrop(img, crop));
+    } catch {
+      setErr('That image could not be saved. Try another JPG or PNG.');
+    }
+  };
+
+  return (
+    <Dialog className="ask ph-ed" aria-labelledby="phedT" onClose={onClose}>
+      <form onSubmit={apply}>
+        <div className="phed-head">
+          <div>
+            <h2 id="phedT">Edit profile photo</h2>
+            <p>Drag to position, zoom in, or rotate before saving.</p>
+          </div>
+          <button type="button" className="x" aria-label="Close" onClick={onClose}><Icon n="x" /></button>
+        </div>
+        <div className="phed-body">
+          {err ? (
+            <p className="err" role="alert">{err}</p>
+          ) : (
+            <>
+              <div className={cx('phed-stage', dragging && 'drag')} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onWheel={onWheel}>
+                <canvas ref={canvasRef} style={{ width: STAGE, height: STAGE }} aria-label="Profile photo crop preview" />
+                <div className="phed-grid" aria-hidden="true"><span /><span /><span /><span /></div>
+              </div>
+              <div className="phed-ctrls">
+                <label className="phed-zoom">
+                  <span>Zoom</span>
+                  <input type="range" min="1" max="3" step="0.02" value={crop.zoom} onChange={(e) => updateCrop((cur) => ({ ...cur, zoom: parseFloat(e.target.value) }))} />
+                  <small className="num">{Math.round(crop.zoom * 100)}%</small>
+                </label>
+                <div className="phed-tools">
+                  <button type="button" className="btn" onClick={() => updateCrop((cur) => ({ ...cur, rot: (cur.rot + 90) % 360 }))}><Icon n="arrow-clockwise" />Rotate 90°</button>
+                  <button type="button" className="btn" onClick={() => setCrop({ ox: 0, oy: 0, zoom: 1, rot: 0 })}>Reset</button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+        <footer>
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn dark" disabled={!img || !!err}>Use photo</button>
+        </footer>
+      </form>
+    </Dialog>
+  );
 }
 
 export default function Me() {
@@ -18,11 +163,21 @@ export default function Me() {
   const groups = s.shared(s.me).filter((g) => !g.auto && !s.joining(g));
   const was = () => ({ name: p.name, job: p.job, phone: p.phone, about: p.about, photo: s.photo(p) || '', roles: Object.fromEntries(groups.map((g) => [g.id, s.role(g, s.me)])) });
   const [f, set] = useState(was), [busy, setBusy] = useState(false), [pic, setPic] = useState('');
+  const [editSrc, setEditSrc] = useState(null);
+  const rawUrl = useRef(null);
   const { bad, form, clear, check } = useProblems();
   const put = (k, v) => { set((x) => ({ ...x, [k]: v })); clear(k); };
   const old = was(), changed = ['name', 'job', 'phone', 'about', 'photo'].some((k) => f[k].trim() !== old[k]) || groups.some((g) => (f.roles[g.id] ?? '').trim() !== old.roles[g.id]);
   const first = !p.job;
-  const choose = async (file) => { if (!file) return; try { put('photo', await square(file)); setPic(''); } catch { setPic('That file would not open as a picture. Try a JPG or PNG.'); } };
+  useEffect(() => () => { if (rawUrl.current) URL.revokeObjectURL(rawUrl.current); }, []);
+  const choose = (file) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) { setPic('That file would not open as a picture. Try a JPG or PNG.'); return; }
+    if (rawUrl.current) URL.revokeObjectURL(rawUrl.current);
+    rawUrl.current = URL.createObjectURL(file);
+    setPic('');
+    setEditSrc(rawUrl.current);
+  };
   const save = async (e) => {
     e.preventDefault();
     if (!check({ name: f.name.trim() ? '' : 'Enter your name.', job: f.job.trim() ? '' : 'Enter your job title.', phone: !f.phone.trim() || /^[+\d][\d\s-]{6,}$/.test(f.phone.trim()) ? '' : 'Use numbers only, like 0803 000 0000.' })) return;
@@ -39,13 +194,14 @@ export default function Me() {
         <form id="pf" className="nf" noValidate ref={form} onSubmit={save}>
           <section className="start card"><Big p={p} name={f.name || '?'} photo={f.photo || null} /><div className="ct"><h2 className={cx(!f.name.trim() && 'empty')}>{f.name.trim() || 'Your name'}</h2><p>{f.job.trim() || 'Your job title'}<span className="now"><span className={cx('sq', dot(p))} />{statusText(p)}</span></p></div><Steps /></section>
           <div className="cols"><div>
-            <fieldset><legend>Photo</legend><div className="ph"><label className="btn up"><input type="file" accept="image/*" onChange={(e) => { choose(e.target.files[0]); e.target.value = ''; }} />{f.photo ? 'Change photo' : 'Choose a photo'}</label>{f.photo && <button type="button" className="btn" onClick={() => put('photo', '')}>Remove</button>}<span>A clear picture of your face works best.</span></div><Err>{pic}</Err></fieldset>
+            <fieldset><legend>Photo</legend><div className="ph"><label className="btn up"><input type="file" accept="image/*" onChange={(e) => { choose(e.target.files[0]); e.target.value = ''; }} />{f.photo ? 'Change photo' : 'Choose a photo'}</label>{f.photo && <button type="button" className="btn" onClick={() => setEditSrc(rawUrl.current || f.photo)}>Adjust</button>}{f.photo && <button type="button" className="btn" onClick={() => put('photo', '')}>Remove</button>}<span>Crop, zoom and rotate before saving.</span></div><Err>{pic}</Err></fieldset>
             <div className="two even">{field('name', 'Name', 50)}{field('job', 'Job title', 50, { placeholder: 'Designer' })}{field('phone', 'Phone or WhatsApp', 20, { inputMode: 'tel' })}{field('about', 'Come to me for', 60)}</div>
           </div>
           {groups.length > 0 && <fieldset><legend>Your role in each group</legend><p className="hint">Shown next to your name in that group.</p><div className="rows">{groups.map((g) => <label className="rl" key={g.id}><span className="trunc">{g.name}</span><input className="inp" list="roleList" maxLength={40} value={f.roles[g.id] ?? ''} onChange={(e) => put('roles', { ...f.roles, [g.id]: e.target.value })} /></label>)}</div><datalist id="roleList">{ROLES.map((r) => <option key={r} value={r} />)}</datalist></fieldset>}
           </div></form>
       </div>
       <div className="foot"><p aria-live="polite">{first ? 'Add your job title so the team knows who you are.' : changed ? 'You have changes that are not saved.' : 'Everything is saved.'}</p><button type="button" className="btn" onClick={nav.home}>{first ? 'Later' : 'Cancel'}</button><button className="btn dark" form="pf" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button></div>
+      {editSrc && <PhotoEditor src={editSrc} onClose={() => setEditSrc(null)} onApply={(dataUrl) => { put('photo', dataUrl); setEditSrc(null); }} />}
     </>
   );
 }
