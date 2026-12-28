@@ -73,7 +73,22 @@ function Shell({ onDashboard, onSignOut }) {
   }, [s.msgs[g?.id], route.m]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (s.denied) return <div className="vws"><div className="boot"><div className="logo" role="img" aria-label="Vernacular" /><p role="status">You don’t have access to the workspace. Ask an admin to turn it on under Team access.</p>{onDashboard && <button type="button" className="btn" onClick={onDashboard}>Team dashboard</button>}</div></div>;
-  if (!s.ready) return <div className="vws"><div className="boot"><div className="logo" role="img" aria-label="Vernacular" /><p role="status">{s.error ? `${s.error} Trying again…` : 'Opening the workspace…'}</p></div></div>;
+  if (!s.ready) {
+    return (
+      <div className="vws">
+        <div className="boot">
+          <svg className="boot-step" width="60" height="48" viewBox="0 0 60 48" aria-hidden="true">
+            <rect className="bs s1" x="0" y="36" width="10" height="12" fill="#F2EEE3" />
+            <rect className="bs s2" x="10" y="24" width="12" height="12" fill="#F2EEE3" />
+            <rect className="bs s3" x="22" y="12" width="24" height="12" fill="#F2EEE3" />
+            <rect className="bs s4" x="46" y="0" width="14" height="12" fill="#F75115" />
+          </svg>
+          <div className="logo" role="img" aria-label="Vernacular" />
+          <p role="status">{s.error ? `${s.error} Trying again…` : 'Opening the workspace…'}</p>
+        </div>
+      </div>
+    );
+  }
   const ask = s.reach.find((r) => r.to === s.me && r.state === 'asked');
   const ok = { chat: !!g, info: !!g && g.kind !== 'dm', edit: !!g && s.manager && !g.closed, new: s.manager, me: true, hist: true, act: true, closed: true, find: true }[view] ? view : phone ? 'list' : 'lost';
   const show = ['chat', 'info'].includes(ok) || panel?.person || (panel?.access && ok === 'hist') ? panel : null;
@@ -128,7 +143,7 @@ function Head({ view, g, p, panel }) {
     <>
       <button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button>
       <div className="t">{other || joining ? <h1 className="trunc">{s.title(g)}</h1> : <button type="button" className="tt" aria-label={`${g.name}, details`} onClick={() => nav.go({ g: g.id, v: 'info' })}><h1 className="trunc">{g.name}</h1><Icon n="caret-right" /></button>}<p className="trunc">{g.closed ? closedLine(g, s) : subOf(g, s)}</p></div>
-      {!g.closed && !joining && s.call.group !== g.id && !(live && !s.call.group) && !(other && !other.active) && <button type="button" className="btn" aria-label="Start a Holler" onClick={() => s.call.join(g)}><Icon n="headphones" /><span className="lab">Holler</span></button>}
+      {!g.closed && !joining && s.call.group !== g.id && !(live && !s.call.group) && !(other && !other.active) && <button type="button" className="btn orange" aria-label="Start a Holler" onClick={() => s.call.join(g)}><Icon n="headphones" /><span className="lab">Holler</span></button>}
       {other ? <button type="button" className="btn" onClick={() => nav.person(other.e)}>Profile</button> : <>{!joining && <button type="button" className="btn det" onClick={() => nav.go({ g: g.id, v: 'info' })}>Details</button>}<button type="button" className="btn" aria-pressed={!!panel?.people} aria-label={`People, ${inn} of ${who.length} in`} onClick={() => nav.setPanel(panel?.people ? null : { people: true })}><span className="lab"><Faces who={who.filter((x) => x.e !== s.me).slice(0, 3)} /></span><span className="num">{inn} of {who.length} in</span></button></>}
     </>
   );
@@ -172,6 +187,7 @@ function Side({ view, g, onJump, onDashboard, onSignOut }) {
       <button type="button" className="find" onClick={onJump}><Icon n="magnifying-glass" /><span>Search</span><kbd>Ctrl K</kbd></button>
       <nav className="lists" aria-label="Groups and people">
         <button type="button" className={cx('row act-row', waiting > 0 && 'unread', view === 'act' && 'on')} aria-current={view === 'act' ? 'page' : undefined} onClick={() => nav.go({ v: 'act' })}><span className="trunc">Activity</span>{waiting > 0 && <b className="num" aria-label={`${waiting} waiting for you`}>{waiting}</b>}</button>
+        <button type="button" className={cx('row act-row', view === 'hist' && 'on')} aria-current={view === 'hist' ? 'page' : undefined} onClick={() => nav.go({ v: 'hist', ...(!s.history && { p: s.me }) })}><span className="trunc">{s.history ? 'Online history' : 'Your online history'}</span></button>
         {(s.manager || closed > 0 || groups.some((x) => x.kind === 'project')) && <div className="sec">Projects{s.manager && <button type="button" aria-label="New group" title="New group" onClick={() => nav.go({ v: 'new' })}><Icon n="plus" /></button>}</div>}
         {groups.filter((x) => x.kind === 'project').sort(order).map(row)}
         {closed > 0 && <button type="button" className={cx('row shutr', view === 'closed' && 'on')} aria-current={view === 'closed' ? 'page' : undefined} onClick={() => nav.go({ v: 'closed' })}><span className="trunc">Closed projects</span><b className="num">{closed}</b></button>}

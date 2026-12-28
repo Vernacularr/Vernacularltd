@@ -1,13 +1,23 @@
 // Small shared pieces: icons, pictures, names, times and words.
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { objectSvg } from '../covers.js';
 
 const RAW = import.meta.glob('./icons/*.svg', { query: '?raw', import: 'default', eager: true });
 const ICONS = Object.fromEntries(Object.entries(RAW).map(([k, v]) => [k.split('/').pop().replace('.svg', ''), v.replace(/^[\s\S]*?<svg[^>]*>|<\/svg>\s*$/g, '')]));
 export const Icon = ({ n, className, label }) => (
   <svg viewBox="0 0 256 256" fill="currentColor" className={className} {...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': true })} dangerouslySetInnerHTML={{ __html: ICONS[n] }} />
 );
+// Official 4-piece Vernacular STEP motif (exact 60x48 proportions from covers.js, tone-on-tone dark + Orange lead step)
 export const Steps = () => (
-  <svg viewBox="0 0 150 120" aria-hidden="true"><path fill="#F75115" d="M0 90h40v30H0z" /><path fill="#FDC319" d="M40 60h40v30H40z" /><path fill="#07A11C" d="M80 30h46v30H80z" /><path fill="#12D1EB" d="M126 0h24v30h-24z" /></svg>
+  <svg viewBox="0 0 60 48" aria-hidden="true">
+    <rect x="0" y="36" width="10" height="12" fill="#242320" />
+    <rect x="10" y="24" width="12" height="12" fill="#2D2C28" />
+    <rect x="22" y="12" width="24" height="12" fill="#373631" />
+    <rect x="46" y="0" width="14" height="12" fill="#F75115" />
+  </svg>
+);
+export const WsIllo = ({ name = 'chat', accent = '#F75115', size = 84 }) => (
+  <span className="ws-illo" style={{ width: size, height: size }} aria-hidden="true" dangerouslySetInnerHTML={{ __html: objectSvg(name, accent) }} />
 );
 
 const Store = createContext(null);
@@ -47,7 +57,8 @@ export const secs = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).p
 export const cx = (...a) => a.filter(Boolean).join(' ');
 
 // ── people ──
-const COLORS = [['#F75115', '#171715'], ['#035BE0', '#fff'], ['#FDC319', '#171715'], ['#94310D', '#fff'], ['#925CF8', '#171715'], ['#12D1EB', '#171715'], ['#45433F', '#fff'], ['#CFCBC0', '#171715']];
+// Text on orange, purple, blue or green is white; text on yellow or cyan is black (Vernacular brand guide)
+const COLORS = [['#F75115', '#FFFFFF'], ['#025BE0', '#FFFFFF'], ['#FDC319', '#171715'], ['#94310D', '#FFFFFF'], ['#925CF8', '#FFFFFF'], ['#10D1EB', '#171715'], ['#45433F', '#FFFFFF'], ['#CFCBC0', '#171715']];
 export const colors = (p) => COLORS[((p?.n || 1) - 1) % COLORS.length];
 const letters = (name) => name.trim().split(/\s+/).map((w) => w[0] || '').slice(0, 2).join('').toUpperCase();
 export const dot = (p) => (p.back && p.back !== 'Not today' && p.status !== 'off' ? 'busy' : { in: 'in', busy: 'busy', brk: 'busy', off: 'off' }[p.status]);
@@ -82,8 +93,19 @@ export function Big({ p, name = p.name, photo, className }) {
   return <span className={cx('big', className)} aria-hidden="true" style={{ '--c': c, '--t': t, ...(pic && { backgroundImage: `url(${pic})` }) }}>{pic ? '' : letters(name)}</span>;
 }
 
-// ── message text: tags, links and @all ──
+// ── message text: tags, links, /team cards, and @all ──
 const TOKENS = /@\[([^\]\s]+)\]|(^|\s)(@all)\b|(https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]’'])/g;
+const TEAM_AREA = { requests: 'Payment request', invoices: 'Invoice', insights: 'Article', links: 'Links', people: 'Team access', activity: 'Activity' };
+function teamLinkLabel(raw) {
+  try {
+    const u = new URL(raw);
+    if (!/(^|\.)vernacularltd\.com$/i.test(u.hostname) && u.hostname !== window.location.hostname) return null;
+    if (u.pathname !== '/team') return null;
+    const v = u.searchParams.get('view');
+    if (v === 'workspace') return null;
+    return TEAM_AREA[v] || (u.searchParams.get('id') ? 'Enquiry' : 'Team dashboard');
+  } catch { return null; }
+}
 export function Rich({ x, links = true }) {
   const s = useStore();
   const out = [];
@@ -93,7 +115,13 @@ export function Rich({ x, links = true }) {
     if (from > at) out.push(x.slice(at, from));
     if (m[1]) { const p = s.person(m[1]); out.push(<span key={i} className={cx('tag', m[1] === s.me && 'mine')}>@{p.name}</span>); }
     else if (m[3]) out.push(<span key={i} className="tag mine">@all</span>);
-    else out.push(links ? <a key={i} href={m[4]} target="_blank" rel="noopener noreferrer">{m[4].replace(/^https?:\/\/(www\.)?/, '')}</a> : m[4]);
+    else if (!links) out.push(m[4]);
+    else {
+      const teamArea = teamLinkLabel(m[4]);
+      out.push(teamArea
+        ? <a key={i} className="team-chip" href={m[4]} target="_blank" rel="noopener noreferrer"><i aria-hidden="true" /><strong>{teamArea}</strong><span>Open in /team ↗</span></a>
+        : <a key={i} href={m[4]} target="_blank" rel="noopener noreferrer">{m[4].replace(/^https?:\/\/(www\.)?/, '')}</a>);
+    }
     at = m.index + m[0].length; i++;
   }
   if (at < x.length) out.push(x.slice(at));

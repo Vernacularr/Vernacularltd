@@ -1,7 +1,7 @@
 // A conversation: the messages, threads, the people beside it, and the strips above it.
 import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Av, Dialog, EMOJI, Faces, Icon, Rich, Steps, Time, clock, cx, dayName, dot, is, iso, list, secs, size, some, stamp, statusText, useLink, useStore } from './kit.jsx';
-import { Nav } from './nav.js';
+import { Nav, routeUrl } from './nav.js';
 import { KIND_ICON, about, play } from './files.js';
 import Composer, { EmojiPop } from './Composer.jsx';
 import { Join } from './Group.jsx';
@@ -116,6 +116,11 @@ export function Message({ m, before, g, inThread, hit }) {
   const thread = () => nav.setPanel({ thread: m.p || m.id });
   const react = (e) => { setPick(false); setSheet(false); s.react(m, e); };
   const copy = () => { setSheet(false); navigator.clipboard?.writeText(m.x.replace(/@\[([^\]]+)\]/g, (_, e) => `@${s.person(e).name}`)).then(() => s.say('Copied')); };
+  const copyLink = () => {
+    setSheet(false);
+    const url = `${window.location.origin}${routeUrl({ g: g.id, m: m.id })}`;
+    navigator.clipboard?.writeText(url).then(() => s.say('Link copied'));
+  };
   const remove = async () => {
     setSure(false);
     await s.run(s.rpc('ws_unsend', { p_id: m.id }).then(() => { const f = (m.files || []).flatMap((x) => [x.path, x.thumb]).filter(Boolean); if (f.length) s.api.remove(f); s.say('Message deleted'); }));
@@ -126,7 +131,7 @@ export function Message({ m, before, g, inThread, hit }) {
     onTouchMove: (e) => { const h = hold.current; if (h && Math.hypot(e.touches[0].clientX - h.x, e.touches[0].clientY - h.y) > 8) clearTimeout(h.t); },
     onTouchEnd: () => clearTimeout(hold.current?.t), onTouchCancel: () => clearTimeout(hold.current?.t), onContextMenu: (e) => { if (is('(hover:none)')) e.preventDefault(); },
   } : {};
-  const actions = [['Reply in thread', 'chat-teardrop-text', thread, can && !inThread], ['Copy text', 'file-text', copy, !!m.x], ['Delete message', 'trash', () => { setSheet(false); setSure(true); }, can && m.u === s.me]];
+  const actions = [['Reply in thread', 'chat-teardrop-text', thread, can && !inThread], ['Copy link', 'link', copyLink, can], ['Copy text', 'file-text', copy, !!m.x], ['Delete message', 'trash', () => { setSheet(false); setSure(true); }, can && m.u === s.me]];
   return (
     <article ref={ref} className={cx('m', more && 'more', m.urgent && !m.gone && 'urgent', hit && 'hit', m.state && 'wait-send')} {...touch}>
       {more ? <Time at={m.at} className="gut num" /> : <button type="button" className="avb" tabIndex={-1} aria-label={`${p.name}, profile`} onClick={() => nav.person(m.u)}><Av p={p} status={false} /></button>}
@@ -145,6 +150,7 @@ export function Message({ m, before, g, inThread, hit }) {
         <button type="button" onClick={() => react('👍')} aria-label="React with thumbs up">👍</button><button type="button" onClick={() => react('🔥')} aria-label="React with fire">🔥</button>
         <button type="button" onClick={() => setPick(!pick)} aria-label="Another reaction" title="Another reaction" aria-expanded={pick}><Icon n="smiley" /></button>
         {!inThread && <button type="button" onClick={thread} aria-label="Reply in thread" title="Reply in thread"><Icon n="chat-teardrop-text" /></button>}
+        <button type="button" onClick={copyLink} aria-label="Copy link to message" title="Copy link"><Icon n="link" /></button>
         {m.u === s.me && <button type="button" onClick={() => setSure(true)} aria-label="Delete message" title="Delete message"><Icon n="trash" /></button>}
         {pick && <EmojiPop className="emo-msg" onPick={react} onClose={() => setPick(false)} />}
       </div>}

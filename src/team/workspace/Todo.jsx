@@ -1,6 +1,6 @@
 // Activity: everything that needs this person, from every group, until they deal with it.
 import { useContext, useState } from 'react';
-import { Av, Icon, Rich, Steps, Time, cx, dayName, list, useStore } from './kit.jsx';
+import { Av, Icon, Rich, Steps, Time, WsIllo, cx, dayName, list, useStore } from './kit.jsx';
 import { Nav } from './nav.js';
 import { KIND_ICON } from './files.js';
 
@@ -47,7 +47,16 @@ export default function Todo() {
   const props = { replying, setReplying };
   return (
     <div className="log"><div className="hi todo">
-      {!w.length && <section className="start"><h2>Nothing is waiting for you</h2><p>New tags, replies, urgent and direct messages show here.</p><Steps /></section>}
+      {!w.length && (
+        <section className="ws-empty-card">
+          <div className="ws-empty-stage" aria-hidden="true">
+            <Steps />
+            <WsIllo name="chat" accent="#F75115" size={84} />
+          </div>
+          <h2>Nothing is waiting for you</h2>
+          <p>New tags, replies, urgent callouts and direct messages show here as soon as they arrive.</p>
+        </section>
+      )}
       <div className="hbar"><div className="ht">{w.length > 0 && <><h2>{w.length} waiting for you</h2><p>{list(cnt)}.</p></>}</div><div className="seg" role="group" aria-label="Show">{[['all', 'All'], ['urgent', 'Urgent'], ['tag', 'Tags'], ['reply', 'Replies'], ['dm', 'Direct']].map(([k, t]) => <button type="button" key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>{t}</button>)}</div></div>
       {now.length > 0 ? <div className="acs">{now.map((x) => <Entry key={x.id + x.kind} x={x} {...props} />)}</div> : w.length > 0 && <p className="none">No {KN[kind][1]}{kind === 'urgent' ? ' messages' : ''} waiting for you.</p>}
       {days.map((d) => <section key={d}><h3>{d === 'Today' ? 'Earlier today' : d}</h3><div className="acs">{past.filter((x) => dayName(x.at) === d).map((x) => <Entry key={x.id + x.kind} x={x} {...props} />)}</div></section>)}

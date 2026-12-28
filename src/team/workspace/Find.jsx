@@ -1,6 +1,6 @@
 // Searching messages, the quick search box, a group's details with its files, and closed projects.
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Av, Dialog, Icon, Steps, Time, cx, dayName, linksIn, list, stamp, useLink, useStore } from './kit.jsx';
+import { Av, Dialog, Icon, Steps, Time, WsIllo, cx, dayName, linksIn, list, stamp, useLink, useStore } from './kit.jsx';
 import { Nav } from './nav.js';
 import { KIND, KIND_ICON, about, linkCard } from './files.js';
 import { Look, Sound, closedLine, openFile, subOf } from './Chat.jsx';
@@ -50,10 +50,19 @@ export function Jump({ onClose }) {
   const groups = Object.values(s.groups).filter((g) => ws.every((w) => flat(s.title(g)).s.includes(w))).sort((a, b) => !!a.closed - !!b.closed || new Date(b.last || b.at) - new Date(a.last || a.at));
   const known = new Set(s.dms().map((g) => s.other(g).e)), people = s.team.filter((p) => p.e !== s.me && !known.has(p.e) && ws.every((w) => flat(p.name).s.includes(w)));
   const go = (r) => { onClose(); nav.go(r); };
+  const quickActions = [
+    { k: 'act:in', label: 'Set status to In', sub: 'Status', do: () => { onClose(); s.status('in', false); s.say('Marked as In'); } },
+    { k: 'act:site', label: 'Set status to On site', sub: 'Status', do: () => { onClose(); s.status('in', true); s.say('Marked as On site'); } },
+    { k: 'act:busy', label: 'Set status to In a meeting', sub: 'Status', do: () => { onClose(); s.status('busy', false); s.say('Marked as In a meeting'); } },
+    { k: 'act:brk', label: 'Set status to On a break', sub: 'Status', do: () => { onClose(); s.status('brk', false); s.say('Marked as On a break'); } },
+    { k: 'act:todo', label: 'Open Activity', sub: 'Workspace', do: () => go({ v: 'act' }) },
+    { k: 'act:hist', label: s.history ? 'Open Online history' : 'Open Your online history', sub: 'Workspace', do: () => go({ v: 'hist', ...(!s.history && { p: s.me }) }) },
+  ].filter((a) => ws.length > 0 && ws.every((w) => flat(`${a.label} ${a.sub}`).s.includes(w)));
   const rows = [
     ...groups.slice(0, ws.length ? 5 : 8).map((g) => ({ k: g.id, do: () => go({ g: g.id }), el: <>{g.kind === 'dm' && <Av p={s.other(g)} />}<span className="trunc">{s.title(g)}</span><small>{g.kind === 'dm' ? s.other(g).job : g.closed ? 'Closed project' : g.kind === 'project' ? 'Project' : 'Team'}</small></> })),
     ...people.slice(0, ws.length ? 5 : 8).map((p) => ({ k: p.e, do: async () => { onClose(); const id = await s.dm(p.e); if (id) nav.go({ g: id }); }, el: <><Av p={p} /><span className="trunc">{p.name}</span><small>{p.job}</small></> })),
-    ...found.list.map((m, n) => ({ k: m.id, head: n === 0, c: 'jmsg', do: () => { onClose(); nav.message({ g: m.g, id: m.id, p: m.p }); }, el: <><Av p={s.person(m.u)} status={false} /><span className="jm"><span className="trunc">{s.person(m.u).name} <Where m={m} /></span><span className="jt"><Mark t={asText(s, m.x) || (m.files || []).map((f) => f.name).join(', ')} ws={ws} max={90} /></span></span><small>{stamp(m.at)}</small></> })),
+    ...quickActions.map((a, n) => ({ k: a.k, head: n === 0 ? 'Quick actions' : null, do: a.do, el: <><span className="trunc">{a.label}</span><small>{a.sub}</small></> })),
+    ...found.list.map((m, n) => ({ k: m.id, head: n === 0 ? 'Messages' : null, c: 'jmsg', do: () => { onClose(); nav.message({ g: m.g, id: m.id, p: m.p }); }, el: <><Av p={s.person(m.u)} status={false} /><span className="jm"><span className="trunc">{s.person(m.u).name} <Where m={m} /></span><span className="jt"><Mark t={asText(s, m.x) || (m.files || []).map((f) => f.name).join(', ')} ws={ws} max={90} /></span></span><small>{stamp(m.at)}</small></> })),
     ...(found.n > found.list.length ? [{ k: 'all', c: 'more', do: () => go({ v: 'find', q }), el: <span>See all {found.n} messages</span> }] : []),
     ...(!ws.length && lastFind ? [{ k: 'again', c: 'more', do: () => go({ v: 'find', q: lastFind }), el: <span>Search again for “{lastFind}”</span> }] : []),
   ];
@@ -62,8 +71,8 @@ export function Jump({ onClose }) {
   const keys = (e) => { const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d && rows.length) { e.preventDefault(); setI((at + d + rows.length) % rows.length); } if (e.key === 'Enter' && rows[at]) { e.preventDefault(); rows[at].do(); } };
   return (
     <Dialog className="jump" aria-label="Search" onClose={onClose}>
-      <div className="jh"><input autoFocus placeholder="Search messages, groups and people" aria-label="Search messages, groups and people" autoComplete="off" enterKeyHint="search" value={q} onChange={(e) => { setQ(e.target.value); setI(0); }} onKeyDown={keys} /><button type="button" className="x" aria-label="Close search" onClick={onClose}><Icon n="x" /></button></div>
-      <div className="res" ref={box}>{rows.map((r, n) => <div key={r.k}>{r.head && <h3>Messages</h3>}<button type="button" className={cx('opt', r.c, n === at && 'cur')} onClick={r.do}>{r.el}</button></div>)}
+      <div className="jh"><input autoFocus placeholder="Search messages, groups, people, or status…" aria-label="Search messages, groups and people" autoComplete="off" enterKeyHint="search" value={q} onChange={(e) => { setQ(e.target.value); setI(0); }} onKeyDown={keys} /><button type="button" className="x" aria-label="Close search" onClick={onClose}><Icon n="x" /></button></div>
+      <div className="res" ref={box}>{rows.map((r, n) => <div key={r.k}>{r.head && <h3>{r.head}</h3>}<button type="button" className={cx('opt', r.c, n === at && 'cur')} onClick={r.do}>{r.el}</button></div>)}
         {!rows.length && <p>{found.busy ? 'Searching…' : found.err || `Nothing found for “${q}”. Check the spelling, or try one word.`}</p>}</div>
     </Dialog>
   );
@@ -90,7 +99,22 @@ export default function Find({ start }) {
 // ── closed projects ──
 export function Closed() {
   const s = useStore(), nav = useContext(Nav), a = Object.values(s.groups).filter((g) => g.closed).sort((x, y) => new Date(y.closed.at) - new Date(x.closed.at));
-  return <div className="log"><div className="hi fnd">{a.length ? <div className="acs">{a.map((g) => <button type="button" className="cl" key={g.id} onClick={() => nav.go({ g: g.id })}><span><strong>{g.name}</strong><small>{subOf(g, s)}</small></span><span className="when">{closedLine(g, s)}</span></button>)}</div> : <p className="none">No closed projects. When a line manager closes one, it moves here.</p>}</div></div>;
+  return (
+    <div className="log"><div className="hi fnd">
+      {a.length ? (
+        <div className="acs">{a.map((g) => <button type="button" className="cl" key={g.id} onClick={() => nav.go({ g: g.id })}><span><strong>{g.name}</strong><small>{subOf(g, s)}</small></span><span className="when">{closedLine(g, s)}</span></button>)}</div>
+      ) : (
+        <section className="ws-empty-card">
+          <div className="ws-empty-stage" aria-hidden="true">
+            <Steps />
+            <WsIllo name="clipboard" accent="#FDC319" size={84} />
+          </div>
+          <h2>No closed projects</h2>
+          <p>When a line manager closes a finished project, its messages and files move here so you can still read and search them.</p>
+        </section>
+      )}
+    </div></div>
+  );
 }
 
 // ── a group's details and everything shared in it ──
