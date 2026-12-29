@@ -3941,3 +3941,445 @@ body.ws-body { background: var(--s-canvas, #161614); }
     transform: scale(1.1);
   }
 }
+
+/* ── Holler Waiting Card, Mobile 5-Button Floating Dock & Call Tools Sheet ── */
+.vws .h-title-m,
+.vws .h-ppl-pill,
+.vws .hdock .hc.hmore {
+  display: none;
+}
+
+.vws .hscr .tile.wait {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 38%, rgba(247, 81, 21, 0.08), transparent 62%), #1A1A17;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+}
+.vws .h-wait-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 20px;
+  max-width: 300px;
+}
+.vws .h-wait-card .ring-av-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 68px;
+  height: 68px;
+  margin-bottom: 6px;
+}
+.vws .h-wait-card .ring-av-wrap .av {
+  position: relative;
+  z-index: 2;
+  box-shadow: 0 0 0 2px #1A1A17;
+}
+.vws .h-wait-card .ring-wave {
+  border-radius: 12px;
+}
+.vws .h-wait-ic {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: grid;
+  place-items: center;
+  color: #F2EEE3;
+  margin-bottom: 4px;
+}
+.vws .h-wait-ic svg {
+  width: 24px;
+  height: 24px;
+}
+.vws .h-wait-card strong {
+  font-size: 16px;
+  font-weight: 600;
+  color: #F2EEE3;
+  letter-spacing: -0.02em;
+}
+.vws .h-wait-card p {
+  margin: 0;
+  font-size: 13px;
+  color: rgba(242, 238, 227, 0.6);
+  line-height: 1.4;
+}
+.vws .h-wait-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.vws .h-wait-acts .btn {
+  height: 36px;
+  padding: 0 13px;
+  font-size: 13px;
+  border-radius: 8px;
+  gap: 6px;
+}
+.vws .h-wait-acts .btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Mobile More bottom sheet */
+.vws .h-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 44;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(2px);
+}
+.vws .h-more-sheet {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  z-index: 45;
+  padding: 8px 14px 16px;
+  border-radius: 20px;
+  background: #20201D;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.62);
+  color: #F2EEE3;
+  animation: wsSheetUp 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes wsSheetUp {
+  from { transform: translateY(20px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.vws .h-sheet-grab {
+  display: block;
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  margin: 0 auto 12px;
+}
+.vws .h-more-hd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.vws .h-more-hd strong {
+  font-size: 15px;
+  font-weight: 600;
+  flex: 1;
+}
+.vws .h-more-hd .x {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #F2EEE3;
+}
+.vws .h-more-back {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #F2EEE3;
+}
+.vws .h-more-back svg {
+  width: 16px;
+  height: 16px;
+}
+.vws .h-more-reacts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.vws .h-more-react {
+  height: 44px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 20px;
+  display: grid;
+  place-items: center;
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+.vws .h-more-react:active {
+  transform: scale(0.95);
+  background: rgba(255, 255, 255, 0.14);
+}
+.vws .h-more-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.vws .h-more-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 68px;
+  padding: 10px 6px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: #F2EEE3;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: center;
+  line-height: 1.2;
+}
+.vws .h-more-tile svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.vws .h-more-tile.on {
+  background: #F2EEE3;
+  color: #171715;
+  border-color: #F2EEE3;
+}
+.vws .h-more-tile.on-ac {
+  background: #F75115;
+  color: #fff;
+  border-color: #F75115;
+}
+.vws .h-more-tile.on-rec {
+  background: #dc2626;
+  color: #fff;
+  border-color: #dc2626;
+}
+.vws .h-more-sheet .snd.is-inline {
+  position: static;
+  inset: auto;
+  transform: none;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 4px 0 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.vws .h-more-sheet .snd.is-inline .hset-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+.vws .h-more-sheet .snd.is-inline .hset-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: rgba(242, 238, 227, 0.58);
+}
+.vws .h-more-sheet .snd.is-inline .hset-btn {
+  width: 100%;
+  height: 40px;
+  justify-content: space-between;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #F2EEE3;
+}
+.vws .h-more-sheet .snd.is-inline .snd-reset {
+  width: 100%;
+  height: 40px;
+  margin-top: 6px;
+  border-radius: 10px;
+  justify-content: center;
+}
+
+/* Comprehensive Mobile Holler Layout (<= 760px) */
+@media (max-width: 760px) {
+  .vws .hscr > header {
+    gap: 8px;
+    padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+  }
+  .vws .hscr > header .h-back-btn {
+    order: -1;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    justify-content: center;
+    flex: none;
+    border-radius: 10px;
+  }
+  .vws .hscr > header .h-back-btn .lab,
+  .vws .h-title-d,
+  .vws .hscr > header .h-lay-btn,
+  .vws .hscr > header .copy-hol {
+    display: none;
+  }
+  .vws .h-title-m {
+    display: inline;
+  }
+  .vws .hscr > header .t {
+    min-width: 0;
+  }
+  .vws .hscr h1 {
+    font-size: 16.5px;
+    line-height: 1.2;
+  }
+  .vws .hscr > header .t p {
+    font-size: 12px;
+    gap: 6px;
+  }
+  .vws .hscr > header .h-ppl-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 36px;
+    padding: 0 10px;
+    gap: 5px;
+    font-size: 13px;
+    border-radius: 999px;
+    flex: none;
+  }
+  .vws .hscr > header .h-ppl-pill svg {
+    width: 15px;
+    height: 15px;
+  }
+  .vws .hscr > header .h-ppl-pill.on {
+    background: #F2EEE3;
+    border-color: #F2EEE3;
+    color: #171715;
+  }
+
+  .vws .hscr .hb {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+  .vws .hscr .tiles {
+    gap: 10px;
+  }
+  .vws .hscr .tile {
+    border-radius: 14px;
+  }
+  .vws .hscr .tile:not(.media) .ini {
+    width: 72px;
+    height: 72px;
+    margin-bottom: 30px;
+    border-radius: 14px;
+    font-size: 25px;
+  }
+  .vws .hscr .tile .tn {
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    padding: 6px 8px 6px 10px;
+    min-height: 40px;
+    border-radius: 10px;
+  }
+  .vws .hscr .tile .tn button,
+  .vws .hscr .tile .tn .mq {
+    width: 34px;
+    height: 34px;
+  }
+  .vws .hscr .tile .h-pin-btn:not(.on) {
+    display: none;
+  }
+
+  .vws .hptt:not(.live) {
+    display: none;
+  }
+  .vws .hscr > footer {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 8px 12px calc(12px + env(safe-area-inset-bottom));
+  }
+  .vws .hdock {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-auto-flow: row;
+    gap: 6px;
+    padding: 6px;
+    border-radius: 16px;
+    background: rgba(30, 30, 27, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(14px);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  }
+  .vws .hdock .hc.shr,
+  .vws .hdock .hc.hnd,
+  .vws .hdock .hc.cc,
+  .vws .hdock .hc.hrec,
+  .vws .hdock .hc.nts,
+  .vws .hdock .hc.ppl,
+  .vws .hdock .hc.set,
+  .vws .hdock .hsep,
+  .vws .hdock .hreacts {
+    display: none;
+  }
+  .vws .hdock .hc.hmore {
+    display: flex;
+  }
+  .vws .hdock .hc {
+    position: relative;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 4px;
+    height: 54px;
+    padding: 0 4px;
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .vws .hdock .hc svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
+  }
+  .vws .hdock .hc b {
+    position: absolute;
+    top: 4px;
+    right: 8px;
+    margin: 0;
+  }
+  .vws .hdock .hc.hmore.on {
+    background: rgba(255, 255, 255, 0.16);
+    color: #fff;
+  }
+  .vws .hdock .hc.hmore .hm-dot {
+    position: absolute;
+    top: 7px;
+    right: 12px;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #F75115;
+    box-shadow: 0 0 0 2px #1E1E1B;
+  }
+
+  .vws .hscr .who-in,
+  .vws .hscr .hchat {
+    z-index: 20;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vws .h-more-sheet {
+    animation: none;
+  }
+}

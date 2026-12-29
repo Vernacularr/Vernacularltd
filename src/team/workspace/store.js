@@ -1135,7 +1135,7 @@ export class Store {
   get team() { return Object.values(this.people).filter((p) => p.active); }
   other(g) { return this.person(g.who.find((x) => x.e !== this.me)?.e || this.me); }
   title(g) { return g.kind === 'dm' ? this.other(g).name : g.name; }
-  role(g, e) { const r = g.who.find((x) => x.e === e); return g.auto || !r ? this.person(e).job : r.role || 'Choosing a role'; }
+  role(g, e) { const r = g.who.find((x) => x.e === e); return g.auto || g.kind === 'dm' || g.kind === 'holler' || !r ? this.person(e).job : r.role || 'Choosing a role'; }
   joining(g) { return g.kind !== 'dm' && !g.auto && !g.closed && !g.who.find((x) => x.e === this.me)?.role; }
   dms() { return Object.values(this.groups).filter((g) => g.kind === 'dm').sort((a, b) => new Date(b.last || b.at) - new Date(a.last || a.at)); }
   shared(e) { return Object.values(this.groups).filter((g) => g.kind !== 'dm' && !g.closed && g.who.some((x) => x.e === e)); }

@@ -66,8 +66,8 @@ function DevicePopover({ label, value, options, onChange }) {
   );
 }
 
-function Settings({ onClose }) {
-  const s = useStore(), c = s.call, ref = useAway(true, onClose), [all, setAll] = useState([]);
+function Settings({ onClose, inline = false }) {
+  const s = useStore(), c = s.call, awayRef = useAway(!inline, onClose), [all, setAll] = useState([]);
   useEffect(() => {
     const f = () => navigator.mediaDevices?.enumerateDevices?.().then(setAll).catch(() => {});
     f();
@@ -81,7 +81,7 @@ function Settings({ onClose }) {
     return listOut;
   };
   return (
-    <div className="pop snd" ref={ref}>
+    <div className={cx('snd', inline ? 'is-inline' : 'pop')} ref={inline ? undefined : awayRef}>
       <DevicePopover label="Microphone" value={c.devices.mic} options={opts('audioinput', 'Microphone')} onChange={(v) => c.pick('mic', v)} />
       {'setSinkId' in HTMLMediaElement.prototype && <DevicePopover label="Speaker" value={c.devices.speaker} options={opts('audiooutput', 'Speaker')} onChange={(v) => c.pick('speaker', v)} />}
       <DevicePopover label="Camera" value={c.devices.cam} options={opts('videoinput', 'Camera')} onChange={(v) => c.pick('cam', v)} />
@@ -277,11 +277,13 @@ function NotesDrawer({ g, onClose }) {
 export default function Holler() {
   const s = useStore(), c = s.call, g = s.groups[c.group], box = useRef(null), scrRef = useRef(null), pttRef = useRef(false);
   const [set, setSet] = useState(false), [burst, setBurst] = useState(null);
+  const [moreOpen, setMoreOpen] = useState(false), [moreSettings, setMoreSettings] = useState(false);
   const [expanded, setExpanded] = useState(false), [hideSelf, setHideSelf] = useState(false), [ptt, setPtt] = useState(false);
   const [layout, setLayout] = useState('grid'); // grid | spotlight
   const [pinned, setPinned] = useState(null);
-  const close = () => { if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); setExpanded(false); c.full = false; s.bump(); s.readSoon(); };
-  const beside = (x) => { c.side = c.side === x ? null : x; if (c.side === 'chat' && s.notice?.g === c.group) s.notice = null; s.bump(); };
+  const closeMore = () => { setMoreOpen(false); setMoreSettings(false); };
+  const close = () => { if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {}); setExpanded(false); closeMore(); c.full = false; s.bump(); s.readSoon(); };
+  const beside = (x) => { closeMore(); c.side = c.side === x ? null : x; if (c.side === 'chat' && s.notice?.g === c.group) s.notice = null; s.bump(); };
   const hide = () => { c.side = null; s.bump(); box.current?.querySelector('.cht')?.focus(); };
   const copyJoin = () => {
     const url = `${window.location.origin}${routeUrl({ g: g.id })}`;
@@ -334,14 +336,22 @@ export default function Holler() {
     box.current?.querySelector('.mic')?.focus({ preventScroll: true });
     const k = (e) => {
       if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+      if (moreOpen) { e.preventDefault(); closeMore(); return; }
       if (expanded) { e.preventDefault(); toggleFull(); return; }
       if (c.side === 'chat') hide(); else close();
     };
     document.addEventListener('keydown', k);
     return () => document.removeEventListener('keydown', k);
-  }, [expanded]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [expanded, moreOpen]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!g) return null;
   const here = c.here, alone = here.length < 2, dm = g.kind === 'dm';
+  const dmOther = dm ? s.other(g) : null;
+  const isSelfDm = dm && dmOther?.e === s.me;
+  const titleDesktop = dm ? (isSelfDm ? 'Personal Holler' : `Holler with ${s.first(dmOther.e)}`) : `Holler in ${g.name}`;
+  const titleMobile = dm ? (isSelfDm ? 'Personal Holler' : dmOther.name) : g.name;
+  const callingList = c.asked.length ? c.asked : (dm && !isSelfDm && dmOther ? [dmOther.e] : []);
+  const hasGroupRest = !dm && g.who.some((w) => w.e !== s.me && s.person(w.e).active);
+  const moreActive = c.hand || c.captionsOn || c.recording || c.sharing || c.side === 'notes';
   const myShare = sharer === s.me, screen = sharer && c.stream(sharer, 'screen');
   const activeHands = here.filter((e) => c.handUp(e)).length;
   const spotlightEmail = (pinned && here.includes(pinned)) ? pinned : (layout === 'spotlight' ? (c.talk && here.includes(c.talk) ? c.talk : here[0]) : null);
@@ -353,19 +363,25 @@ export default function Holler() {
       <header>
         <div className="t">
           <div className="ht-row">
-            <h1 className="trunc" id="holT">{dm ? `Holler with ${s.first(s.other(g).e)}` : `Holler in ${g.name}`}</h1>
+            <h1 className="trunc" id="holT">
+              <span className="h-title-d">{titleDesktop}</span>
+              <span className="h-title-m">{titleMobile}</span>
+            </h1>
             {myShare && <span className="h-pres"><i aria-hidden="true" />Presenting</span>}
             {c.anyRecording() && <span className="h-rec-pill"><i aria-hidden="true" />REC {c.recording ? <CallClock since={c.recFrom} /> : ''}</span>}
             {activeHands > 0 && <span className="h-hands-pill"><Icon n="hand-waving" />{activeHands}</span>}
           </div>
           <p><CallClock />{c.by && <span>Started by {s.first(c.by)}</span>}</p>
         </div>
+        <button type="button" className={cx('btn h-ppl-pill', c.side === 'people' && 'on')} aria-label={`People in this Holler (${here.length})`} onClick={() => beside('people')}>
+          <Icon n="users-three" /><span className="num">{here.length}</span>
+        </button>
         <button type="button" className={cx('btn h-lay-btn', isSpotlight && 'on')} onClick={() => { if (isSpotlight) { setPinned(null); setLayout('grid'); } else setLayout('spotlight'); }}>
           <Icon n="layout" /><span className="lab">{isSpotlight ? 'Grid' : 'Spotlight'}</span>
         </button>
         {myShare && <button type="button" className="btn orange" onClick={() => c.toggleShare()}>Stop presenting</button>}
         <button type="button" className="btn copy-hol" onClick={copyJoin}><Icon n="link" /><span className="lab">Copy link</span></button>
-        <button type="button" className="btn" onClick={close}><Icon n="caret-left" /><span>Back to workspace</span></button>
+        <button type="button" className="btn h-back-btn" aria-label="Back to workspace" onClick={close}><Icon n="caret-left" /><span className="lab">Back to workspace</span></button>
       </header>
       <div className={cx('hb', !expanded && (c.side === 'people' || c.side === 'notes') && 'with', !expanded && c.side === 'chat' && 'chat')}>
         <div className={cx('stage', sharer && 'sharing', isSpotlight && 'is-spot', here.some((e) => c.stream(e, 'cam')) && 'cams')} data-n={Math.min(here.length + (alone && !sharer ? 1 : 0), 9)}>
@@ -402,7 +418,49 @@ export default function Holler() {
           ) : (
             <div className="tiles">
               {here.map((e) => <Tile key={e} e={e} g={g} pinned={pinned === e} onPin={setPinned} />)}
-              {alone && !sharer && <div className="tile wait"><p>{c.asked.length || dm ? `${c.asked.length ? `Calling ${list(c.asked.map((e) => s.first(e)))}` : `Calling ${s.first(s.other(g).e)}`}` : 'Nobody else is here yet. Add someone from People.'}</p></div>}
+              {alone && !sharer && (
+                <div className="tile wait">
+                  <div className="h-wait-card">
+                    {callingList.length > 0 ? (
+                      <>
+                        {callingList.length === 1 ? (
+                          <div className="ring-av-wrap is-ringing">
+                            <span className="ring-wave" aria-hidden="true" />
+                            <span className="ring-wave w2" aria-hidden="true" />
+                            <Av p={s.person(callingList[0])} size={56} status={false} />
+                          </div>
+                        ) : (
+                          <Faces who={callingList.slice(0, 4).map((e) => s.person(e))} size={42} />
+                        )}
+                        <strong>Calling {list(callingList.map((e) => s.first(e)))}…</strong>
+                        <p>Ringing their workspace</p>
+                        <div className="h-wait-acts">
+                          {dm && !isSelfDm && dmOther ? (
+                            <>
+                              <button type="button" className="btn" onClick={() => c.ask(dmOther.e)}><Icon n="bell" /><span>Ring again</span></button>
+                              <button type="button" className="btn" onClick={() => beside('people')}><Icon n="users-three" /><span>Add people</span></button>
+                            </>
+                          ) : (
+                            <button type="button" className="btn" onClick={() => beside('people')}><Icon n="users-three" /><span>People</span></button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="h-wait-ic" aria-hidden="true"><Icon n="headphones" /></div>
+                        <strong>{isSelfDm ? 'Just you in this Holler' : 'Waiting for teammates'}</strong>
+                        <p>{isSelfDm ? 'Invite anyone from Vernacular to join.' : 'Ring the group or invite teammates in.'}</p>
+                        <div className="h-wait-acts">
+                          {hasGroupRest && (
+                            <button type="button" className="btn orange" onClick={() => s.ringAllInHoller(g.id)}><Icon n="bell" /><span>Ring everyone</span></button>
+                          )}
+                          <button type="button" className="btn" onClick={() => beside('people')}><Icon n="users-three" /><span>Add people</span></button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
           {liveCaps.length > 0 && (
@@ -416,6 +474,65 @@ export default function Holler() {
         {!expanded && c.side === 'notes' && <NotesDrawer g={g} onClose={() => beside('notes')} />}
         {!expanded && c.side === 'people' && <PeopleDrawer g={g} pinned={pinned} onPin={setPinned} onClose={() => beside('people')} />}
       </div>
+      {moreOpen && (
+        <>
+          <div className="h-sheet-scrim" onClick={closeMore} aria-hidden="true" />
+          <div className="h-more-sheet" role="dialog" aria-label={moreSettings ? 'Audio & camera' : 'More call controls'}>
+            <span className="h-sheet-grab" aria-hidden="true" />
+            <div className="h-more-hd">
+              {moreSettings && (
+                <button type="button" className="h-more-back" aria-label="Back to call tools" onClick={() => setMoreSettings(false)}>
+                  <Icon n="caret-left" />
+                </button>
+              )}
+              <strong>{moreSettings ? 'Audio & camera' : 'Call tools'}</strong>
+              <button type="button" className="x" aria-label="Close" onClick={closeMore}><Icon n="x" /></button>
+            </div>
+            {moreSettings ? (
+              <Settings inline onClose={closeMore} />
+            ) : (
+              <>
+                <div className="h-more-reacts" role="group" aria-label="Quick reactions">
+                  {['👍', '🔥', '👏'].map((e) => (
+                    <button key={e} type="button" className="h-more-react" aria-label={`React ${e}`} onClick={() => { c.sendReact(e); closeMore(); }}>{e}</button>
+                  ))}
+                </div>
+                <div className="h-more-grid">
+                  <button type="button" className={cx('h-more-tile', c.hand && 'on-ac')} onClick={() => { c.toggleHand(); closeMore(); }}>
+                    <Icon n="hand-waving" /><span>{c.hand ? 'Lower hand' : 'Raise hand'}</span>
+                  </button>
+                  <button type="button" className={cx('h-more-tile', c.captionsOn && 'on-ac')} onClick={() => { c.toggleCaptions(); closeMore(); }}>
+                    <Icon n="closed-captioning" /><span>Captions</span>
+                  </button>
+                  <button type="button" className={cx('h-more-tile', c.recording && 'on-rec')} onClick={() => { c.toggleRecording(); closeMore(); }}>
+                    <Icon n="record" /><span>{c.recording ? 'Stop rec' : 'Record'}</span>
+                  </button>
+                  <button type="button" className={cx('h-more-tile', c.side === 'notes' && 'on')} onClick={() => beside('notes')}>
+                    <Icon n="note-pencil" /><span>Notes</span>
+                  </button>
+                  <button type="button" className={cx('h-more-tile', c.side === 'people' && 'on')} onClick={() => beside('people')}>
+                    <Icon n="users-three" /><span>People ({here.length})</span>
+                  </button>
+                  <button type="button" className={cx('h-more-tile', isSpotlight && 'on')} onClick={() => { if (isSpotlight) { setPinned(null); setLayout('grid'); } else setLayout('spotlight'); closeMore(); }}>
+                    <Icon n="layout" /><span>{isSpotlight ? 'Grid' : 'Spotlight'}</span>
+                  </button>
+                  <button type="button" className="h-more-tile" onClick={() => { copyJoin(); closeMore(); }}>
+                    <Icon n="link" /><span>Copy link</span>
+                  </button>
+                  {navigator.mediaDevices?.getDisplayMedia && (
+                    <button type="button" className={cx('h-more-tile', c.sharing && 'on-ac')} onClick={() => { c.toggleShare(); closeMore(); }}>
+                      <Icon n="monitor-arrow-up" /><span>{c.sharing ? 'Stop share' : 'Share'}</span>
+                    </button>
+                  )}
+                  <button type="button" className="h-more-tile" onClick={() => setMoreSettings(true)}>
+                    <Icon n="gear-six" /><span>Audio & cam</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </>
+      )}
       <footer>
         {(ptt || !c.mic) && (
           <div className={cx('hptt', ptt && 'live')} role="status" aria-live="polite">
@@ -424,7 +541,7 @@ export default function Holler() {
         )}
         <div className="hdock">
           {ctl(() => c.toggleMic(), c.mic ? 'microphone' : 'microphone-slash', c.mic ? 'Mute' : 'Unmute', !c.mic, 'mic')}
-          {ctl(() => c.toggleCam(), c.camOn ? 'video-camera' : 'video-camera-slash', c.camOn ? 'Stop camera' : 'Camera', c.camOn, 'cam')}
+          {ctl(() => c.toggleCam(), c.camOn ? 'video-camera' : 'video-camera-slash', c.camOn ? 'Stop' : 'Camera', c.camOn, 'cam')}
           {navigator.mediaDevices?.getDisplayMedia && ctl(() => c.toggleShare(), 'monitor-arrow-up', c.sharing ? 'Stop' : 'Share', c.sharing, 'shr')}
           {ctl(() => c.toggleHand(), 'hand-waving', c.hand ? 'Lower' : 'Hand', c.hand, 'hnd')}
           {ctl(() => c.toggleCaptions(), 'closed-captioning', 'CC', c.captionsOn, 'cc')}
@@ -438,6 +555,21 @@ export default function Holler() {
           {ctl(() => beside('notes'), 'note-pencil', 'Notes', c.side === 'notes', 'nts')}
           {ctl(() => beside('people'), 'users-three', 'People', c.side === 'people', 'ppl')}
           {ctl(() => setSet(!set), 'gear-six', 'Settings', set, 'set')}
+          <button
+            type="button"
+            className={cx('hc hmore', moreOpen && 'on')}
+            aria-expanded={moreOpen}
+            aria-label="More call controls"
+            onClick={() => { setMoreSettings(false); setMoreOpen((v) => !v); }}
+          >
+            <svg viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+              <circle cx="60" cy="128" r="18" />
+              <circle cx="128" cy="128" r="18" />
+              <circle cx="196" cy="128" r="18" />
+            </svg>
+            <span>More</span>
+            {moreActive && <i className="hm-dot" aria-hidden="true" />}
+          </button>
           {ctl(() => c.leave(), 'phone-disconnect', 'Leave', null, 'lv')}
         </div>
         {set && <Settings onClose={() => setTimeout(() => setSet(false))} />}
