@@ -275,31 +275,53 @@ function ReachLine({ m }) {
     return <div className="rch" key={r.id}><div><strong>{r.why ? `${r.why}. ` : ''}{r.back === 'Not today' ? 'Not back today' : `Back by ${r.back}`}</strong><p>Only you and line managers can see the reason.</p></div>{ring}</div>;
   });
 }
-function MissedHollerCard({ m, g, shut }) {
+function MissedHollerRow({ m, g, shut, hit, inThread, onThread }) {
   const s = useStore();
+  const rowRef = useRef(null);
+  useLayoutEffect(() => { if (hit) rowRef.current?.scrollIntoView({ block: 'center' }); }, [hit]);
   const h = m.holler;
   const forMe = h.to === s.me;
   const byMe = h.from === s.me;
-  const title = forMe
+  const caller = s.person(h.from);
+  const callee = s.person(h.to);
+  const src = h.source_name && g.kind === 'dm' ? ` in ${h.source_name}` : '';
+  const statusLabel = forMe
     ? (h.status === 'declined' ? 'Declined Holler' : 'Missed Holler')
     : byMe
-      ? `${s.first(h.to)} didn’t pick up`
-      : `Missed Holler · ${s.first(h.to)}`;
+      ? (h.status === 'declined' ? 'Not available' : 'No answer')
+      : 'Missed Holler';
   const sub = forMe
-    ? `${s.first(h.from)} tried to holler you${h.source_name && g.kind === 'dm' ? ` in ${h.source_name}` : ''} · ${stamp(m.at)}`
-    : `${s.first(h.from)} tried to holler ${s.first(h.to)} · ${stamp(m.at)}`;
+    ? (h.status === 'declined'
+      ? <>You declined <strong>{caller.name}</strong>’s Holler{src}</>
+      : <><strong>{caller.name}</strong> tried to holler you{src}</>)
+    : byMe
+      ? <><strong>{callee.name}</strong> didn’t pick up{src}</>
+      : <><strong>{caller.name}</strong> tried to holler <strong>{callee.name}</strong></>;
   return (
-    <div className="m-holler-card" role="status">
-      <div className="m-hc-ic" aria-hidden="true"><Icon n="phone-disconnect" /></div>
-      <div className="m-hc-body">
-        <strong>{title}</strong>
-        <span>{sub}</span>
+    <div ref={rowRef} className={cx('m-call', forMe && 'is-missed', byMe && 'is-out', hit && 'hit')} role="status">
+      <div className="m-call-av">
+        <Av p={caller} size={38} status={false} />
+        <span className="m-call-badge" aria-hidden="true"><Icon n="phone-disconnect" /></span>
+      </div>
+      <div className="m-call-copy">
+        <div className="m-call-top">
+          <span className="m-call-label">{statusLabel}</span>
+          <Time at={m.at} className="m-call-time num" />
+        </div>
+        <p className="m-call-sub">{sub}</p>
       </div>
       {!shut && (
-        <button type="button" className={cx('btn m-hc-btn', forMe && 'orange')} onClick={() => s.call.join(g)}>
-          <Icon n="headphones" />
-          <span>{forMe ? 'Holler back' : 'Call again'}</span>
-        </button>
+        <div className="m-call-acts">
+          {!inThread && g.kind !== 'dm' && (
+            <button type="button" className="btn m-call-rep" aria-label="Reply in thread" title="Reply in thread" onClick={onThread}>
+              <Icon n="chat-teardrop-text" />
+            </button>
+          )}
+          <button type="button" className={cx('btn m-call-cta', forMe && 'orange')} onClick={() => s.call.join(g)}>
+            <Icon n="headphones" />
+            <span>{forMe ? 'Holler back' : 'Call again'}</span>
+          </button>
+        </div>
       )}
     </div>
   );
@@ -325,11 +347,13 @@ export function Message({ m, before, g, inThread, hit, onQuote, isLastMineDm }) 
     t.focus(); t.setSelectionRange(t.value.length, t.value.length);
   }, [editing]);
   if (m.event) return <p className="sysl"><EventText x={m.x} /></p>;
+  const thread = () => nav.setPanel({ thread: m.p || m.id });
+  const shut = !!g.closed;
+  if (!m.gone && m.holler) return <MissedHollerRow m={m} g={g} shut={shut} hit={hit} inThread={inThread} onThread={thread} />;
   const more = before && !before.event && !before.gone && !before.holler && !m.holler && before.u === m.u && !before.urgent && !m.urgent && !m.gone && !m.reply_to && !m.fwd && !m.pinned && gap(before.at, m.at) && iso(before.at) === iso(m.at);
-  const p = s.person(m.u), shut = !!g.closed, can = !m.state && !m.gone && !shut;
+  const p = s.person(m.u), can = !m.state && !m.gone && !shut;
   const canEdit = can && m.u === s.me && !m.poll && !m.holler && (Date.now() + s.skew - new Date(m.at).getTime() < 3600e3);
   const isSaved = s.savedIds?.has(m.id);
-  const thread = () => nav.setPanel({ thread: m.p || m.id });
   const react = (e) => { setPick(false); setSheet(false); s.react(m, e); };
   const copy = () => { setSheet(false); navigator.clipboard?.writeText(s.decode(m.x)).then(() => s.say('Copied')); };
   const copyLink = () => {
@@ -420,7 +444,7 @@ export function Message({ m, before, g, inThread, hit, onQuote, isLastMineDm }) 
               <button className="btn dark" disabled={saving || (!draft.trim() && !(m.files && m.files.length))}>{saving ? 'Saving…' : 'Save'}</button>
             </div>
           </form>
-        ) : m.gone ? <div className="body gone">Message deleted</div> : m.holler ? <MissedHollerCard m={m} g={g} shut={shut} /> : m.x && <div className="body">{more && hasTag && <span className="m-tag-badge m-tag-inline">{hasMyTag ? 'Tagged you' : 'Tagged'}</span>}<Rich x={m.x} highlights={msgHlThreads} onHighlightClick={(th) => setOpenHlAnchor(th.anchor)} />{more && m.edited && <span className="ed"> (edited)</span>}</div>}
+        ) : m.gone ? <div className="body gone">Message deleted</div> : m.x && <div className="body">{more && hasTag && <span className="m-tag-badge m-tag-inline">{hasMyTag ? 'Tagged you' : 'Tagged'}</span>}<Rich x={m.x} highlights={msgHlThreads} onHighlightClick={(th) => setOpenHlAnchor(th.anchor)} />{more && m.edited && <span className="ed"> (edited)</span>}</div>}
         {!m.gone && m.poll && <PollCard m={m} shut={shut} />}
         {!m.gone && m.x && <ChatUnfurl x={m.x} />}
         {!m.gone && <ReachLine m={m} />}

@@ -29,7 +29,13 @@ function Entry({ x, replying, setReplying }) {
         <p className="wh">{x.kind === 'urgent' && <span className="urg">Urgent</span>}{people.map((u, i) => <span key={u}>{i > 0 && (i === people.length - 1 ? ' and ' : ', ')}<button type="button" className="nm" onClick={() => nav.person(u)}><strong>{many ? s.first(u) : s.person(u).name}</strong></button></span>)} {did}{x.kind !== 'dm' && <> <b>{g.name}</b></>}<Time at={x.at} /></p>
         <button type="button" className="op" onClick={open} aria-label={`Open in ${s.title(g)}`}>
           {!x.done && x.on && ctx(<>You: <Rich x={x.on} links={false} /></>)}{!x.done && x.before && ctx(<Rich x={x.before} links={false} />)}
-          {x.two && !x.done ? x.two.map((r, i) => <span className="tz" key={i}>{s.first(r.u)}: <Rich x={r.x} links={false} /></span>) : say.x ? <span className="tz"><Rich x={say.x} links={false} /></span> : null}
+          {say.holler ? (
+            <span className="tz ac-call-sub"><Icon n="phone-disconnect" />{say.holler.status === 'declined' ? 'Declined · Tap Holler back when free' : 'No answer · Tap Holler back to reconnect'}</span>
+          ) : (
+            <>
+              {x.two && !x.done ? x.two.map((r, i) => <span className="tz" key={i}>{s.first(r.u)}: <Rich x={r.x} links={false} /></span>) : say.x ? <span className="tz"><Rich x={say.x} links={false} /></span> : null}
+            </>
+          )}
           {say.files && !x.done && say.files.slice(0, 3).map((f, i) => <span className="fn" key={i}><Icon n={KIND_ICON[f.kind] || 'file-text'} /><span className="trunc">{f.name}</span></span>)}
           {say.files && x.done && !say.x && <span className="tz">{say.files.map((f) => f.name).join(', ')}</span>}
         </button>
