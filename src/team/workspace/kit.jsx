@@ -158,6 +158,54 @@ export function HighlightedText({ text, threads = [], onSelect }) {
   return paintHighlights(text, open, onSelect, 'ht');
 }
 
+const INLINE_MD = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|(?<!\*)\*([^*\n]+)\*(?!\*)|\[([^\]\n]+)\]\(((?:https?:\/\/|\/)[^\s)]+)\)/g;
+
+function renderInlineRich(seg, { s, links, highlights, onHighlightClick, keyPrefix }) {
+  const out = [];
+  let at = 0, i = 0;
+  for (const m of seg.matchAll(TOKENS)) {
+    const from = m.index + (m[2]?.length || 0);
+    if (from > at) out.push(<span key={`${keyPrefix}-t-${i}`}>{paintHighlights(seg.slice(at, from), highlights, onHighlightClick, `${keyPrefix}-h-${i}`)}</span>);
+    if (m[1]) {
+      const p = s.person(m[1]);
+      out.push(<span key={`${keyPrefix}-m-${i}`} className={cx('tag', m[1] === s.me && 'mine')}>@{p.name}</span>);
+    } else if (m[3]) {
+      out.push(<span key={`${keyPrefix}-all-${i}`} className="tag mine">@all</span>);
+    } else if (!links) {
+      out.push(m[4]);
+    } else {
+      const teamArea = teamLinkLabel(m[4]);
+      out.push(teamArea
+        ? <a key={`${keyPrefix}-u-${i}`} className="team-chip" href={m[4]} target="_blank" rel="noopener noreferrer"><i aria-hidden="true" /><strong>{teamArea}</strong><span>Open in /team ↗</span></a>
+        : <a key={`${keyPrefix}-u-${i}`} href={m[4]} target="_blank" rel="noopener noreferrer">{m[4].replace(/^https?:\/\/(www\.)?/, '')}</a>);
+    }
+    at = m.index + m[0].length; i++;
+  }
+  if (at < seg.length) out.push(<span key={`${keyPrefix}-end`}>{paintHighlights(seg.slice(at), highlights, onHighlightClick, `${keyPrefix}-hend`)}</span>);
+  return out;
+}
+
+function renderMarkdownLine(text, opts, keyPrefix) {
+  if (!text) return null;
+  const out = [];
+  let at = 0, i = 0;
+  for (const m of text.matchAll(INLINE_MD)) {
+    if (m.index > at) out.push(...renderInlineRich(text.slice(at, m.index), { ...opts, keyPrefix: `${keyPrefix}-p${i}` }));
+    if (m[1] !== undefined) out.push(<code key={`${keyPrefix}-c${i}`} className="md-code">{m[1]}</code>);
+    else if (m[2] !== undefined) out.push(<strong key={`${keyPrefix}-b${i}`}>{renderInlineRich(m[2], { ...opts, keyPrefix: `${keyPrefix}-b${i}` })}</strong>);
+    else if (m[3] !== undefined) out.push(<del key={`${keyPrefix}-s${i}`}>{renderInlineRich(m[3], { ...opts, keyPrefix: `${keyPrefix}-s${i}` })}</del>);
+    else if (m[4] !== undefined) out.push(<em key={`${keyPrefix}-i${i}`}>{renderInlineRich(m[4], { ...opts, keyPrefix: `${keyPrefix}-i${i}` })}</em>);
+    else if (m[5] !== undefined) {
+      out.push(opts.links
+        ? <a key={`${keyPrefix}-a${i}`} href={m[6]} className="md-link" target={m[6].startsWith('/') ? undefined : '_blank'} rel={m[6].startsWith('/') ? undefined : 'noopener noreferrer'}>{m[5]}</a>
+        : m[5]);
+    }
+    at = m.index + m[0].length; i++;
+  }
+  if (at < text.length) out.push(...renderInlineRich(text.slice(at), { ...opts, keyPrefix: `${keyPrefix}-tail` }));
+  return out;
+}
+
 export function Rich({ x, links = true, highlights = [], onHighlightClick }) {
   const s = useStore();
   const raw = String(x || '');
@@ -171,28 +219,48 @@ export function Rich({ x, links = true, highlights = [], onHighlightClick }) {
     }, raw)
     : raw;
 
-  const out = [];
-  let at = 0, i = 0;
-  for (const m of text.matchAll(TOKENS)) {
-    const from = m.index + (m[2]?.length || 0);
-    if (from > at) out.push(<span key={`t-${i}`}>{paintHighlights(text.slice(at, from), highlights, onHighlightClick, `h-${i}`)}</span>);
-    if (m[1]) {
-      const p = s.person(m[1]);
-      out.push(<span key={i} className={cx('tag', m[1] === s.me && 'mine')}>@{p.name}</span>);
-    } else if (m[3]) {
-      out.push(<span key={i} className="tag mine">@all</span>);
-    } else if (!links) {
-      out.push(m[4]);
-    } else {
-      const teamArea = teamLinkLabel(m[4]);
-      out.push(teamArea
-        ? <a key={i} className="team-chip" href={m[4]} target="_blank" rel="noopener noreferrer"><i aria-hidden="true" /><strong>{teamArea}</strong><span>Open in /team ↗</span></a>
-        : <a key={i} href={m[4]} target="_blank" rel="noopener noreferrer">{m[4].replace(/^https?:\/\/(www\.)?/, '')}</a>);
+  const opts = { s, links, highlights, onHighlightClick };
+  // Compact plain rendering (Activity rows, quotes, delete dialogs)
+  if (!links) return renderMarkdownLine(text.replace(/```[\s\S]*?```/g, (cb) => cb.replace(/```/g, '').trim()), opts, 'c');
+
+  // Split out fenced code blocks ```...```
+  const chunks = text.split(/(```[\s\S]*?```)/g);
+  const nodes = [];
+  chunks.forEach((chunk, ci) => {
+    if (!chunk) return;
+    if (chunk.startsWith('```') && chunk.endsWith('```') && chunk.length >= 6) {
+      const code = chunk.slice(3, -3).replace(/^[a-z0-9_-]+\n/i, '').replace(/^\n/, '').replace(/\n$/, '');
+      nodes.push(<pre key={`pre-${ci}`} className="md-pre"><code>{code}</code></pre>);
+      return;
     }
-    at = m.index + m[0].length; i++;
-  }
-  if (at < text.length) out.push(<span key="t-end">{paintHighlights(text.slice(at), highlights, onHighlightClick, 'h-end')}</span>);
-  return out;
+    const lines = chunk.split('\n');
+    let li = 0;
+    while (li < lines.length) {
+      const line = lines[li];
+      if (/^>\s?/.test(line)) {
+        const qLines = [];
+        while (li < lines.length && /^>\s?/.test(lines[li])) { qLines.push(lines[li].replace(/^>\s?/, '')); li++; }
+        nodes.push(<blockquote key={`bq-${ci}-${li}`} className="md-bq">{qLines.map((ql, qi) => <div key={qi}>{renderMarkdownLine(ql, opts, `bq-${ci}-${li}-${qi}`)}</div>)}</blockquote>);
+        continue;
+      }
+      if (/^[-*]\s+/.test(line)) {
+        const items = [];
+        while (li < lines.length && /^[-*]\s+/.test(lines[li])) { items.push(lines[li].replace(/^[-*]\s+/, '')); li++; }
+        nodes.push(<ul key={`ul-${ci}-${li}`} className="md-ul">{items.map((it, ii) => <li key={ii}>{renderMarkdownLine(it, opts, `ul-${ci}-${li}-${ii}`)}</li>)}</ul>);
+        continue;
+      }
+      if (/^\d+\.\s+/.test(line)) {
+        const items = [];
+        while (li < lines.length && /^\d+\.\s+/.test(lines[li])) { items.push(lines[li].replace(/^\d+\.\s+/, '')); li++; }
+        nodes.push(<ol key={`ol-${ci}-${li}`} className="md-ol">{items.map((it, ii) => <li key={ii}>{renderMarkdownLine(it, opts, `ol-${ci}-${li}-${ii}`)}</li>)}</ol>);
+        continue;
+      }
+      if (line === '' && (li === 0 || li === lines.length - 1)) { li++; continue; }
+      nodes.push(<span key={`ln-${ci}-${li}`}>{renderMarkdownLine(line, opts, `ln-${ci}-${li}`)}{li < lines.length - 1 && !/^([>*\-]|\d+\.)\s/.test(lines[li + 1]) && <br />}</span>);
+      li++;
+    }
+  });
+  return nodes;
 }
 export const linksIn = (x) => x.match(/https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]’']/g) || [];
 

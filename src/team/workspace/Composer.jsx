@@ -1,14 +1,40 @@
-// The message box: text, tags, emoji, files, voice notes, urgent, and a line that says who it will reach before it is sent.
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { Av, EMOJI, Icon, addDays, cx, iso, list, resting, secs, some, useAway, useStore } from './kit.jsx';
+// The message box: rich formatting, slash commands (/task, /poll, /holler, /remind, /doc),
+// @tags & reminders, quote-reply, schedule send, files, links, emoji, voice notes, urgent.
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Popover } from '@base-ui/react/popover';
+import { Av, EMOJI, Icon, Rich, addDays, cx, iso, list, resting, secs, some, useAway, useStore } from './kit.jsx';
 import { KIND_ICON, MAX_MB, about, add, googlePreviewUrl, linkCard, record } from './files.js';
-import { MessageRemindPanel, formatRemindShort, remindWhoLabel } from './TaskCells.jsx';
+import { MessageRemindPanel, buildCalendarMonth, formatRemindShort, formatTime12, remindWhoLabel, shortDate } from './TaskCells.jsx';
+import { NewTaskDialog } from './Tasks.jsx';
+import { ScheduleHollerModal } from './ScheduleHoller.jsx';
 
 const PICK = [
   ['remind', 'bell', 'Set a reminder', 'Remind me or us at a chosen time'],
-  ['image/*,video/*', 'image', 'Photos and videos', 'Choose as many as you like'], ['audio/*', 'music-notes', 'Audio', 'Music, interviews, voice recordings'],
-  ['', 'file-text', 'Documents', 'PDF, Word, Excel and any other file'], ['link', 'google-drive-logo', 'Google Drive or a link', 'Share a Doc, Sheet, folder or web page'],
-  ['camera', 'camera', 'Take a photo', 'Opens your camera']];
+  ['poll', 'chart-bar', 'Create a poll', 'Quick team vote right in this chat'],
+  ['image/*,video/*', 'image', 'Photos and videos', 'Choose as many as you like'],
+  ['audio/*', 'music-notes', 'Audio', 'Music, interviews, voice recordings'],
+  ['', 'file-text', 'Documents', 'PDF, Word, Excel and any other file'],
+  ['link', 'google-drive-logo', 'Google Drive or a link', 'Share a Doc, Sheet, folder or web page'],
+  ['camera', 'camera', 'Take a photo', 'Opens your camera'],
+];
+
+const SLASH_CMDS = [
+  { id: 'task', ic: 'check-square', title: '/task', desc: 'Create & assign a task linked to this chat' },
+  { id: 'poll', ic: 'chart-bar', title: '/poll', desc: 'Start a live team poll with instant bars' },
+  { id: 'holler', ic: 'headphones', title: '/holler', desc: 'Start a Holler or schedule one ahead' },
+  { id: 'remind', ic: 'bell', title: '/remind', desc: 'Attach a reminder to this message' },
+  { id: 'doc', ic: 'file-text', title: '/doc', desc: 'Link a Playbook or Project doc here' },
+];
+
+const SCHED_SLOTS = [];
+for (let h = 7; h <= 22; h++) for (const m of [0, 30]) SCHED_SLOTS.push(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`);
+
+function nextWeekdayMonday(baseYmd) {
+  const d = new Date(`${baseYmd}T12:00:00Z`);
+  const dow = d.getUTCDay(); // 0=Sun..6=Sat
+  const delta = dow === 0 ? 1 : 8 - dow;
+  return addDays(baseYmd, delta);
+}
 
 // who hears about a message, in words
 function Reach({ g, text, urgent, thread }) {
@@ -29,7 +55,133 @@ export function EmojiPop({ onPick, onClose, className }) {
   return <div ref={ref} className={cx('pop emo', className)} role="group" aria-label="Emoji">{EMOJI.map((e) => <button key={e} type="button" onClick={() => onPick(e)} aria-label={e}>{e}</button>)}</div>;
 }
 
-export default function Composer({ g, parent = null, label, onSent, focus }) {
+// Custom Schedule Send Popover (zero native date/time inputs)
+function ScheduleSendPop({ onSchedule, onClose }) {
+  const today = iso();
+  const tomorrow = addDays(today, 1);
+  const monday = nextWeekdayMonday(today);
+  const [mode, setMode] = useState('presets'); // presets | custom
+  const [date, setDate] = useState(tomorrow);
+  const [time, setTime] = useState('09:00');
+  const [ym, setYm] = useState(() => ({ y: Number(tomorrow.slice(0, 4)), m: Number(tomorrow.slice(5, 7)) - 1 }));
+  const cal = useMemo(() => buildCalendarMonth(ym.y, ym.m), [ym.y, ym.m]);
+  const shift = (delta) => setYm((p) => { const d = new Date(Date.UTC(p.y, p.m + delta, 1)); return { y: d.getUTCFullYear(), m: d.getUTCMonth() }; });
+  const pickPreset = (isoStr, lbl) => { onSchedule(isoStr, lbl); onClose(); };
+  const presets = [
+    { label: 'In 2 hours', sub: formatRemindShort(new Date(Date.now() + 2 * 3600e3).toISOString()), at: new Date(Date.now() + 2 * 3600e3).toISOString() },
+    { label: 'Tomorrow morning', sub: `${shortDate(tomorrow)}, 9:00 am`, at: new Date(`${tomorrow}T09:00:00+01:00`).toISOString() },
+    { label: 'Next Monday', sub: `${shortDate(monday)}, 9:00 am`, at: new Date(`${monday}T09:00:00+01:00`).toISOString() },
+  ];
+  const submitCustom = () => {
+    const dt = new Date(`${date}T${time}:00+01:00`);
+    if (Number.isNaN(dt.getTime()) || dt.getTime() < Date.now() + 60e3) return;
+    onSchedule(dt.toISOString(), `${shortDate(date)}, ${formatTime12(time)}`);
+    onClose();
+  };
+  return (
+    <div className="vsch-pop">
+      <div className="vt-pop-head">Schedule send (WAT)</div>
+      {mode === 'presets' ? (
+        <>
+          {presets.map((pr) => (
+            <button key={pr.label} type="button" className="vt-pop-item vsch-pre" onClick={() => pickPreset(pr.at, pr.sub)}>
+              <Icon n="clock" className="vt-at-ic" />
+              <span>{pr.label}</span>
+              <small className="num">{pr.sub}</small>
+            </button>
+          ))}
+          <div className="vt-pop-div" />
+          <button type="button" className="vt-pop-item" onClick={() => setMode('custom')}>
+            <Icon n="calendar" className="vt-at-ic" />
+            <span>Custom date &amp; time…</span>
+            <Icon n="caret-right" className="vt-pop-ck" />
+          </button>
+        </>
+      ) : (
+        <div className="vsch-custom">
+          <div className="vt-cal-head">
+            <button type="button" className="vt-ic-btn" aria-label="Previous month" onClick={() => shift(-1)}><Icon n="caret-left" /></button>
+            <strong>{cal.label}</strong>
+            <button type="button" className="vt-ic-btn" aria-label="Next month" onClick={() => shift(1)}><Icon n="caret-right" /></button>
+          </div>
+          <div className="vt-cal-dow">{['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) => <span key={d}>{d}</span>)}</div>
+          <div className="vt-cal-grid">
+            {cal.cells.map((c) => (
+              <button key={c.ymd} type="button" disabled={c.ymd < today} className={cx('vt-cal-day num', !c.cur && 'out', c.ymd === today && 'today', c.ymd === date && 'on')} onClick={() => setDate(c.ymd)}>{c.day}</button>
+            ))}
+          </div>
+          <div className="vsch-times">
+            {['08:00', '09:00', '10:00', '12:00', '14:00', '16:00', '18:00', '20:00'].map((sl) => (
+              <button key={sl} type="button" className={cx('vsch-t num', time === sl && 'on')} onClick={() => setTime(sl)}>{formatTime12(sl)}</button>
+            ))}
+          </div>
+          <div className="vsch-acts">
+            <button type="button" className="btn" onClick={() => setMode('presets')}>Back</button>
+            <button type="button" className="btn orange" onClick={submitCustom}>Schedule · {shortDate(date)}, {formatTime12(time)}</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Inline Poll Builder inside Composer
+function PollBuilder({ onCancel, onSend }) {
+  const [question, setQuestion] = useState('');
+  const [opts, setOpts] = useState(['', '']);
+  const [multi, setMulti] = useState(false);
+  const clean = opts.map((x) => x.trim()).filter(Boolean);
+  const ok = question.trim().length > 0 && clean.length >= 2;
+  return (
+    <div className="vp-poll-build" role="group" aria-label="Create a poll">
+      <div className="vp-pb-head">
+        <span><Icon n="chart-bar" /> Create a poll</span>
+        <button type="button" className="x" aria-label="Cancel poll" onClick={onCancel}><Icon n="x" /></button>
+      </div>
+      <input className="inp" autoFocus maxLength={240} placeholder="Ask a question…" value={question} onChange={(e) => setQuestion(e.target.value)} />
+      <div className="vp-pb-opts">
+        {opts.map((o, i) => (
+          <div key={i} className="vp-pb-opt">
+            <input className="inp" maxLength={120} placeholder={`Option ${i + 1}`} value={o} onChange={(e) => setOpts(opts.map((x, j) => (j === i ? e.target.value : x)))} />
+            {opts.length > 2 && <button type="button" className="vt-ic-btn" aria-label="Remove option" onClick={() => setOpts(opts.filter((_, j) => j !== i))}><Icon n="x" /></button>}
+          </div>
+        ))}
+      </div>
+      <div className="vp-pb-foot">
+        {opts.length < 6 && <button type="button" className="btn" onClick={() => setOpts([...opts, ''])}><Icon n="plus" /> Add option</button>}
+        <label className="vp-pb-chk"><input type="checkbox" checked={multi} onChange={(e) => setMulti(e.target.checked)} /> Allow multiple</label>
+        <div className="vp-pb-sp" />
+        <button type="button" className="btn" onClick={onCancel}>Cancel</button>
+        <button type="button" className="btn orange" disabled={!ok} onClick={() => onSend({ question: question.trim(), options: clean, multi })}>Send poll</button>
+      </div>
+    </div>
+  );
+}
+
+// Inline Doc Picker for /doc command
+function DocPicker({ g, onPick, onClose }) {
+  const s = useStore();
+  const [q, setQ] = useState('');
+  const ref = useAway(true, onClose);
+  const pages = (s.pages || []).filter((p) => !p.archived && p.kind !== 'db' && (!q.trim() || (p.title || '').toLowerCase().includes(q.trim().toLowerCase()))).slice(0, 8);
+  return (
+    <div ref={ref} className="pop v-doc-pop" role="listbox" aria-label="Link a document">
+      <input className="inp" autoFocus placeholder="Search Playbook & Docs…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="v-doc-list">
+        {pages.map((p) => (
+          <button key={p.id} type="button" className="vt-pop-item" onClick={() => onPick(p)}>
+            <Icon n="file-text" />
+            <span className="trunc">{p.title || 'Untitled'}</span>
+            <small className="trunc">{p.group_id && s.groups[p.group_id] ? s.groups[p.group_id].name : p.scope}</small>
+          </button>
+        ))}
+        {!pages.length && <p className="v-at-empty">No docs match “{q}”</p>}
+      </div>
+    </div>
+  );
+}
+
+export default function Composer({ g, parent = null, label, onSent, focus, replyTo = null, onClearReply }) {
   const s = useStore();
   const key = parent || g.id;
   const box = (s.drafts[key] ||= { text: '', files: [], reminders: [] });
@@ -39,17 +191,23 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
   const changed = () => alive.current && redraw();
   const ta = useRef(null), form = useRef(null);
   const [urgent, setUrgent] = useState(false);
-  const [menu, setMenu] = useState(null); // add | emoji | remind
-  const [link, setLink] = useState(null); // { url, name, rename, loading, meta, err }
+  const [fmtOpen, setFmtOpen] = useState(false);
+  const [menu, setMenu] = useState(null); // add | emoji | remind | doc
+  const [schedOpen, setSchedOpen] = useState(false);
+  const [pollOpen, setPollOpen] = useState(false);
+  const [taskOpen, setTaskOpen] = useState(false);
+  const [hollerOpen, setHollerOpen] = useState(false);
+  const [link, setLink] = useState(null);
   const linkReq = useRef(0);
   const [bad, setBad] = useState('');
   const [rec, setRec] = useState(null);
   const stop = useRef(null);
   const [at, setAt] = useState(null); // {q, i, custom}
+  const [slash, setSlash] = useState(null); // {q, i}
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; stop.current?.(false); }; }, []);
-  useLayoutEffect(() => { const t = ta.current; if (!t) return; t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; }, [box.text, !!rec]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (focus && matchMedia('(hover:hover)').matches) ta.current?.focus({ preventScroll: true }); }, [focus]);
+  useLayoutEffect(() => { const t = ta.current; if (!t) return; t.style.height = 'auto'; t.style.height = `${Math.min(260, t.scrollHeight)}px`; }, [box.text, !!rec]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if ((focus || replyTo) && matchMedia('(hover:hover)').matches) ta.current?.focus({ preventScroll: true }); }, [focus, replyTo?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const busy = box.files.filter((x) => !x.done), failed = box.files.some((x) => x.failed);
   const ready = (box.text.trim() || box.files.length) && !busy.length && !rec;
@@ -60,29 +218,65 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
   const ql = (at?.q || '').toLowerCase();
   const today = iso();
   const quickDates = at ? [
-    { kind: 'remind', id: '2h', title: 'Remind in 2 hours', sub: formatRemindShort(new Date(Date.now() + 120 * 60e3).toISOString()), remind_at: new Date(Date.now() + 120 * 60e3).toISOString(), tag: '@Remind in 2h', kw: 'remind today later 2h hours time' },
-    { kind: 'remind', id: 'tom', title: 'Remind tomorrow', sub: 'Tomorrow, 9:00 am', remind_at: new Date(`${addDays(today, 1)}T09:00:00+01:00`).toISOString(), tag: '@Remind tomorrow', kw: 'remind tomorrow morning date time' },
+    { kind: 'remind', id: '2h', title: 'Remind in 2 hours', sub: formatRemindShort(new Date(Date.now() + 120 * 60e3).toISOString()), remind_at: new Date(Date.now() + 120 * 60e3).toISOString(), kw: 'remind today later 2h hours time' },
+    { kind: 'remind', id: 'tom', title: 'Remind tomorrow', sub: 'Tomorrow, 9:00 am', remind_at: new Date(`${addDays(today, 1)}T09:00:00+01:00`).toISOString(), kw: 'remind tomorrow morning date time' },
     { kind: 'custom', id: 'pick', title: 'Remind · Pick date, time & who…', sub: 'Just me or Remind us', kw: 'remind date time calendar schedule us me' },
   ].filter((d) => !ql || d.kw.includes(ql) || d.title.toLowerCase().includes(ql)) : [];
   const matchedPeople = at
     ? [...people.filter((p) => !ql || p.name.toLowerCase().includes(ql)), ...(g.kind !== 'dm' && 'all'.startsWith(ql) ? ['all'] : [])].slice(0, 6)
     : [];
   const options = at ? [...quickDates, ...matchedPeople.map((p) => (p === 'all' ? { kind: 'all', id: 'all' } : { kind: 'person', id: p.e, p }))] : [];
+  const slashOpts = slash ? SLASH_CMDS.filter((c) => !slash.q || c.id.includes(slash.q.toLowerCase()) || c.desc.toLowerCase().includes(slash.q.toLowerCase())) : [];
+
   const look = () => {
-    const t = ta.current, m = t.value.slice(0, t.selectionStart).match(/(?:^|\s)@([\p{L}\p{M}0-9 '’-]{0,30})$/u);
-    setAt((was) => (m ? { q: m[1], i: was?.q === m[1] ? was.i : 0, custom: false } : null));
+    const t = ta.current;
+    if (!t) return;
+    const before = t.value.slice(0, t.selectionStart);
+    const mAt = before.match(/(?:^|\s)@([\p{L}\p{M}0-9 '’-]{0,30})$/u);
+    if (mAt) {
+      setSlash(null);
+      setAt((was) => ({ q: mAt[1], i: was?.q === mAt[1] ? was.i : 0, custom: false }));
+      return;
+    }
+    setAt(null);
+    const mSl = before.match(/(?:^|\n)\/([a-z0-9]{0,16})$/i);
+    setSlash((was) => (mSl ? { q: mSl[1], i: was?.q === mSl[1] ? was.i : 0 } : null));
   };
   const insert = (text, cut = 0) => {
-    const t = ta.current, a = t.selectionStart ?? box.text.length, b = t.selectionEnd ?? a;
-    const head = box.text.slice(0, a - cut) + text;
+    const t = ta.current, a = t?.selectionStart ?? box.text.length, b = t?.selectionEnd ?? a;
+    const head = box.text.slice(0, Math.max(0, a - cut)) + text;
     write(head + box.text.slice(b));
-    requestAnimationFrame(() => { t.focus(); t.setSelectionRange(head.length, head.length); });
+    requestAnimationFrame(() => { t?.focus(); t?.setSelectionRange(head.length, head.length); });
   };
-  const addPendingReminder = ({ remind_at, label, recipients, note }) => {
+  const wrapSel = (pre, post = pre, placeholder = '') => {
+    const t = ta.current;
+    if (!t) return;
+    const a = t.selectionStart ?? box.text.length, b = t.selectionEnd ?? a;
+    const sel = box.text.slice(a, b) || placeholder;
+    const next = box.text.slice(0, a) + pre + sel + post + box.text.slice(b);
+    write(next);
+    requestAnimationFrame(() => {
+      t.focus();
+      t.setSelectionRange(a + pre.length, a + pre.length + sel.length);
+    });
+  };
+  const prefixLines = (prefix) => {
+    const t = ta.current;
+    if (!t) return;
+    const a = t.selectionStart ?? box.text.length, b = t.selectionEnd ?? a;
+    const lineStart = box.text.lastIndexOf('\n', a - 1) + 1;
+    const lineEndIdx = box.text.indexOf('\n', b);
+    const lineEnd = lineEndIdx < 0 ? box.text.length : lineEndIdx;
+    const block = box.text.slice(lineStart, lineEnd);
+    const nextBlock = block.split('\n').map((l, i) => (prefix === '1. ' ? `${i + 1}. ${l.replace(/^\d+\.\s+/, '')}` : `${prefix}${l}`)).join('\n');
+    write(box.text.slice(0, lineStart) + nextBlock + box.text.slice(lineEnd));
+    requestAnimationFrame(() => { t.focus(); t.setSelectionRange(lineStart + nextBlock.length, lineStart + nextBlock.length); });
+  };
+  const addPendingReminder = ({ remind_at, label: rl, recipients, note }) => {
     box.reminders.push({
       id: crypto.randomUUID(),
       remind_at,
-      label: label || formatRemindShort(remind_at),
+      label: rl || formatRemindShort(remind_at),
       recipients: Array.isArray(recipients) && recipients.length ? recipients : [s.me],
       note: note || '',
     });
@@ -90,26 +284,24 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
   };
   const pickAtOption = (opt) => {
     if (!opt) return;
-    if (opt.kind === 'person') {
-      insert(`@${opt.p.name} `, (at?.q?.length || 0) + 1);
-      setAt(null);
-    } else if (opt.kind === 'all') {
-      insert('@all ', (at?.q?.length || 0) + 1);
-      setAt(null);
-    } else if (opt.kind === 'remind') {
-      addPendingReminder({ remind_at: opt.remind_at, label: opt.sub, recipients: [s.me], note: '' });
-      insert('', (at?.q?.length || 0) + 1);
-      setAt(null);
-    } else if (opt.kind === 'custom') {
-      setAt((cur) => (cur ? { ...cur, custom: true } : { q: '', i: 0, custom: true }));
-    }
+    if (opt.kind === 'person') { insert(`@${opt.p.name} `, (at?.q?.length || 0) + 1); setAt(null); }
+    else if (opt.kind === 'all') { insert('@all ', (at?.q?.length || 0) + 1); setAt(null); }
+    else if (opt.kind === 'remind') { addPendingReminder({ remind_at: opt.remind_at, label: opt.sub, recipients: [s.me], note: '' }); insert('', (at?.q?.length || 0) + 1); setAt(null); }
+    else if (opt.kind === 'custom') setAt((cur) => (cur ? { ...cur, custom: true } : { q: '', i: 0, custom: true }));
+  };
+  const runSlash = (id, clearSlash = true) => {
+    if (clearSlash && slash) insert('', (slash.q?.length || 0) + 1);
+    setSlash(null); setMenu(null);
+    if (id === 'poll') setPollOpen(true);
+    else if (id === 'task') setTaskOpen(true);
+    else if (id === 'holler') setHollerOpen(true);
+    else if (id === 'remind') setMenu('remind');
+    else if (id === 'doc') setMenu('doc');
   };
   const pickCustomAtReminder = (payload) => {
     addPendingReminder(payload);
     if (at) insert('', (at.q?.length || 0) + 1);
-    setAt(null);
-    setMenu(null);
-    ta.current?.focus();
+    setAt(null); setMenu(null); ta.current?.focus();
   };
 
   const take = (files) => {
@@ -122,6 +314,7 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
   const choose = (kind) => {
     setMenu(null);
     if (kind === 'remind') { setAt(null); setMenu('remind'); return; }
+    if (kind === 'poll') { setPollOpen(true); return; }
     if (kind === 'link') { setLink({ url: '', name: '', rename: false, loading: false, meta: null, err: '' }); return; }
     const i = document.createElement('input'); i.type = 'file'; i.accept = kind === 'camera' ? 'image/*' : kind;
     if (kind === 'camera') i.capture = 'environment'; else i.multiple = true;
@@ -137,10 +330,7 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
       setLink((cur) => (cur && cur.url.trim() === raw ? { ...cur, loading: true } : cur));
       s.api.preview?.(raw).then((meta) => {
         if (!alive.current || linkReq.current !== id) return;
-        setLink((cur) => {
-          if (!cur || cur.url.trim() !== raw) return cur;
-          return { ...cur, loading: false, meta: meta || null, ...(meta?.private && !cur.name ? { rename: true } : {}) };
-        });
+        setLink((cur) => (cur && cur.url.trim() === raw ? { ...cur, loading: false, meta: meta || null, ...(meta?.private && !cur.name ? { rename: true } : {}) } : cur));
       }).catch(() => {
         if (!alive.current || linkReq.current !== id) return;
         setLink((cur) => (cur && cur.url.trim() === raw ? { ...cur, loading: false, meta: null } : cur));
@@ -157,13 +347,10 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
     const base = linkCard(raw);
     if (!base || box.files.length >= 20) return;
     const item = { id: crypto.randomUUID(), done: false, part: 0.5, fetching: true, file: base, drop() { this.gone = true; } };
-    box.files.push(item);
-    changed();
+    box.files.push(item); changed();
     Promise.resolve(s.api.preview?.(raw)).catch(() => null).then((meta) => {
       if (item.gone) return;
-      item.file = linkCard(raw, '', meta) || base;
-      item.done = true; item.part = 1; item.fetching = false;
-      changed();
+      item.file = linkCard(raw, '', meta) || base; item.done = true; item.part = 1; item.fetching = false; changed();
     });
   };
   const voice = async () => {
@@ -185,17 +372,52 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
     if (!ready) return;
     const files = box.files.map((x) => x.file), text = box.text;
     const pendingRems = [...box.reminders];
-    s.drafts[key] = { text: '', files: [], reminders: [] }; setUrgent(false); setBad(''); setAt(null); setMenu(null);
+    const rTo = replyTo;
+    s.drafts[key] = { text: '', files: [], reminders: [] }; setUrgent(false); setBad(''); setAt(null); setSlash(null); setMenu(null);
+    onClearReply?.();
     redraw(); onSent?.(); ta.current?.focus();
-    const saved = await s.send(g, text, { parent, files, urgent });
+    const saved = await s.send(g, text, { parent, files, urgent, replyTo: rTo });
     if (saved?.id && pendingRems.length) {
-      for (const r of pendingRems) {
-        await s.remindMessage(saved.id, r.remind_at, r.recipients, r.label, r.note);
-      }
+      for (const r of pendingRems) await s.remindMessage(saved.id, r.remind_at, r.recipients, r.label, r.note);
       s.say(pendingRems.length === 1 ? `Reminder set · ${pendingRems[0].label}` : `${pendingRems.length} reminders set`);
     }
   };
+  const sendPoll = async (poll) => {
+    setPollOpen(false);
+    const saved = await s.send(g, box.text.trim(), { parent, replyTo, poll });
+    if (saved?.id) {
+      s.drafts[key] = { text: '', files: [], reminders: [] };
+      onClearReply?.();
+      redraw(); onSent?.();
+    }
+  };
+  const scheduleSend = async (sendAtIso, lbl) => {
+    if (!ready) { s.say('Write a message first'); return; }
+    const files = box.files.map((x) => x.file), text = box.text;
+    const rTo = replyTo;
+    const out = await s.scheduleMessage(g, text, sendAtIso, { parent, replyTo: rTo, files, urgent });
+    if (out) {
+      s.drafts[key] = { text: '', files: [], reminders: [] };
+      setUrgent(false); setBad(''); setAt(null); setSlash(null); setMenu(null);
+      onClearReply?.();
+      redraw();
+      s.say(`Scheduled for ${lbl}`);
+    }
+  };
   const keys = (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'b') { e.preventDefault(); wrapSel('**', '**', 'bold'); return; }
+      if (k === 'i') { e.preventDefault(); wrapSel('*', '*', 'italic'); return; }
+      if (k === 'e') { e.preventDefault(); wrapSel('`', '`', 'code'); return; }
+      if (e.shiftKey && k === 'x') { e.preventDefault(); wrapSel('~~', '~~', 'strike'); return; }
+    }
+    if (slash && slashOpts.length) {
+      const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (d) { e.preventDefault(); setSlash({ ...slash, i: (slash.i + d + slashOpts.length) % slashOpts.length }); return; }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); runSlash(slashOpts[Math.min(slash.i, slashOpts.length - 1)].id); return; }
+      if (e.key === 'Escape') { e.stopPropagation(); setSlash(null); return; }
+    }
     if (at && !at.custom && options.length) {
       const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
       if (d) { e.preventDefault(); setAt({ ...at, i: (at.i + d + options.length) % options.length }); return; }
@@ -203,19 +425,19 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
       if (e.key === 'Escape') { e.stopPropagation(); setAt(null); return; }
     }
     if (at?.custom && e.key === 'Escape') { e.stopPropagation(); setAt(null); return; }
-    // on phones Enter makes a new line, as in every other chat app
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && matchMedia('(hover:hover)').matches) send(e);
   };
-  // files dropped anywhere on the conversation
   useEffect(() => {
     if (parent) return undefined;
-    const main = form.current.closest('.main');
+    const main = form.current?.closest('.main');
+    if (!main) return undefined;
     const on = (e) => { if (![...(e.dataTransfer?.types || [])].includes('Files')) return; e.preventDefault(); main.classList.toggle('drop', e.type === 'dragover'); if (e.type === 'drop') take([...e.dataTransfer.files]); };
     ['dragover', 'drop', 'dragleave'].forEach((t) => main.addEventListener(t, on));
     return () => { main.classList.remove('drop'); ['dragover', 'drop', 'dragleave'].forEach((t) => main.removeEventListener(t, on)); };
   }, [g.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const menuRef = useAway(menu === 'add' || menu === 'remind', () => setMenu(null));
   const atPopRef = useAway(!!at, () => setAt(null));
+  const slashRef = useAway(!!slash, () => setSlash(null));
 
   const pct = busy.length ? Math.round(busy.reduce((t, x) => t + x.part, 0) / busy.length * 100) : 0;
   const activeTags = box.text.includes('@')
@@ -225,19 +447,65 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
     ]
     : [];
   const isTagging = !!at || activeTags.length > 0;
+  const mySched = (s.scheduledMessages || []).filter((x) => x.g === g.id && (parent ? x.p === parent : !x.p));
+
   return (
     <>
+      {mySched.length > 0 && (
+        <div className="vsch-strip" role="status" aria-label="Scheduled messages">
+          {mySched.slice(0, 3).map((sm) => (
+            <div key={sm.id} className="vsch-item">
+              <Icon n="clock" />
+              <span className="trunc"><strong>{formatRemindShort(sm.send_at)}</strong> · {s.decode(sm.x) || `${sm.files?.length || 1} file`}</span>
+              <button type="button" className="vsch-act" onClick={() => s.sendScheduledNow(sm.id)}>Send now</button>
+              <button type="button" className="vsch-act del" onClick={() => s.cancelScheduledMessage(sm.id)}>Cancel</button>
+            </div>
+          ))}
+        </div>
+      )}
       <form ref={form} className={cx('comp', urgent && 'urg', rec !== null && 'rec', isTagging && 'is-tagging')} onSubmit={send}>
+        {replyTo && (
+          <div className="vrep-bar">
+            <Icon n="arrow-bend-up-left" />
+            <div className="trunc">
+              <strong>Replying to {s.first(replyTo.u)}</strong>
+              <span className="trunc">{replyTo.x ? <Rich x={replyTo.x} links={false} /> : `${replyTo.files?.length || 1} file`}</span>
+            </div>
+            <button type="button" className="vt-ic-btn" aria-label="Cancel reply" onClick={onClearReply}><Icon n="x" /></button>
+          </div>
+        )}
+        {fmtOpen && (
+          <div className="vfmt-bar" role="toolbar" aria-label="Text formatting">
+            <button type="button" title="Bold (Ctrl+B)" onClick={() => wrapSel('**', '**', 'bold')}><strong>B</strong></button>
+            <button type="button" title="Italic (Ctrl+I)" onClick={() => wrapSel('*', '*', 'italic')}><em>I</em></button>
+            <button type="button" title="Strikethrough (Ctrl+Shift+X)" onClick={() => wrapSel('~~', '~~', 'strike')}><del>S</del></button>
+            <span className="vfmt-sep" />
+            <button type="button" title="Inline code (Ctrl+E)" onClick={() => wrapSel('`', '`', 'code')}><Icon n="code" /></button>
+            <button type="button" title="Code block" onClick={() => wrapSel('```\n', '\n```', 'code block')}>{'{ }'}</button>
+            <span className="vfmt-sep" />
+            <button type="button" title="Quote" onClick={() => prefixLines('> ')}><Icon n="quotes" /></button>
+            <button type="button" title="Bullet list" onClick={() => prefixLines('- ')}><Icon n="list-bullets" /></button>
+            <button type="button" title="Numbered list" onClick={() => prefixLines('1. ')}><Icon n="list-numbers" /></button>
+            <button type="button" title="Hyperlink" onClick={() => wrapSel('[', '](https://)', 'link text')}><Icon n="link" /></button>
+          </div>
+        )}
+        {pollOpen && <PollBuilder onCancel={() => setPollOpen(false)} onSend={sendPoll} />}
+        {slash && slashOpts.length > 0 && (
+          <div ref={slashRef} className="pop v-slash-pop" role="listbox" aria-label="Slash commands">
+            <div className="v-at-sec">Commands</div>
+            {slashOpts.map((c, idx) => (
+              <button key={c.id} type="button" role="option" aria-selected={idx === slash.i} className={cx('opt', idx === slash.i && 'cur')} onPointerDown={(e) => e.preventDefault()} onClick={() => runSlash(c.id)}>
+                <Icon n={c.ic} className="v-sl-ic" />
+                <strong>{c.title}</strong>
+                <small className="trunc">{c.desc}</small>
+              </button>
+            ))}
+          </div>
+        )}
         {at && (
           <div ref={atPopRef} className={cx('pop ats v-at-pop', at.custom && 'is-cal')} role="listbox" aria-label="Mention someone or set a reminder">
             {at.custom ? (
-              <MessageRemindPanel
-                members={members}
-                showNote={false}
-                submitLabel="Attach reminder"
-                onSubmit={pickCustomAtReminder}
-                onCancel={() => setAt((cur) => (cur ? { ...cur, custom: false } : null))}
-              />
+              <MessageRemindPanel members={members} showNote={false} submitLabel="Attach reminder" onSubmit={pickCustomAtReminder} onCancel={() => setAt((cur) => (cur ? { ...cur, custom: false } : null))} />
             ) : options.length > 0 ? (
               <>
                 {quickDates.length > 0 && (
@@ -268,23 +536,16 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
                   </>
                 )}
               </>
-            ) : (
-              <p className="v-at-empty">No person or reminder matches “@{at.q}”</p>
-            )}
+            ) : <p className="v-at-empty">No person or reminder matches “@{at.q}”</p>}
           </div>
         )}
         {menu === 'add' && <div className="pop adds" ref={menuRef}>{PICK.map(([k, ic, t, d]) => <button key={t} type="button" className={cx('opt', k === 'camera' && 'cam')} onClick={() => choose(k)}><Icon n={ic} /><span>{t}<small>{d}</small></span></button>)}</div>}
         {menu === 'remind' && (
           <div className="pop v-mr-pop" ref={menuRef}>
-            <MessageRemindPanel
-              members={members}
-              showNote={false}
-              submitLabel="Attach reminder"
-              onSubmit={pickCustomAtReminder}
-              onCancel={() => setMenu(null)}
-            />
+            <MessageRemindPanel members={members} showNote={false} submitLabel="Attach reminder" onSubmit={pickCustomAtReminder} onCancel={() => setMenu(null)} />
           </div>
         )}
+        {menu === 'doc' && <DocPicker g={g} onClose={() => setMenu(null)} onPick={(p) => { insert(`[${p.title || 'Untitled'}](/team?view=workspace&v=docs&pg=${p.id}) `); setMenu(null); }} />}
         {menu === 'emoji' && <EmojiPop className="emo-comp" onClose={() => setMenu(null)} onPick={(e) => { insert(e); setMenu(null); }} />}
         {box.reminders.length > 0 && (
           <div className="v-comp-rems">
@@ -337,8 +598,8 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
             {activeTags.map((p) => <span key={p.e} className="v-tagging-pill">@{p.name}</span>)}
           </div>
         )}
-        <textarea ref={ta} data-has-at="1" rows={1} placeholder={label} aria-label={label} value={box.text} maxLength={7000} enterKeyHint="send"
-          onChange={(e) => { write(e.target.value); look(); }} onClick={look} onKeyDown={keys}
+        <textarea ref={ta} data-has-at="1" rows={1} placeholder={`${label}  ·  Type / for commands`} aria-label={label} value={box.text} maxLength={7000} enterKeyHint="send"
+          onChange={(e) => { write(e.target.value); look(); if (e.target.value.trim()) s.sendTyping(g.id); }} onClick={look} onKeyDown={keys}
           onPaste={(e) => {
             const f = [...e.clipboardData.files];
             if (f.length) { e.preventDefault(); take(f); return; }
@@ -347,15 +608,43 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
           }} />
         {rec !== null && <div className="recb"><span className="dot" /><span>Recording</span><span className="num rt">{secs(rec)}</span><button type="button" className="btn" onClick={() => endVoice(false)}>Delete</button><button type="button" className="btn dark" onClick={() => endVoice(true)}>Done</button></div>}
         <div className="bar">
-          <button type="button" aria-label="Add reminder, photos, video, audio or files" title="Add reminder, photos, files or links" aria-expanded={menu === 'add'} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMenu(menu === 'add' ? null : 'add')}><Icon n="plus" /></button>
-          <button type="button" className={cx(isTagging && 'at-on')} aria-label="Mention someone or set a reminder" title="Mention someone or set a reminder (@)" onClick={() => { setMenu(null); const t = ta.current, b = box.text.slice(0, t.selectionStart); insert(`${b && !/\s$/.test(b) ? ' ' : ''}@`); setAt({ q: '', i: 0, custom: false }); }}><Icon n="at" /></button>
+          <button type="button" aria-label="Add reminder, poll, media or files" title="More actions (+)" aria-expanded={menu === 'add'} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMenu(menu === 'add' ? null : 'add')}><Icon n="plus" /></button>
+          <button type="button" className={cx(fmtOpen && 'at-on')} aria-label="Text formatting" aria-pressed={fmtOpen} title="Formatting (Aa)" onClick={() => setFmtOpen(!fmtOpen)}><Icon n="text-aa" /></button>
+          <button type="button" aria-label="Attach file" title="Attach file" onClick={() => choose('')}><Icon n="paperclip" /></button>
+          <button type="button" aria-label="Share Google Drive or link" title="Share Drive or link" onClick={() => choose('link')}><Icon n="google-drive-logo" /></button>
+          <button type="button" className="v-slash-btn" aria-label="Slash commands" title="Commands (/)" onClick={() => { setMenu(null); insert(box.text && !box.text.endsWith('\n') ? '\n/' : '/'); setSlash({ q: '', i: 0 }); }}>/</button>
+          <button type="button" className={cx(isTagging && 'at-on')} aria-label="Mention someone or set a reminder" title="Mention or remind (@)" onClick={() => { setMenu(null); const t = ta.current, b = box.text.slice(0, t.selectionStart); insert(`${b && !/\s$/.test(b) ? ' ' : ''}@`); setAt({ q: '', i: 0, custom: false }); }}><Icon n="at" /></button>
           <button type="button" aria-label="Emoji" title="Emoji" aria-expanded={menu === 'emoji'} onClick={() => setMenu(menu === 'emoji' ? null : 'emoji')}><Icon n="smiley" /></button>
           <button type="button" aria-label="Voice note" title="Voice note" onClick={voice}><Icon n="microphone" /></button>
           {s.manager && g.kind !== 'dm' && !parent && <button type="button" className="mark" aria-pressed={urgent} onClick={() => { setUrgent(!urgent); ta.current?.focus(); }}><span className="sq" />Urgent</button>}
-          <button className={cx('send', ready && 'go')} aria-label="Send"><Icon n="paper-plane-right-fill" /></button>
+          <div className="vsend-split">
+            <button className={cx('send', ready && 'go')} aria-label="Send"><Icon n="paper-plane-right-fill" /></button>
+            <Popover.Root open={schedOpen} onOpenChange={setSchedOpen}>
+              <Popover.Trigger className={cx('vsend-drop', ready && 'go')} disabled={!ready} aria-label="Schedule send" title="Schedule send">
+                <Icon n="caret-down" />
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Positioner side="top" align="end" sideOffset={8} collisionPadding={10} className="vt-pop-pos">
+                  <Popover.Popup className="vt-pop-card vsch-card">
+                    <ScheduleSendPop onSchedule={scheduleSend} onClose={() => setSchedOpen(false)} />
+                  </Popover.Popup>
+                </Popover.Positioner>
+              </Popover.Portal>
+            </Popover.Root>
+          </div>
         </div>
       </form>
       <p className="reach">{busy.length && !failed ? (busy.every((x) => x.fetching) ? 'Loading link preview…' : `Uploading ${busy.length > 1 ? `${busy.length} files` : '1 file'}, ${pct}%. You can send once it is done.`) : <Reach g={g} text={box.text} urgent={urgent} thread={!!parent} />}</p>
+      {taskOpen && (
+        <NewTaskDialog
+          initial={{ title: box.text.trim().slice(0, 120), g: g.kind === 'project' && !g.closed ? g.id : null, who: [s.me] }}
+          onClose={() => setTaskOpen(false)}
+          onCreated={(t) => {
+            s.send(g, `📋 **Task created:** [${t.title}](/team?view=workspace&v=${s.allTasks ? 'tasks' : 'office'}&t=${t.id})`, { parent });
+          }}
+        />
+      )}
+      {hollerOpen && <ScheduleHollerModal defaultGroupId={g.id} onClose={() => setHollerOpen(false)} />}
     </>
   );
 }

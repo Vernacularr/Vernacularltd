@@ -5,7 +5,7 @@ import { Store } from './store.js';
 import { Av, Faces, Icon, NARROW, PHONE, StoreProvider, addDays, cx, is, iso, mins, statusText, useAway, useMedia, useStore, weekday } from './kit.jsx';
 import { Nav, readRoute, routeUrl } from './nav.js';
 import { alertState, later, ready, refresh, turnOff, turnOn } from './alerts.js';
-import Chat, { PeoplePanel, ThreadPanel, closedLine, subOf } from './Chat.jsx';
+import Chat, { PeoplePanel, PinsPanel, ThreadPanel, closedLine, subOf } from './Chat.jsx';
 import GroupForm, { FormHead } from './Group.jsx';
 import Me, { PersonPanel } from './Profile.jsx';
 import Todo from './Todo.jsx';
@@ -54,7 +54,7 @@ function Shell({ onDashboard, onSignOut }) {
     applyWsTheme(themeResolved);
   }, [themeResolved]);
   useEffect(() => () => clearWsTheme(), []);
-  const [route, setRoute] = useState(readRoute), [panel, setPanelNow] = useState(null), [jump, setJump] = useState(false), [taskCmd, setTaskCmd] = useState({ n: 0, a: 0 }), [goalCmd, setGoalCmd] = useState(0), [hollerCmd, setHollerCmd] = useState(0), [schGroup, setSchGroup] = useState(null), prev = useRef(null);
+  const [route, setRoute] = useState(readRoute), [panel, setPanelNow] = useState(null), [jump, setJump] = useState(false), [taskCmd, setTaskCmd] = useState({ n: 0, a: 0 }), [goalCmd, setGoalCmd] = useState(0), [hollerCmd, setHollerCmd] = useState(0), [schGroup, setSchGroup] = useState(null), [chatSearch, setChatSearch] = useState(false), prev = useRef(null);
   const [sideOpen, setSideOpen] = useState(readSideOpen);
   const toggleSide = useCallback(() => setSideOpen((v) => {
     const next = !v;
@@ -136,10 +136,10 @@ function Shell({ onDashboard, onSignOut }) {
   const openTaskId = panel?.task || null;
   const openGoalId = panel?.goal || null;
   const show = (['chat', 'info'].includes(ok)) || panel?.person ? panel : null;
-  const aside = !show || show.task || show.goal ? null : show.person ? <PersonPanel key={show.person} e={show.person} g={ok === 'chat' || ok === 'info' ? g : null} /> : ok !== 'chat' ? null : show.thread ? <ThreadPanel key={show.thread} g={g} id={show.thread} at={show.at} /> : g.kind !== 'dm' && show.people ? <PeoplePanel g={g} /> : null;
+  const aside = !show || show.task || show.goal ? null : show.person ? <PersonPanel key={show.person} e={show.person} g={ok === 'chat' || ok === 'info' ? g : null} /> : ok !== 'chat' ? null : show.thread ? <ThreadPanel key={show.thread} g={g} id={show.thread} at={show.at} /> : show.pins ? <PinsPanel key={`pins-${g.id}`} g={g} /> : g.kind !== 'dm' && show.people ? <PeoplePanel g={g} /> : null;
   const inCall = s.call.group && s.call.full;
   const body = {
-    chat: () => <Chat key={g.id + (route.m || '')} g={g} at={route.m} />,
+    chat: () => <Chat key={g.id + (route.m || '')} g={g} at={route.m} searchOpen={chatSearch} onCloseSearch={() => setChatSearch(false)} />,
     info: () => <Info key={g.id} g={g} />, edit: () => <GroupForm key={g.id} g={g} />, new: () => <GroupForm />, me: () => <Me />, act: () => <Todo />,
     hq: () => <VernacularHQ onOpenTask={(tid) => nav.task(tid)} />,
     docs: () => <DocsHub scope={route.scope} pageId={route.pg || null} onNav={(r) => nav.go(r)} onOpenTask={(tid) => nav.task(tid)} />,
@@ -176,7 +176,7 @@ function Shell({ onDashboard, onSignOut }) {
               >
                 <SidebarGlyph collapsed={!sideOpen} />
               </button>
-              <Head view={ok} g={g} activeProj={activeProj} panel={panel} onNewTask={() => setTaskCmd((c) => ({ ...c, n: c.n + 1 }))} onAuto={() => setTaskCmd((c) => ({ ...c, a: c.a + 1 }))} onNewGoal={() => setGoalCmd((n) => n + 1)} onScheduleHoller={(gid) => (gid ? setSchGroup(gid) : setHollerCmd((n) => n + 1))} />
+              <Head view={ok} g={g} activeProj={activeProj} panel={panel} chatSearch={chatSearch} onToggleSearch={() => setChatSearch((v) => !v)} onNewTask={() => setTaskCmd((c) => ({ ...c, n: c.n + 1 }))} onAuto={() => setTaskCmd((c) => ({ ...c, a: c.a + 1 }))} onNewGoal={() => setGoalCmd((n) => n + 1)} onScheduleHoller={(gid) => (gid ? setSchGroup(gid) : setHollerCmd((n) => n + 1))} />
             </header>
             {ok === 'chat' && g?.kind === 'project' && <ProjectHubBar g={g} />}
             <CallBar g={ok === 'chat' ? g : null} />
@@ -218,7 +218,7 @@ function Crumb({ root = 'Workspace', title, meta, onBack, backLabel = 'Back to g
   );
 }
 
-function Head({ view, g, activeProj, panel, onNewTask, onAuto, onNewGoal, onScheduleHoller }) {
+function Head({ view, g, activeProj, panel, chatSearch, onToggleSearch, onNewTask, onAuto, onNewGoal, onScheduleHoller }) {
   const s = useStore(), nav = useNavIn();
   if (view === 'act') return <Crumb title="Activity" meta={s.waiting.length ? `${s.waiting.length} waiting` : ''} onBack={() => nav.go({})} />;
   if (view === 'hq') return <Crumb title="Vernacular HQ" onBack={() => nav.go({})} />;
@@ -252,6 +252,8 @@ function Head({ view, g, activeProj, panel, onNewTask, onAuto, onNewGoal, onSche
           <button type="button" className="btn orange" aria-label="Start a Holler" onClick={() => s.call.join(g)}><Icon n="headphones" /><span className="lab">Holler</span></button>
         </>
       )}
+      <button type="button" className={cx('btn', chatSearch && 'on')} aria-pressed={chatSearch} aria-label="Search in chat" title="Search in this chat" onClick={onToggleSearch}><Icon n="magnifying-glass" /></button>
+      <button type="button" className={cx('btn', panel?.pins && 'on')} aria-pressed={!!panel?.pins} aria-label="Pinned and bookmarks" title="Pinned & bookmarks" onClick={() => nav.setPanel(panel?.pins ? null : { pins: true })}><Icon n="push-pin" />{g.pins > 0 && <span className="num">{g.pins}</span>}</button>
       {other ? <button type="button" className="btn" onClick={() => nav.person(other.e)}>Profile</button> : <>{!joining && <button type="button" className="btn det" onClick={() => nav.go({ g: g.id, v: 'info' })}>Details</button>}<button type="button" className="btn" aria-pressed={!!panel?.people} aria-label={`People, ${inn} of ${who.length} in`} onClick={() => nav.setPanel(panel?.people ? null : { people: true })}><span className="lab"><Faces who={who.filter((x) => x.e !== s.me).slice(0, 3)} /></span><span className="num">{inn} of {who.length} in</span></button></>}
     </>
   );

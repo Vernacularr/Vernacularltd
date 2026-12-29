@@ -1,5 +1,5 @@
-// Activity: everything that needs this person, from every group, until they deal with it.
-import { useContext, useState } from 'react';
+// Activity: everything that needs this person, from every group, plus Saved messages.
+import { useContext, useEffect, useState } from 'react';
 import { Av, Icon, Rich, Steps, Time, WsIllo, cx, dayName, list, useStore } from './kit.jsx';
 import { Nav } from './nav.js';
 import { KIND_ICON } from './files.js';
@@ -38,6 +38,47 @@ function Entry({ x, replying, setReplying }) {
   );
 }
 
+function SavedTab() {
+  const s = useStore(), nav = useContext(Nav);
+  useEffect(() => { s.loadSavedMessages().catch(() => {}); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const items = s.savedMessages || [];
+  if (!items.length) {
+    return (
+      <section className="ws-empty-card">
+        <div className="ws-empty-stage" aria-hidden="true">
+          <Steps />
+          <WsIllo name="chat" accent="#F75115" size={74} />
+        </div>
+        <h2>No saved messages yet</h2>
+        <p>Hover any message in chat and click the bookmark icon to save briefs, decisions, or links for later.</p>
+      </section>
+    );
+  }
+  return (
+    <div className="acs">
+      {items.map((it) => {
+        const m = it.msg;
+        return (
+          <article key={it.id} className="ac">
+            <Av p={s.person(m.u)} status={false} />
+            <div className="tx">
+              <p className="wh"><strong>{s.person(m.u).name}</strong> in <b>{it.group_name}</b><Time at={m.at} /></p>
+              <button type="button" className="op" onClick={() => nav.message({ g: it.g, id: m.id, p: m.p })}>
+                <span className="tz"><Rich x={m.x || (m.poll ? `Poll: ${m.poll.question}` : '')} links={false} /></span>
+                {m.files?.slice(0, 3).map((f, i) => <span className="fn" key={i}><Icon n={KIND_ICON[f.kind] || 'file-text'} /><span className="trunc">{f.name}</span></span>)}
+              </button>
+            </div>
+            <div className="ab">
+              <button type="button" className="btn" onClick={() => nav.message({ g: it.g, id: m.id, p: m.p })}>Open</button>
+              <button type="button" className="btn" onClick={() => s.toggleSaveMessage(it.id, false)}>Remove</button>
+            </div>
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function Todo() {
   const s = useStore(), [kind, setKind] = useState('all'), [replying, setReplying] = useState(null);
   if (!s.activity) return <div className="log"><div className="hi"><p className="none">Loading…</p></div></div>;
@@ -45,9 +86,10 @@ export default function Todo() {
   const cnt = Object.keys(KN).map((k) => [k, w.filter((x) => x.kind === k).length]).filter((x) => x[1]).map(([k, c]) => `${c} ${KN[k][c > 1 ? 1 : 0]}`);
   const days = [...new Set(past.map((x) => dayName(x.at)))];
   const props = { replying, setReplying };
+  const savedCount = s.savedIds?.size || 0;
   return (
     <div className="log"><div className="hi todo">
-      {!w.length && (
+      {kind !== 'saved' && !w.length && (
         <section className="ws-empty-card">
           <div className="ws-empty-stage" aria-hidden="true">
             <Steps />
@@ -57,9 +99,22 @@ export default function Todo() {
           <p>New tags, replies, urgent callouts and direct messages show here as soon as they arrive.</p>
         </section>
       )}
-      <div className="hbar"><div className="ht">{w.length > 0 && <><h2>{w.length} waiting for you</h2><p>{list(cnt)}.</p></>}</div><div className="seg" role="group" aria-label="Show">{[['all', 'All'], ['urgent', 'Urgent'], ['tag', 'Tags'], ['reply', 'Replies'], ['dm', 'Direct']].map(([k, t]) => <button type="button" key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>{t}</button>)}</div></div>
-      {now.length > 0 ? <div className="acs">{now.map((x) => <Entry key={x.id + x.kind} x={x} {...props} />)}</div> : w.length > 0 && <p className="none">No {KN[kind][1]}{kind === 'urgent' ? ' messages' : ''} waiting for you.</p>}
-      {days.map((d) => <section key={d}><h3>{d === 'Today' ? 'Earlier today' : d}</h3><div className="acs">{past.filter((x) => dayName(x.at) === d).map((x) => <Entry key={x.id + x.kind} x={x} {...props} />)}</div></section>)}
-      <p className="rule">A message stays at the top until you reply, react or mark it done. Urgent ones move down once you have opened them. Reactions to your own messages are not listed here.</p></div></div>
+      <div className="hbar">
+        <div className="ht">
+          {kind === 'saved' ? <><h2>Saved messages</h2><p>{savedCount ? `${savedCount} bookmarked for later.` : 'Bookmark any chat message to revisit it here.'}</p></>
+            : w.length > 0 && <><h2>{w.length} waiting for you</h2><p>{list(cnt)}.</p></>}
+        </div>
+        <div className="seg" role="group" aria-label="Show">
+          {[['all', 'All'], ['urgent', 'Urgent'], ['tag', 'Tags'], ['reply', 'Replies'], ['dm', 'Direct'], ['saved', savedCount ? `Saved (${savedCount})` : 'Saved']].map(([k, t]) => <button type="button" key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>{t}</button>)}
+        </div>
+      </div>
+      {kind === 'saved' ? <SavedTab /> : (
+        <>
+          {now.length > 0 ? <div className="acs">{now.map((x) => <Entry key={x.id + x.kind} x={x} {...props} />)}</div> : w.length > 0 && <p className="none">No {KN[kind][1]}{kind === 'urgent' ? ' messages' : ''} waiting for you.</p>}
+          {days.map((d) => <section key={d}><h3>{d === 'Today' ? 'Earlier today' : d}</h3><div className="acs">{past.filter((x) => dayName(x.at) === d).map((x) => <Entry key={x.id + x.kind} x={x} {...props} />)}</div></section>)}
+          <p className="rule">A message stays at the top until you reply, react or mark it done. Urgent ones move down once you have opened them. Reactions to your own messages are not listed here.</p>
+        </>
+      )}
+    </div></div>
   );
 }

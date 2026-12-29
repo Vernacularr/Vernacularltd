@@ -8,6 +8,9 @@ export class Call {
   constructor(store) { this.store = store; this.reset(); }
   reset() {
     this.group = null; this.peers = new Map(); this.mic = true; this.camOn = false; this.sharing = false; this.back = false;
+    this.hand = false; this.captionsOn = false; this.captions = []; this.transcript = []; this.onRemoteReact = null;
+    this.recording = false; this.recFrom = 0; this.lastRecording = null; this.recObj = null; this.recCtx = null; this.recChunks = [];
+    this.recog = null; this.notesDraft = '';
     this.talk = null; this.asked = []; this.full = false; this.side = null; this.sound = false; this.from = 0; this.by = null;
     this.tracks = {}; this.missing = new Map(); this.tries = new Map(); this.sid = null; this.noMic = false; this.audioBlocked = false; this.listening = false; this.devices = { mic: '', speaker: '', cam: '' };
   }
@@ -116,6 +119,9 @@ export class Call {
   }
   drop() {
     this.run = null; clearInterval(this.beat); clearInterval(this.ear); clearInterval(this.fix); clearTimeout(this.ringT);
+    this.stopCaptions(true);
+    if (this.recording) this.stopRecording(true);
+    if (this.lastRecording?.url) { try { URL.revokeObjectURL(this.lastRecording.url); } catch { /* noop */ } }
     window.removeEventListener('pagehide', this.bye);
     for (const e of [...this.peers.keys()]) this.gone(e);
     Object.values(this.tracks).forEach((t) => t?.stop());
@@ -178,13 +184,131 @@ export class Call {
   }
 
   // ── meeting the others ──
-  get state() { return { mic: this.mic, cam: this.camOn, screen: this.sharing }; }
+  // ── raise hand, live captions, recording & remote reactions ──
+  get state() { return { mic: this.mic, cam: this.camOn, screen: this.sharing, hand: this.hand, recording: this.recording }; }
+  handUp(e) { return e === this.store.me ? this.hand : !!this.peers.get(e)?.state?.hand; }
+  anyRecording() { return this.recording || [...this.peers.values()].some((p) => p.state?.recording); }
+  toggleHand() {
+    this.hand = !this.hand;
+    this.tell();
+  }
+  sendReact(emoji) {
+    this.say('react', undefined, { emoji });
+    this.onRemoteReact?.(emoji, this.store.me);
+  }
+  toggleCaptions() {
+    if (this.captionsOn) { this.stopCaptions(); return; }
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { this.store.say('Live captions require Chrome, Edge, or Safari.'); return; }
+    try {
+      const rec = new SR();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = 'en-US';
+      rec.onresult = (ev) => {
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const r = ev.results[i];
+          const text = String(r[0]?.transcript || '').trim();
+          if (!text) continue;
+          const isFinal = !!r.isFinal;
+          const payload = { from: this.store.me, text, final: isFinal, at: new Date().toISOString() };
+          this.pushCaption(payload);
+          this.say('caption', undefined, payload);
+        }
+      };
+      rec.onerror = (ev) => { if (ev.error === 'not-allowed') { this.stopCaptions(); this.store.say('Microphone permission needed for captions.'); } };
+      rec.onend = () => { if (this.captionsOn && this.recog === rec) { try { rec.start(); } catch { /* noop */ } } };
+      rec.start();
+      this.recog = rec;
+      this.captionsOn = true;
+      this.bump();
+    } catch {
+      this.store.say('Could not start live captions on this browser.');
+    }
+  }
+  stopCaptions(silent) {
+    this.captionsOn = false;
+    try { this.recog?.stop(); } catch { /* noop */ }
+    this.recog = null;
+    if (!silent) this.bump();
+  }
+  pushCaption({ from, text, final, at }) {
+    const clean = String(text || '').trim();
+    if (!clean) return;
+    const now = Date.now();
+    const rest = this.captions.filter((c) => c.from !== from && now - c.ts < 8000);
+    this.captions = [...rest, { from, text: clean, final: !!final, ts: now }].slice(-3);
+    if (final) {
+      this.transcript = [...this.transcript, { at: at || new Date().toISOString(), who: from, text: clean }].slice(-200);
+    }
+    this.bump();
+  }
+  startRecording() {
+    if (this.recording) return;
+    if (!window.MediaRecorder) { this.store.say('Recording is not supported in this browser.'); return; }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AC();
+      const dest = ctx.createMediaStreamDestination();
+      const attachAudio = (track) => {
+        if (!track || track.readyState !== 'live') return;
+        try {
+          const src = ctx.createMediaStreamSource(new MediaStream([track.clone ? track.clone() : track]));
+          src.connect(dest);
+        } catch { /* ignore track */ }
+      };
+      if (this.tracks.mic) attachAudio(this.tracks.mic);
+      for (const p of this.peers.values()) if (p.audioTrack) attachAudio(p.audioTrack);
+      const tracks = [...dest.stream.getAudioTracks()];
+      const screenStream = this.sharer ? this.stream(this.sharer, 'screen') : null;
+      const videoTrack = screenStream?.getVideoTracks?.()[0];
+      if (videoTrack) tracks.push(videoTrack);
+      const mixed = new MediaStream(tracks);
+      const mime = videoTrack && MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
+        ? 'video/webm;codecs=vp8,opus'
+        : videoTrack && MediaRecorder.isTypeSupported('video/webm')
+          ? 'video/webm'
+          : MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+      const mr = new MediaRecorder(mixed, { mimeType: mime });
+      this.recChunks = [];
+      mr.ondataavailable = (ev) => { if (ev.data?.size > 0) this.recChunks.push(ev.data); };
+      mr.onstop = () => {
+        const type = mime.startsWith('video') ? 'video/webm' : 'audio/webm';
+        const blob = new Blob(this.recChunks, { type });
+        const dur = Math.max(1, Math.round((Date.now() - (this.recFrom || Date.now())) / 1000));
+        if (this.lastRecording?.url) { try { URL.revokeObjectURL(this.lastRecording.url); } catch { /* noop */ } }
+        const ext = type.startsWith('video') ? 'webm' : 'webm';
+        const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+        this.lastRecording = { blob, url: URL.createObjectURL(blob), mime: type, durationSecs: dur, filename: `holler-${stamp}.${ext}` };
+        try { ctx.close(); } catch { /* noop */ }
+        this.recCtx = null; this.recObj = null; this.recChunks = [];
+        this.bump();
+      };
+      mr.start(1000);
+      this.recObj = mr; this.recCtx = ctx; this.recording = true; this.recFrom = Date.now();
+      this.tell();
+      this.store.say('Recording started');
+    } catch {
+      this.store.say('Could not start recording. Check your mic permissions.');
+    }
+  }
+  stopRecording(silent) {
+    if (!this.recording) return;
+    this.recording = false;
+    try { this.recObj?.stop(); } catch { /* noop */ }
+    if (!silent) { this.tell(); this.store.say('Recording stopped — save or download in Notes'); }
+  }
+  toggleRecording() {
+    if (this.recording) this.stopRecording(); else this.startRecording();
+  }
   say(event, to, data = {}) { try { this.chan?.send(event, { from: this.store.me, sid: this.sid, to, ...data }); } catch { /* the channel is already closed */ } }
   hello() { this.say('hello', undefined, { state: this.state }); }
   tell() { this.say('state', undefined, { state: this.state }); this.bump(); }
   async signal(event, d) {
     if (!this.group || !d?.from || (d.to && d.to !== this.store.me)) return;
     if (d.from === this.store.me) { if (event === 'hello' && d.sid !== this.sid) { this.drop(); this.store.say('You joined this Holler on another device.'); } return; }
+    if (event === 'caption') { this.pushCaption(d); return; }
+    if (event === 'react') { this.onRemoteReact?.(d.emoji, d.from); return; }
     if (event === 'bye') { if (this.peers.get(d.from)?.sid === d.sid) { this.gone(d.from); this.bump(); } return; }
     if (event === 'redo') { // they have no connection to me, or it never worked: start that pair again
       this.gone(d.from); this.say('hi', d.from, { state: this.state }); this.meet(d.from, d.sid, d.state); this.bump(); return;
@@ -199,6 +323,7 @@ export class Call {
     if (!p || p.sid !== d.sid) return;
     if (event === 'state') {
       if (!p.state.screen && d.state.screen && this.sharing) { this.toggleShare(); this.store.say(`${this.store.first(d.from)} is sharing now, so yours stopped`); }
+      if (!p.state.hand && d.state.hand) this.store.say(`${this.store.first(d.from)} raised their hand`);
       p.state = d.state; this.bump();
     } else if (event === 'mute') {
       if (this.mic) { this.mic = false; if (this.tracks.mic) this.tracks.mic.enabled = false; this.tell(); this.store.say(`${this.store.first(d.from)} muted you. Unmute when you are ready to talk.`); }

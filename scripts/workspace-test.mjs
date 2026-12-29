@@ -908,6 +908,72 @@ ok('ws_job_group_digest returns group catch-up payload with previews and suppres
   digests.some((d) => d.g === digestGrp && d.to === tunde && d.count >= 5 && d.preview.length === 3)
   && (await q('select public.ws_job_group_digest() as out'))[0].out.length === 0);
 
+// ── Chat Power Suite: Quote-reply, Polls, Pin, Forward, Saved, Schedule Send, Bookmarks, Search, DM Read Receipt
+const qrSrc = await say(chris, gen, 'Original brief message for quoting');
+const qrRep = await as(tunde, 'ws_send', { p_id: crypto.randomUUID(), p_group: gen, p_body: 'On it right now!', p_reply_to: qrSrc.id });
+ok('inline quote-reply attaches reply_to preview metadata', qrRep.reply_to?.id === qrSrc.id && qrRep.reply_to?.u === chris);
+
+const pollMsg = await as(chris, 'ws_send', { p_id: crypto.randomUUID(), p_group: gen, p_body: '', p_poll: { question: 'Launch day?', multi: false, options: ['Monday', 'Tuesday', 'Friday'] } });
+ok('poll created with 3 normalized options', pollMsg.poll?.question === 'Launch day?' && pollMsg.poll.options.length === 3);
+let pv = await as(tunde, 'ws_poll_vote', { p_message: pollMsg.id, p_option: 'opt_1' });
+pv = await as(tunde, 'ws_poll_vote', { p_message: pollMsg.id, p_option: 'opt_2' });
+ok('single-choice poll moves vote cleanly to latest option',
+  pv.poll.options[0].votes.length === 0 && pv.poll.options[1].votes.includes(tunde));
+const pClosed = await as(chris, 'ws_poll_close', { p_message: pollMsg.id, p_closed: true });
+ok('creator can close poll', pClosed.poll.closed === true);
+await no('voting on closed poll is blocked', as(samuel, 'ws_poll_vote', { p_message: pollMsg.id, p_option: 'opt_1' }), /closed/i);
+
+const pinned = await as(chris, 'ws_message_pin', { p_id: qrSrc.id, p_pin: true });
+ok('message pin sets pinned metadata and shows in ws_group_pins',
+  !!pinned.pinned && (await as(tunde, 'ws_group_pins', { p_group: gen })).some((x) => x.id === qrSrc.id));
+await as(chris, 'ws_message_save', { p_message: qrSrc.id, p_save: true, p_note: 'Important brief' });
+ok('saved message appears in ws_saved_messages_list and boot saved_ids',
+  (await as(chris, 'ws_saved_messages_list')).some((x) => x.id === qrSrc.id)
+  && (await boot(chris)).saved_ids.includes(qrSrc.id));
+
+const fwdOut = await as(chris, 'ws_message_forward', { p_message: qrSrc.id, p_to_group: rev, p_note: 'Sharing here' });
+ok('message forward carries forward_meta into target group', fwdOut.g === rev && fwdOut.fwd?.from === chris && fwdOut.x.includes('Sharing here'));
+
+const bm = await as(chris, 'ws_bookmark_save', { p_group: gen, p_title: 'Studio Deck', p_url: 'https://vernacularltd.com/deck', p_kind: 'link' });
+ok('channel bookmark saves and lists', (await as(tunde, 'ws_bookmarks_list', { p_group: gen })).some((x) => x.id === bm.id));
+await as(chris, 'ws_bookmark_delete', { p_id: bm.id });
+ok('channel bookmark deletes cleanly', !(await as(tunde, 'ws_bookmarks_list', { p_group: gen })).some((x) => x.id === bm.id));
+
+const sm1 = await as(chris, 'ws_schedule_send', { p_group: gen, p_body: 'Scheduled morning hello', p_send_at: new Date(Date.now() + 3600e3).toISOString() });
+ok('scheduled message created and listed', (await as(chris, 'ws_scheduled_messages_list', { p_group: gen })).some((x) => x.id === sm1.id));
+await q("update ws_scheduled_messages set send_at = now() - interval '1 minute' where id = $1", [sm1.id]);
+await q('select public.ws_tick()');
+ok('ws_tick delivers due scheduled message into group',
+  (await list(tunde, gen)).some((x) => x.x === 'Scheduled morning hello')
+  && !(await as(chris, 'ws_scheduled_messages_list', { p_group: gen })).some((x) => x.id === sm1.id));
+
+const sm2 = await as(chris, 'ws_schedule_send', { p_group: gen, p_body: 'Cancel me later', p_send_at: new Date(Date.now() + 7200e3).toISOString() });
+await as(chris, 'ws_scheduled_message_cancel', { p_id: sm2.id });
+ok('scheduled message can be cancelled', !(await as(chris, 'ws_scheduled_messages_list', { p_group: gen })).some((x) => x.id === sm2.id));
+
+const srchPins = await as(tunde, 'ws_group_search', { p_group: gen, p_q: 'brief', p_filter: 'pinned' });
+ok('ws_group_search filters pinned messages accurately', srchPins.some((x) => x.id === qrSrc.id));
+const srchPolls = await as(tunde, 'ws_group_search', { p_group: gen, p_q: '', p_filter: 'polls' });
+ok('ws_group_search filters polls accurately', srchPolls.some((x) => x.id === pollMsg.id));
+
+// DM read receipt
+const dmCT = await as(chris, 'ws_dm', { p_email: tunde });
+await as(tunde, 'ws_read', { p_group: dmCT });
+ok('DM group json exposes other_read timestamp', !!(await boot(chris)).groups.find((g) => g.id === dmCT)?.other_read);
+
+// ── Holler Complete: DM-to-multi-person mid-call invite & save to Meeting Notes
+await as(chris, 'ws_holler_join', { p_group: dmCT });
+const upg = await as(chris, 'ws_holler_invite_member', { p_group: dmCT, p_email: samuel });
+ok('inviting a 3rd teammate into a DM Holler upgrades it to a multi-person room',
+  upg.upgraded === true && upg.group.kind === 'holler' && upg.group.who.some((w) => w.e === samuel));
+const savedNotes = await as(chris, 'ws_holler_save_notes', {
+  p_group: gen, p_title: 'Q1 Sprint Sync Notes', p_notes: 'Ship Chat & Holler upgrades',
+  p_transcript: '[09:00] Christopher: Let us go live today', p_duration_secs: 420, p_attendees: [chris, tunde],
+});
+ok('ws_holler_save_notes creates a Meeting Notes doc in ws_pages and links it',
+  savedNotes.page?.scope === 'meetings' && savedNotes.page?.title === 'Q1 Sprint Sync Notes'
+  && (await list(tunde, gen)).some((x) => x.x.includes(savedNotes.url_pg)));
+
 // ── leaving the team
 await q('update team_access set is_line_manager=false where email=$1', [ife]);
 ok('no longer a manager', !(await boot(ife)).groups.some((g) => g.id === lm));

@@ -20,6 +20,13 @@ export class Store {
     this.scheduledHollers = [];
     this.integrations = { mine: [], workspace: [], ical_token: '' };
     this.inlineComments = {};
+    this.savedIds = new Set();
+    this.savedMessages = [];
+    this.scheduledMessages = [];
+    this.pinsByGroup = {};
+    this.bookmarksByGroup = {};
+    this.typingByGroup = {};
+    this.typingSent = {};
     this.spaces = []; this.spaceCatalog = []; this.myRequests = []; this.accessRequests = []; this.teamSpaces = [];
     this.drafts = {}; this.newFrom = {}; this.toast = null; this.ring = null; this.skew = 0;
     this.open = null; // the group on screen
@@ -85,10 +92,11 @@ export class Store {
     this.groups = Object.fromEntries(b.groups.map((g) => [g.id, g]));
     this.hollers = b.hollers; this.reach = b.reach;
     this.msgReminders = Array.isArray(b.msg_reminders) ? b.msg_reminders : [];
+    this.savedIds = new Set(Array.isArray(b.saved_ids) ? b.saved_ids : []);
     for (const k in this.msgs) if (!this.groups[k]) delete this.msgs[k];
     if (this.call.group && !this.groups[this.call.group]) this.call.leave();
     this.ready = true; this.denied = false; this.error = ''; this.bump();
-    this.reActivity(); this.loadPhotos(); this.loadTasks(); this.loadDeliverables(); this.loadPages(); this.loadGoals(); this.loadScheduledHollers(); this.loadIntegrations();
+    this.reActivity(); this.loadPhotos(); this.loadTasks(); this.loadDeliverables(); this.loadPages(); this.loadGoals(); this.loadScheduledHollers(); this.loadIntegrations(); this.loadScheduledMessages();
   }
   async loadPhotos() {
     const need = Object.values(this.people).filter((p) => p.ph && this.photos[p.e]?.ph !== p.ph);
@@ -107,6 +115,37 @@ export class Store {
     else if (event === 'activity') this.reActivity();
     else if (event === 'person' && d.e) { this.people = { ...this.people, [d.e]: d }; if (d.ph && this.photos[d.e]?.ph !== d.ph) this.loadPhotos(); this.bump(); }
     else if (event === 'read') { const g = this.groups[d.g]; if (g) { g.unread = 0; g.tags = 0; this.bump(); } this.reActivity(); }
+    else if (event === 'dm_read') { const g = this.groups[d.g]; if (g && d.by !== this.me) { g.other_read = d.at; this.bump(); } }
+    else if (event === 'typing') {
+      if (d.e && d.e !== this.me && d.g) {
+        const cur = { ...(this.typingByGroup[d.g] || {}), [d.e]: Date.now() + 4200 };
+        this.typingByGroup = { ...this.typingByGroup, [d.g]: cur };
+        this.bump();
+        setTimeout(() => {
+          const map = this.typingByGroup[d.g];
+          if (!map) return;
+          const now = Date.now();
+          let changed = false;
+          const next = {};
+          for (const [em, exp] of Object.entries(map)) { if (exp > now) next[em] = exp; else changed = true; }
+          if (changed) { this.typingByGroup = { ...this.typingByGroup, [d.g]: next }; this.bump(); }
+        }, 4350);
+      }
+    } else if (event === 'pin_change') {
+      const g = this.groups[d.g];
+      if (g) g.pins = d.pins || 0;
+      if (this.pinsByGroup[d.g]) this.loadPins(d.g).catch(() => {});
+      this.bump();
+    } else if (event === 'scheduled_sent') {
+      this.scheduledMessages = (this.scheduledMessages || []).filter((x) => x.id !== d.id);
+      this.say('Scheduled message sent');
+      this.bump();
+    } else if (event === 'holler_move') {
+      if (d.group && this.call.group === d.from_g) {
+        this.groups = { ...this.groups, [d.group.id]: d.group };
+        this.call.join(d.group).then(() => this.say('Someone joined — moved to a group Holler'));
+      }
+    }
     else if (event === 'message') this.message(d);
     else if (event === 'reach') {
       this.reach = [...this.reach.filter((r) => r.id !== d.id), ...(d.state === 'dropped' ? [] : [d])]; this.bump();
@@ -1071,8 +1110,17 @@ export class Store {
     if (out) { this.put(out); this.bump(); this.reActivity(); }
     return out;
   }
-  send(g, text, { parent = null, files = [], urgent = false } = {}) {
-    const m = { id: crypto.randomUUID(), g: g.id, p: parent, u: this.me, at: new Date(Date.now() + this.skew).toISOString(), x: this.encode(text.trim(), g), files: files.length ? files : undefined, ...(urgent && { urgent, seen: [] }), state: 'sending' };
+  send(g, text, { parent = null, files = [], urgent = false, replyTo = null, poll = null } = {}) {
+    const m = {
+      id: crypto.randomUUID(), g: g.id, p: parent, u: this.me,
+      at: new Date(Date.now() + this.skew).toISOString(),
+      x: this.encode(text.trim(), g),
+      files: files.length ? files : undefined,
+      ...(urgent && { urgent, seen: [] }),
+      ...(replyTo && { reply_to: { id: replyTo.id, u: replyTo.u, x: (replyTo.x || '').slice(0, 220), gone: !!replyTo.gone, files_n: replyTo.files?.length || 0 } }),
+      ...(poll && { poll: { question: poll.question, multi: !!poll.multi, closed: false, options: poll.options.filter(Boolean).map((t, i) => ({ id: `opt_${i + 1}`, text: t, votes: [] })) } }),
+      state: 'sending',
+    };
     this.put(m); this.bump();
     return this.post(m);
   }
@@ -1081,7 +1129,12 @@ export class Store {
     // three tries with the same id, so it can never appear twice
     for (let i = 0; ; i++) {
       try {
-        const out = await this.rpc('ws_send', { p_id: m.id, p_group: m.g, p_body: m.x, p_parent: m.p, p_files: m.files || [], p_urgent: !!m.urgent });
+        const out = await this.rpc('ws_send', {
+          p_id: m.id, p_group: m.g, p_body: m.x, p_parent: m.p,
+          p_files: m.files || [], p_urgent: !!m.urgent,
+          p_reply_to: m.reply_to?.id || null,
+          p_poll: m.poll ? { question: m.poll.question, multi: !!m.poll.multi, options: m.poll.options.map((o) => o.text) } : null,
+        });
         this.put(out); this.bump(); this.reActivity();
         return out;
       } catch (e) {
@@ -1089,6 +1142,147 @@ export class Store {
         await wait(1500 * (i + 1));
       }
     }
+  }
+  sendTyping(groupId) {
+    if (!groupId) return;
+    const last = this.typingSent[groupId] || 0;
+    if (Date.now() - last < 2500) return;
+    this.typingSent[groupId] = Date.now();
+    this.rpc('ws_typing', { p_group: groupId }).catch(() => {});
+  }
+  async pinMessage(id, pin = true) {
+    const out = await this.run(this.rpc('ws_message_pin', { p_id: id, p_pin: !!pin }));
+    if (out) { this.put(out); this.say(pin ? 'Message pinned' : 'Unpinned'); this.bump(); }
+    return out;
+  }
+  async loadPins(groupId) {
+    const list = await this.rpc('ws_group_pins', { p_group: groupId }).catch(() => null);
+    if (Array.isArray(list)) { this.pinsByGroup = { ...this.pinsByGroup, [groupId]: list }; this.bump(); }
+    return list;
+  }
+  async votePoll(msgId, optionId) {
+    const out = await this.run(this.rpc('ws_poll_vote', { p_message: msgId, p_option: optionId }));
+    if (out) { this.put(out); this.bump(); }
+    return out;
+  }
+  async closePoll(msgId, closed = true) {
+    const out = await this.run(this.rpc('ws_poll_close', { p_message: msgId, p_closed: !!closed }));
+    if (out) { this.put(out); this.say(closed ? 'Poll closed' : 'Poll reopened'); this.bump(); }
+    return out;
+  }
+  async forwardMessage(msgId, toGroupId, note = '') {
+    const out = await this.run(this.rpc('ws_message_forward', { p_message: msgId, p_to_group: toGroupId, p_note: note }));
+    if (out) { this.say('Message forwarded'); this.bump(); }
+    return out;
+  }
+  async toggleSaveMessage(msgId, save = null, note = '') {
+    const want = save === null ? !this.savedIds.has(msgId) : !!save;
+    const out = await this.run(this.rpc('ws_message_save', { p_message: msgId, p_save: want, p_note: note }));
+    if (out) {
+      const next = new Set(this.savedIds);
+      if (want) next.add(msgId); else next.delete(msgId);
+      this.savedIds = next;
+      this.say(want ? 'Saved for later' : 'Removed from Saved');
+      this.loadSavedMessages().catch(() => {});
+      this.bump();
+    }
+    return out;
+  }
+  async loadSavedMessages() {
+    const list = await this.rpc('ws_saved_messages_list').catch(() => null);
+    if (Array.isArray(list)) {
+      this.savedMessages = list;
+      this.savedIds = new Set(list.map((x) => x.id));
+      this.bump();
+    }
+    return list;
+  }
+  async scheduleMessage(g, text, sendAt, { parent = null, replyTo = null, files = [], urgent = false } = {}) {
+    const out = await this.run(this.rpc('ws_schedule_send', {
+      p_group: g.id, p_body: this.encode(text.trim(), g), p_send_at: sendAt,
+      p_parent: parent || null, p_reply_to: replyTo?.id || null, p_files: files || [], p_urgent: !!urgent,
+    }));
+    if (out) {
+      this.scheduledMessages = [...(this.scheduledMessages || []).filter((x) => x.id !== out.id), out].sort((a, b) => new Date(a.send_at) - new Date(b.send_at));
+      this.say('Message scheduled');
+      this.bump();
+    }
+    return out;
+  }
+  async loadScheduledMessages(groupId = null) {
+    const list = await this.rpc('ws_scheduled_messages_list', { p_group: groupId }).catch(() => null);
+    if (Array.isArray(list)) { this.scheduledMessages = list; this.bump(); }
+    return list;
+  }
+  async cancelScheduledMessage(id) {
+    const ok = await this.run(this.rpc('ws_scheduled_message_cancel', { p_id: id }).then(() => true));
+    if (ok) { this.scheduledMessages = (this.scheduledMessages || []).filter((x) => x.id !== id); this.say('Scheduled message cancelled'); this.bump(); }
+    return ok;
+  }
+  async sendScheduledNow(id) {
+    const out = await this.run(this.rpc('ws_scheduled_message_send_now', { p_id: id }));
+    if (out) { this.scheduledMessages = (this.scheduledMessages || []).filter((x) => x.id !== id); this.put(out); this.say('Sent now'); this.bump(); }
+    return out;
+  }
+  async loadBookmarks(groupId) {
+    const list = await this.rpc('ws_bookmarks_list', { p_group: groupId }).catch(() => null);
+    if (Array.isArray(list)) { this.bookmarksByGroup = { ...this.bookmarksByGroup, [groupId]: list }; this.bump(); }
+    return list;
+  }
+  async saveBookmark(groupId, title, url, kind = 'link') {
+    const out = await this.run(this.rpc('ws_bookmark_save', { p_group: groupId, p_title: title, p_url: url, p_kind: kind }));
+    if (out) {
+      this.bookmarksByGroup = { ...this.bookmarksByGroup, [groupId]: [...(this.bookmarksByGroup[groupId] || []), out] };
+      this.say('Bookmark added');
+      this.bump();
+    }
+    return out;
+  }
+  async deleteBookmark(groupId, id) {
+    const ok = await this.run(this.rpc('ws_bookmark_delete', { p_id: id }).then(() => true));
+    if (ok) {
+      this.bookmarksByGroup = { ...this.bookmarksByGroup, [groupId]: (this.bookmarksByGroup[groupId] || []).filter((b) => b.id !== id) };
+      this.bump();
+    }
+    return ok;
+  }
+  searchGroup(groupId, q = '', filter = 'all', author = null) {
+    return this.rpc('ws_group_search', { p_group: groupId, p_q: q, p_filter: filter, p_author: author || null }).catch(() => []);
+  }
+  async inviteToHoller(groupId, email) {
+    const out = await this.run(this.rpc('ws_holler_invite_member', { p_group: groupId, p_email: email }));
+    if (out?.group) {
+      this.groups = { ...this.groups, [out.group.id]: out.group };
+      if (out.upgraded) {
+        await this.call.join(out.group);
+        this.say(`Added ${this.first(email)} — moved to a group Holler`);
+      } else {
+        this.call.asked = [...new Set([...this.call.asked, email])];
+        this.say(`Calling ${this.first(email)} into the Holler`);
+      }
+      this.bump();
+    }
+    return out;
+  }
+  async saveHollerNotes(payload) {
+    const out = await this.run(this.rpc('ws_holler_save_notes', {
+      p_group: payload.group,
+      p_title: payload.title,
+      p_notes: payload.notes || '',
+      p_transcript: payload.transcript || '',
+      p_recording: payload.recording || null,
+      p_duration_secs: payload.durationSecs || 0,
+      p_attendees: payload.attendees || [],
+    }));
+    if (out?.page) {
+      this.putPage(out.page);
+      this.say('Saved to Meeting Notes');
+      this.bump();
+    }
+    return out;
+  }
+  getHollerGuestLink(groupId) {
+    return this.rpc('ws_holler_guest_link', { p_group: groupId }).catch(() => null);
   }
   async loadMsgReminders() {
     const list = await this.rpc('ws_message_reminders_list').catch(() => null);
