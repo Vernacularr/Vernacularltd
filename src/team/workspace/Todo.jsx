@@ -3,6 +3,7 @@ import { useContext, useEffect, useState } from 'react';
 import { Av, Icon, Rich, Steps, Time, WsIllo, cx, dayName, list, useStore } from './kit.jsx';
 import { Nav } from './nav.js';
 import { KIND_ICON } from './files.js';
+import { GlidingTabs } from './Tasks.jsx';
 
 const KN = { urgent: ['urgent', 'urgent'], tag: ['tag', 'tags'], reply: ['reply', 'replies'], dm: ['direct message', 'direct messages'] };
 
@@ -104,9 +105,19 @@ export default function Todo() {
           {kind === 'saved' ? <><h2>Saved messages</h2><p>{savedCount ? `${savedCount} bookmarked for later.` : 'Bookmark any chat message to revisit it here.'}</p></>
             : w.length > 0 && <><h2>{w.length} waiting for you</h2><p>{list(cnt)}.</p></>}
         </div>
-        <div className="seg" role="group" aria-label="Show">
-          {[['all', 'All'], ['urgent', 'Urgent'], ['tag', 'Tags'], ['reply', 'Replies'], ['dm', 'Direct'], ['saved', savedCount ? `Saved (${savedCount})` : 'Saved']].map(([k, t]) => <button type="button" key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>{t}</button>)}
-        </div>
+        <GlidingTabs
+          label="Activity filter"
+          value={kind}
+          onChange={setKind}
+          items={[
+            { id: 'all', label: 'All', count: w.length },
+            { id: 'urgent', label: 'Urgent', count: w.filter((x) => x.kind === 'urgent').length },
+            { id: 'tag', label: 'Tags', count: w.filter((x) => x.kind === 'tag').length },
+            { id: 'reply', label: 'Replies', count: w.filter((x) => x.kind === 'reply').length },
+            { id: 'dm', label: 'Direct', count: w.filter((x) => x.kind === 'dm').length },
+            { id: 'saved', label: 'Saved', count: savedCount },
+          ]}
+        />
       </div>
       {kind === 'saved' ? <SavedTab /> : (
         <>

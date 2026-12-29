@@ -93,6 +93,13 @@ function lagosTime() {
   return new Date().toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Africa/Lagos' });
 }
 
+// Per-element pointer coordinates for specular Studio Console hover sheen (no parent CSS var thrash)
+function trackSheen(e) {
+  const r = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty('--mx', `${e.clientX - r.left}px`);
+  e.currentTarget.style.setProperty('--my', `${e.clientY - r.top}px`);
+}
+
 // ── LOCKED SPACE GATE (Request access when admin hasn't enabled a space yet) ──
 export function LockedSpace({ spaceId, title, desc, targetType = 'space', targetKey, onBack }) {
   const s = useStore(), nav = useContext(Nav);
@@ -487,6 +494,12 @@ export function VernacularHQ({ onOpenTask }) {
   const [newSpaceOpen, setNewSpaceOpen] = useState(false);
   const [hqForm, setHqForm] = useState(DEFAULT_PROFILE);
   const [resolving, setResolving] = useState('');
+  const [nowClock, setNowClock] = useState(() => lagosTime());
+
+  useEffect(() => {
+    const iv = setInterval(() => setNowClock(lagosTime()), 30e3);
+    return () => clearInterval(iv);
+  }, []);
 
   useEffect(() => {
     s.loadHq();
@@ -582,7 +595,7 @@ export function VernacularHQ({ onOpenTask }) {
             <HighlightCommentLayer type="hq" target="hq" anchorPrefix="hq_about" className="vhq-stage-copy">
               <div className="vhq-live-bar">
                 <span className="vhq-live-dot" aria-hidden="true" />
-                <span>Lagos Studio · {dateLabel} · {lagosTime()} WAT</span>
+                <span>Lagos Studio · {dateLabel} · {nowClock} WAT</span>
               </div>
               <h2 className="vhq-display">
                 <HighlightedText text={heading} threads={hqThreads} onSelect={openHqThread} /><em>.</em>
@@ -601,39 +614,41 @@ export function VernacularHQ({ onOpenTask }) {
                         : `${s.team.length} teammates in Vernacular Workspace`}
                     </small>
                   </div>
-                  {activeTeam.length > 0 && <Faces who={activeTeam.slice(0, 4)} size={24} />}
+                  {activeTeam.filter((p) => p.e !== s.me).length > 0 && <Faces who={activeTeam.filter((p) => p.e !== s.me).slice(0, 4)} size={24} />}
                 </div>
                 <div className="vhq-stage-acts">
                   <button type="button" className="btn orange" onClick={() => setNewTask(true)}>
                     <Icon n="plus" /><span>New task</span>
                   </button>
-                  {(() => {
-                    const openHqCom = groupThreads(s.getInlineComments('hq', 'hq')).filter((t) => !t.resolved).length;
-                    return (
-                      <button type="button" className="btn vhq-dark-btn" onClick={() => setHqCommentsOpen(true)}>
-                        <Icon n="chat-teardrop-text" />
-                        <span>Comments{openHqCom > 0 ? ` · ${openHqCom}` : ''}</span>
+                  <div className="ws-util-rail vhq-util-rail" role="toolbar" aria-label="HQ actions">
+                    {(() => {
+                      const openHqCom = groupThreads(s.getInlineComments('hq', 'hq')).filter((t) => !t.resolved).length;
+                      return (
+                        <button type="button" className="ws-u-btn" onClick={() => setHqCommentsOpen(true)}>
+                          <Icon n="chat-teardrop-text" />
+                          <span>Comments{openHqCom > 0 ? ` · ${openHqCom}` : ''}</span>
+                        </button>
+                      );
+                    })()}
+                    {s.admin && (
+                      <button type="button" className="ws-u-btn" onClick={() => setAccessTab(pendingReqs.length ? 'requests' : 'team')}>
+                        <Icon n="gear-six" />
+                        <span>Manage access</span>
+                        {pendingReqs.length > 0 && <em className="vhq-pill-n num">{pendingReqs.length}</em>}
                       </button>
-                    );
-                  })()}
-                  {s.admin && (
-                    <button type="button" className="btn vhq-dark-btn vhq-adm-btn" onClick={() => setAccessTab(pendingReqs.length ? 'requests' : 'team')}>
-                      <Icon n="gear-six" />
-                      <span>Manage access</span>
-                      {pendingReqs.length > 0 && <em className="vhq-pill-n num">{pendingReqs.length}</em>}
-                    </button>
-                  )}
-                  {s.admin && (
-                    <button type="button" className="btn vhq-dark-btn" onClick={openEditHq}>
-                      <Icon n="pencil-simple" /><span>Edit HQ</span>
-                    </button>
-                  )}
+                    )}
+                    {s.admin && (
+                      <button type="button" className="ws-u-btn" onClick={openEditHq}>
+                        <Icon n="pencil-simple" /><span>Edit HQ</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             </HighlightCommentLayer>
 
             {/* Sculptural Vernacular Architectural Studio Panel (pure brand geometry + live studio roster) */}
-            <aside className="vhq-sculpt" aria-label="Studio pulse">
+            <aside className="vhq-sculpt ws-sheen" onPointerMove={trackSheen} aria-label="Studio pulse">
               <svg className="vhq-sculpt-steps" viewBox="0 0 180 144" aria-hidden="true">
                 <rect x="0" y="108" width="30" height="36" fill="#23221F" />
                 <rect x="30" y="72" width="36" height="36" fill="#2B2A26" />
@@ -811,7 +826,7 @@ export function VernacularHQ({ onOpenTask }) {
               </header>
               <div className="vhq-doors">
                 {/* Door 1: Personal Office */}
-                <div className="vhq-door vhq-door-office">
+                <div className="vhq-door vhq-door-office ws-sheen" onPointerMove={trackSheen}>
                   <div className="vhq-door-top">
                     <div className="vhq-door-head">
                       <span className="vhq-door-tag">Personal Desk</span>
@@ -843,7 +858,7 @@ export function VernacularHQ({ onOpenTask }) {
                 </div>
 
                 {/* Door 2: General Chat */}
-                <div className="vhq-door vhq-door-chat">
+                <div className="vhq-door vhq-door-chat ws-sheen" onPointerMove={trackSheen}>
                   <div className="vhq-door-top">
                     <div className="vhq-door-head">
                       <span className="vhq-door-tag">Studio Floor</span>
@@ -921,8 +936,9 @@ export function VernacularHQ({ onOpenTask }) {
                     <button
                       key={sp.id}
                       type="button"
-                      className={cx('vhq-tile', !unlocked && 'locked')}
+                      className={cx('vhq-tile ws-sheen', !unlocked && 'locked')}
                       style={{ '--tile-ac': unlocked ? sp.accent : '#CFCBC0' }}
+                      onPointerMove={trackSheen}
                       onClick={sp.go}
                     >
                       <div className="vhq-tile-top">

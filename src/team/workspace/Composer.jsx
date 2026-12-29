@@ -439,6 +439,21 @@ export default function Composer({ g, parent = null, label, onSent, focus, reply
   const atPopRef = useAway(!!at, () => setAt(null));
   const slashRef = useAway(!!slash, () => setSlash(null));
 
+  const barRef = useRef(null);
+  const onBarKeyDown = (e) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+    const btns = [...(barRef.current?.querySelectorAll('button:not(:disabled)') || [])];
+    const idx = btns.indexOf(document.activeElement);
+    if (idx < 0 || !btns.length) return;
+    e.preventDefault();
+    let next = idx;
+    if (e.key === 'ArrowRight') next = (idx + 1) % btns.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + btns.length) % btns.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = btns.length - 1;
+    btns.forEach((b, i) => { b.tabIndex = i === next ? 0 : -1; });
+    btns[next]?.focus();
+  };
   const pct = busy.length ? Math.round(busy.reduce((t, x) => t + x.part, 0) / busy.length * 100) : 0;
   const activeTags = box.text.includes('@')
     ? [
@@ -607,30 +622,37 @@ export default function Composer({ g, parent = null, label, onSent, focus, reply
             if (!box.text.trim() && pasted && !/\s/.test(pasted) && googlePreviewUrl(pasted)) { e.preventDefault(); attachGoogleLink(pasted); }
           }} />
         {rec !== null && <div className="recb"><span className="dot" /><span>Recording</span><span className="num rt">{secs(rec)}</span><button type="button" className="btn" onClick={() => endVoice(false)}>Delete</button><button type="button" className="btn dark" onClick={() => endVoice(true)}>Done</button></div>}
-        <div className="bar">
-          <button type="button" aria-label="Add reminder, poll, media or files" title="More actions (+)" aria-expanded={menu === 'add'} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMenu(menu === 'add' ? null : 'add')}><Icon n="plus" /></button>
-          <button type="button" className={cx(fmtOpen && 'at-on')} aria-label="Text formatting" aria-pressed={fmtOpen} title="Formatting (Aa)" onClick={() => setFmtOpen(!fmtOpen)}><Icon n="text-aa" /></button>
-          <button type="button" aria-label="Attach file" title="Attach file" onClick={() => choose('')}><Icon n="paperclip" /></button>
-          <button type="button" aria-label="Share Google Drive or link" title="Share Drive or link" onClick={() => choose('link')}><Icon n="google-drive-logo" /></button>
-          <button type="button" className="v-slash-btn" aria-label="Slash commands" title="Commands (/)" onClick={() => { setMenu(null); insert(box.text && !box.text.endsWith('\n') ? '\n/' : '/'); setSlash({ q: '', i: 0 }); }}>/</button>
-          <button type="button" className={cx(isTagging && 'at-on')} aria-label="Mention someone or set a reminder" title="Mention or remind (@)" onClick={() => { setMenu(null); const t = ta.current, b = box.text.slice(0, t.selectionStart); insert(`${b && !/\s$/.test(b) ? ' ' : ''}@`); setAt({ q: '', i: 0, custom: false }); }}><Icon n="at" /></button>
-          <button type="button" aria-label="Emoji" title="Emoji" aria-expanded={menu === 'emoji'} onClick={() => setMenu(menu === 'emoji' ? null : 'emoji')}><Icon n="smiley" /></button>
-          <button type="button" aria-label="Voice note" title="Voice note" onClick={voice}><Icon n="microphone" /></button>
-          {s.manager && g.kind !== 'dm' && !parent && <button type="button" className="mark" aria-pressed={urgent} onClick={() => { setUrgent(!urgent); ta.current?.focus(); }}><span className="sq" />Urgent</button>}
-          <div className="vsend-split">
-            <button className={cx('send', ready && 'go')} aria-label="Send"><Icon n="paper-plane-right-fill" /></button>
-            <Popover.Root open={schedOpen} onOpenChange={setSchedOpen}>
-              <Popover.Trigger className={cx('vsend-drop', ready && 'go')} disabled={!ready} aria-label="Schedule send" title="Schedule send">
-                <Icon n="caret-down" />
-              </Popover.Trigger>
-              <Popover.Portal>
-                <Popover.Positioner side="top" align="end" sideOffset={8} collisionPadding={10} className="vt-pop-pos">
-                  <Popover.Popup className="vt-pop-card vsch-card">
-                    <ScheduleSendPop onSchedule={scheduleSend} onClose={() => setSchedOpen(false)} />
-                  </Popover.Popup>
-                </Popover.Positioner>
-              </Popover.Portal>
-            </Popover.Root>
+        <div className="bar" ref={barRef} role="toolbar" aria-label="Message tools" onKeyDown={onBarKeyDown}>
+          <div className="vbar-grp" aria-label="Insert">
+            <button type="button" tabIndex={0} aria-label="Add reminder, poll, media or files" title="More actions (+)" aria-expanded={menu === 'add'} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMenu(menu === 'add' ? null : 'add')}><Icon n="plus" /></button>
+            <button type="button" tabIndex={-1} aria-label="Attach file" title="Attach file" onClick={() => choose('')}><Icon n="paperclip" /></button>
+            <button type="button" tabIndex={-1} aria-label="Share Google Drive or link" title="Share Drive or link" onClick={() => choose('link')}><Icon n="google-drive-logo" /></button>
+          </div>
+          <span className="vbar-sep" aria-hidden="true" />
+          <div className="vbar-grp" aria-label="Compose">
+            <button type="button" tabIndex={-1} className={cx(fmtOpen && 'at-on')} aria-label="Text formatting" aria-pressed={fmtOpen} title="Formatting (Aa)" onClick={() => setFmtOpen(!fmtOpen)}><Icon n="text-aa" /></button>
+            <button type="button" tabIndex={-1} className="v-slash-btn" aria-label="Slash commands" title="Commands (/)" onClick={() => { setMenu(null); insert(box.text && !box.text.endsWith('\n') ? '\n/' : '/'); setSlash({ q: '', i: 0 }); }}>/</button>
+            <button type="button" tabIndex={-1} className={cx(isTagging && 'at-on')} aria-label="Mention someone or set a reminder" title="Mention or remind (@)" onClick={() => { setMenu(null); const t = ta.current, b = box.text.slice(0, t.selectionStart); insert(`${b && !/\s$/.test(b) ? ' ' : ''}@`); setAt({ q: '', i: 0, custom: false }); }}><Icon n="at" /></button>
+            <button type="button" tabIndex={-1} aria-label="Emoji" title="Emoji" aria-expanded={menu === 'emoji'} onClick={() => setMenu(menu === 'emoji' ? null : 'emoji')}><Icon n="smiley" /></button>
+            <button type="button" tabIndex={-1} aria-label="Voice note" title="Voice note" onClick={voice}><Icon n="microphone" /></button>
+          </div>
+          <div className="vbar-deliver" aria-label="Deliver">
+            {s.manager && g.kind !== 'dm' && !parent && <button type="button" tabIndex={-1} className="mark" aria-pressed={urgent} onClick={() => { setUrgent(!urgent); ta.current?.focus(); }}><span className="sq" />Urgent</button>}
+            <div className="vsend-split">
+              <button tabIndex={-1} className={cx('send', ready && 'go')} aria-label="Send"><Icon n="paper-plane-right-fill" /></button>
+              <Popover.Root open={schedOpen} onOpenChange={setSchedOpen}>
+                <Popover.Trigger tabIndex={-1} className={cx('vsend-drop', ready && 'go')} disabled={!ready} aria-label="Schedule send" title="Schedule send">
+                  <Icon n="caret-down" />
+                </Popover.Trigger>
+                <Popover.Portal>
+                  <Popover.Positioner side="top" align="end" sideOffset={8} collisionPadding={10} className="vt-pop-pos">
+                    <Popover.Popup className="vt-pop-card vsch-card">
+                      <ScheduleSendPop onSchedule={scheduleSend} onClose={() => setSchedOpen(false)} />
+                    </Popover.Popup>
+                  </Popover.Positioner>
+                </Popover.Portal>
+              </Popover.Root>
+            </div>
           </div>
         </div>
       </form>

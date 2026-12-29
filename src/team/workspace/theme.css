@@ -3324,3 +3324,434 @@ body.ws-body { background: var(--s-canvas, #161614); }
   color: var(--ws-muted);
   border-bottom: 1px solid var(--ws-line);
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   STUDIO CONSOLE UI REVAMP
+   Crisp 4–6px architectural corners, tactile hardware rim-lighting & press
+   physics, 3-zone header utility rail, Orange split Holler CTA, sliding
+   sidebar mode capsule, 3-cluster Composer toolbar, origin-aware popovers,
+   Sonner-style stacked Studio Toasts, living Lagos pulse, and pointer-lit
+   HQ surfaces across BOTH Studio Obsidian Dark and Warm Paper Light themes.
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/* 1. Hardware-style tactile buttons & micro-interactions */
+.vws .btn,
+.vws .vt-ctl,
+.vws .vt-ic-btn,
+.vws .ws-u-btn,
+.vws .ws-call-main,
+.vws .ws-call-drop,
+.vws .comp .bar button {
+  transition: transform 130ms cubic-bezier(0.23, 1, 0.32, 1),
+              background-color 140ms ease,
+              border-color 140ms ease,
+              color 140ms ease,
+              box-shadow 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.vws .btn:active,
+.vws .vt-ctl:active,
+.vws .vt-ic-btn:active,
+.vws .ws-u-btn:active,
+.vws .ws-call-main:active,
+.vws .ws-call-drop:active {
+  transform: scale(0.965);
+}
+.vws .btn.orange {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24),
+              0 1px 2px rgba(247, 81, 21, 0.30);
+}
+@media (hover: hover) and (pointer: fine) {
+  .vws .btn:not(:disabled):hover,
+  .vws .ws-call-main:not(:disabled):hover {
+    transform: translateY(-0.5px);
+  }
+  .vws .btn.orange:not(:disabled):hover {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28),
+                0 6px 16px -4px rgba(247, 81, 21, 0.48);
+  }
+  .vws .btn > svg:last-child:not(:first-child) {
+    transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  .vws .btn:hover > svg:last-child:not(:first-child) {
+    transform: translateX(2px);
+  }
+}
+
+/* 2. Calm view swap continuity */
+.vws .ws-stage-in {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  animation: ws-stage-fade 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+@keyframes ws-stage-fade {
+  from { opacity: 0.72; }
+  to { opacity: 1; }
+}
+
+/* 3. Sliding Sidebar Mode Switcher (All / Workspace / Chat) */
+.vws .side-mode {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 3px;
+  gap: 0;
+}
+.vws .side-mode-ind {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 4px;
+  background: var(--s-elev);
+  border: 1px solid var(--b-1);
+  box-shadow: var(--sh-sm), var(--rim-top);
+  transform: translate3d(calc(var(--idx, 0) * 100%), 0, 0);
+  transition: transform 190ms cubic-bezier(0.23, 1, 0.32, 1);
+  pointer-events: none;
+  z-index: 0;
+}
+.vws .side-mode button {
+  position: relative;
+  z-index: 1;
+  background: transparent !important;
+  box-shadow: none !important;
+  border-color: transparent !important;
+}
+
+/* 4. Grouped Utility Rail (.ws-util-rail) — Chat Header & HQ */
+.vws .ws-util-rail {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--b-1);
+  background: var(--s-subtle);
+  box-shadow: var(--rim-top);
+  gap: 1px;
+  flex: none;
+}
+.vws .ws-u-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--t-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.vws .ws-u-btn + .ws-u-btn::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 5px;
+  bottom: 5px;
+  width: 1px;
+  background: var(--b-1);
+  pointer-events: none;
+}
+.vws .ws-u-btn svg { width: 14px; height: 14px; flex: none; }
+.vws .ws-u-btn.on {
+  background: var(--s-elev);
+  color: var(--t-1);
+  box-shadow: var(--sh-sm), var(--rim-top);
+}
+.vws .ws-u-btn.on::before,
+.vws .ws-u-btn.on + .ws-u-btn::before { opacity: 0; }
+@media (hover: hover) and (pointer: fine) {
+  .vws .ws-u-btn:not(.on):hover {
+    background: var(--s-hover);
+    color: var(--t-1);
+  }
+}
+.vws .ws-u-ppl .faces { display: inline-flex; align-items: center; }
+.vws .ws-u-ppl .faces .av { border-radius: 4px; box-shadow: 0 0 0 1.5px var(--s-subtle); }
+.vws .ws-u-ppl .faces .av + .av { margin-left: -4px; }
+.vws .vhq-util-rail {
+  background: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.vws .vhq-util-rail .ws-u-btn { color: rgba(242, 238, 227, 0.85); }
+.vws .vhq-util-rail .ws-u-btn + .ws-u-btn::before { background: rgba(255, 255, 255, 0.12); }
+@media (hover: hover) and (pointer: fine) {
+  .vws .vhq-util-rail .ws-u-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+}
+
+/* 5. Unified Orange Split Holler CTA */
+.vws .ws-call-split {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  border-radius: 6px;
+  background: var(--ac);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24),
+              0 1px 2px rgba(247, 81, 21, 0.32);
+  overflow: hidden;
+  flex: none;
+}
+.vws .ws-call-main,
+.vws .ws-call-drop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.vws .ws-call-main { padding: 0 11px; }
+.vws .ws-call-main svg { width: 14px; height: 14px; }
+.vws .ws-call-drop {
+  width: 24px;
+  border-left: 1px solid rgba(255, 255, 255, 0.22);
+}
+.vws .ws-call-drop svg { width: 12px; height: 12px; }
+@media (hover: hover) and (pointer: fine) {
+  .vws .ws-call-main:hover,
+  .vws .ws-call-drop:hover { background: rgba(255, 255, 255, 0.12); }
+}
+.ws-call-menu { min-width: 220px; padding: 6px; }
+
+/* 6. 3-Cluster Tactile Composer Toolbar */
+.vws .comp .bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--b-1);
+}
+.vws .vbar-grp {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.vws .vbar-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--b-2);
+  margin: 0 5px;
+  flex: none;
+}
+.vws .vbar-deliver {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.vws .comp .bar button:not(.send):not(.vsend-drop):not(.mark) {
+  width: 30px;
+  height: 30px;
+  border-radius: 5px;
+}
+.vws .comp .bar button:active {
+  transform: scale(0.92);
+}
+@media (hover: hover) and (pointer: fine) {
+  .vws .comp .bar button:not(.send):not(.vsend-drop):not(.mark):hover {
+    background: var(--s-active);
+    color: var(--t-1);
+  }
+}
+.vws .comp .bar button:focus-visible,
+.vws .ws-u-btn:focus-visible,
+.vws .ws-call-main:focus-visible,
+.vws .ws-call-drop:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 1px;
+}
+.vws .comp .vsend-split .send,
+.vws .comp .vsend-split .vsend-drop {
+  height: 30px;
+}
+.vws .comp .vsend-split .send.go,
+.vws .comp .vsend-split .vsend-drop.go {
+  background: var(--ac);
+  color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+.vws .comp .vsend-split .vsend-drop.go {
+  border-left: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+/* 7. Origin-Aware @base-ui/react Popovers (scale 0.96 → 1 from trigger) */
+.vt-pop-card {
+  transform-origin: var(--transform-origin, top center);
+  transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1),
+              opacity 120ms ease-out;
+}
+.vt-pop-card[data-starting-style],
+.vt-pop-card[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.96);
+}
+
+/* 8. Sonner-Inspired Stacked Studio Toasts */
+.ws-toasts {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 90;
+  display: flex;
+  flex-direction: column-reverse;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  pointer-events: none;
+}
+.ws-toast {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 12px 11px 13px;
+  border-radius: 6px;
+  border: 1px solid var(--b-2);
+  background: var(--s-elev);
+  color: var(--t-1);
+  box-shadow: var(--sh-pop), var(--rim-top);
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: auto;
+  transform: translate3d(0, calc(var(--i, 0) * -10px), 0) scale(calc(1 - var(--i, 0) * 0.045));
+  opacity: calc(1 - var(--i, 0) * 0.22);
+  z-index: calc(10 - var(--i, 0));
+  transition: transform 280ms cubic-bezier(0.23, 1, 0.32, 1),
+              opacity 220ms ease;
+}
+@starting-style {
+  .ws-toast {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.96);
+  }
+}
+.ws-toasts:hover .ws-toast {
+  transform: translate3d(0, calc(var(--i, 0) * -52px), 0) scale(1);
+  opacity: 1;
+}
+.ws-toast-sq {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: #F75115;
+  flex: none;
+  box-shadow: 0 0 0 3px rgba(247, 81, 21, 0.18);
+}
+.ws-toast-tx { flex: 1; min-width: 0; line-height: 1.35; }
+.ws-toast-x {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--t-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+}
+.ws-toast-x:hover { background: var(--s-hover); color: var(--t-1); }
+.ws-toast-x svg { width: 12px; height: 12px; }
+
+/* 9. Living Lagos Studio Presence Pulse & Pointer-Lit HQ Surfaces */
+.vws .vhq-live-dot {
+  position: relative;
+}
+.vws .vhq-live-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  background: #07A11C;
+  opacity: 0.45;
+  animation: ws-live-pulse 2.4s cubic-bezier(0.23, 1, 0.32, 1) infinite;
+}
+@keyframes ws-live-pulse {
+  0% { transform: scale(0.9); opacity: 0.55; }
+  70%, 100% { transform: scale(2.1); opacity: 0; }
+}
+
+.vws .ws-sheen {
+  position: relative;
+  overflow: hidden;
+}
+@media (hover: hover) and (pointer: fine) {
+  .vws .ws-sheen::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(
+      280px circle at var(--mx, 50%) var(--my, 0%),
+      rgba(247, 81, 21, 0.095),
+      transparent 65%
+    );
+    opacity: 0;
+    transition: opacity 220ms ease;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .vws[data-ws-theme="light"] .ws-sheen::before {
+    background: radial-gradient(
+      280px circle at var(--mx, 50%) var(--my, 0%),
+      rgba(247, 81, 21, 0.07),
+      transparent 65%
+    );
+  }
+  .vws .ws-sheen:hover::before { opacity: 1; }
+  .vws .ws-sheen > * { position: relative; z-index: 1; }
+  .vws .vhq-tile.ws-sheen:hover,
+  .vws .vhq-door.ws-sheen:hover {
+    transform: translateY(-1px);
+    transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), border-color 160ms ease, box-shadow 180ms ease;
+  }
+}
+
+/* 10. Activity Header Alignment with GlidingTabs */
+.vws .todo .hbar {
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.vws .todo .vt-tabs {
+  margin-left: auto;
+}
+
+/* 11. Respect Reduced Motion Everywhere */
+@media (prefers-reduced-motion: reduce) {
+  .vws .ws-stage-in,
+  .vws .vhq-live-dot::after {
+    animation: none !important;
+  }
+  .vws .side-mode-ind,
+  .vws .btn,
+  .vws .ws-u-btn,
+  .vws .comp .bar button,
+  .vt-pop-card,
+  .ws-toast,
+  .vws .ws-sheen::before {
+    transition-duration: 0.01ms !important;
+  }
+  .vws .btn:hover,
+  .vws .btn:active,
+  .vws .vhq-tile.ws-sheen:hover,
+  .vws .vhq-door.ws-sheen:hover {
+    transform: none !important;
+  }
+}

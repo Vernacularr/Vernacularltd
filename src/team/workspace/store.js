@@ -29,7 +29,7 @@ export class Store {
     this.typingSent = {};
     this.manualOff = false; this.lastBeat = 0; this.hidAt = 0;
     this.spaces = []; this.spaceCatalog = []; this.myRequests = []; this.accessRequests = []; this.teamSpaces = [];
-    this.drafts = {}; this.newFrom = {}; this.toast = null; this.ring = null; this.skew = 0;
+    this.drafts = {}; this.newFrom = {}; this.toasts = []; this.ring = null; this.skew = 0;
     this.open = null; // the group on screen
     this.v = 0; this.subs = new Set();
     this.subscribe = (f) => { this.subs.add(f); return () => this.subs.delete(f); };
@@ -42,7 +42,17 @@ export class Store {
   }
 
   bump() { this.v++; this.subs.forEach((f) => f()); }
-  say(text) { this.toast = { text, id: Math.random() }; this.bump(); clearTimeout(this.sayT); this.sayT = setTimeout(() => { this.toast = null; this.bump(); }, 2600); }
+  get toast() { return this.toasts[0] || null; }
+  say(text) {
+    const id = crypto.randomUUID?.() || String(Math.random());
+    this.toasts = [{ id, text, at: Date.now() }, ...this.toasts].slice(0, 3);
+    this.bump();
+    setTimeout(() => this.dismissToast(id), 3200);
+  }
+  dismissToast(id) {
+    const next = this.toasts.filter((t) => t.id !== id);
+    if (next.length !== this.toasts.length) { this.toasts = next; this.bump(); }
+  }
   // runs something and says so if it fails
   async run(p) { try { return await p; } catch (e) { this.say(e.message); return undefined; } }
   rpc(fn, args) { return this.api.rpc(fn, args); }

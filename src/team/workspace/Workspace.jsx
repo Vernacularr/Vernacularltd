@@ -1,6 +1,7 @@
 // The team workspace (/team?view=workspace): groups, messages, Activity, online status and Hollers.
 // The design was approved as a clickable prototype first; these screens follow it. Rules live in supabase/workspace.sql.
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Popover } from '@base-ui/react/popover';
 import { Store } from './store.js';
 import { Av, Faces, Icon, NARROW, PHONE, StoreProvider, addDays, cx, is, iso, statusText, useAway, useMedia, useStore } from './kit.jsx';
 import { Nav, readRoute, routeUrl } from './nav.js';
@@ -158,7 +159,8 @@ function Shell({ onDashboard, onSignOut }) {
     closed: () => <Closed />, find: () => <Find start={route.q} />,
     lost: () => <div className="log"><p className="sysl first">You can’t open that, or it is not here any more.</p></div>,
   }[ok];
-  const toast = <div className={cx('toast', s.toast && 'show')} role="status">{s.toast?.text}</div>;
+  const toast = <StudioToasts toasts={s.toasts} onDismiss={(id) => s.dismissToast(id)} />;
+  const stageKey = ok === 'chat' ? `chat-${g?.id || ''}` : ok === 'projects' && activeProj ? `proj-${activeProj.id}` : ok;
   return (
     <Nav.Provider value={nav}>
       <div className="vws" data-ws-theme={themeResolved}>
@@ -182,7 +184,7 @@ function Shell({ onDashboard, onSignOut }) {
             <CallBar g={ok === 'chat' ? g : null} />
             {!s.online && <div className="strip" role="status"><p>You’re offline. New messages will show when you’re back.</p></div>}
             {s.online && (ok === 'chat' || ok === 'act') && <Strip />}
-            {body?.()}
+            <div key={stageKey} className="ws-stage-in">{body?.()}</div>
           </main>
           {aside && <aside className="panel" aria-label="Details">{aside}</aside>}
         </div>
@@ -246,19 +248,83 @@ function Head({ view, g, activeProj, panel, chatSearch, onToggleSearch, onNewTas
         {other || joining ? <h1 className="trunc">{s.title(g)}</h1> : <button type="button" className="tt" aria-label={`${g.name}, details`} onClick={() => nav.go({ g: g.id, v: 'info' })}><h1 className="trunc">{g.name}</h1><Icon n="caret-right" /></button>}
         <p className="trunc">{g.closed ? closedLine(g, s) : subOf(g, s)}</p>
       </div>
+      <div className="ws-util-rail" role="toolbar" aria-label="Chat tools">
+        <button type="button" className={cx('ws-u-btn', chatSearch && 'on')} aria-pressed={chatSearch} aria-label="Search in chat" title="Search in this chat" onClick={onToggleSearch}><Icon n="magnifying-glass" /></button>
+        <button type="button" className={cx('ws-u-btn', panel?.pins && 'on')} aria-pressed={!!panel?.pins} aria-label="Pinned and bookmarks" title="Pinned & bookmarks" onClick={() => nav.setPanel(panel?.pins ? null : { pins: true })}><Icon n="push-pin" />{g.pins > 0 && <span className="num">{g.pins}</span>}</button>
+        {other ? (
+          <button type="button" className="ws-u-btn" onClick={() => nav.person(other.e)}><span>Profile</span></button>
+        ) : (
+          <>
+            {!joining && <button type="button" className="ws-u-btn det" onClick={() => nav.go({ g: g.id, v: 'info' })}><span>Details</span></button>}
+            <button type="button" className={cx('ws-u-btn ws-u-ppl', panel?.people && 'on')} aria-pressed={!!panel?.people} aria-label={`People, ${inn} of ${who.length} in`} onClick={() => nav.setPanel(panel?.people ? null : { people: true })}>
+              <span className="lab"><Faces who={who.filter((x) => x.e !== s.me).slice(0, 3)} size={20} /></span>
+              <span className="num">{inn} of {who.length}</span>
+            </button>
+          </>
+        )}
+      </div>
       {!g.closed && !joining && s.call.group !== g.id && !(live && !s.call.group) && !(other && !other.active) && (
-        <>
-          <button type="button" className="btn" aria-label="Schedule a Holler" title="Schedule a Holler ahead of time" onClick={() => onScheduleHoller?.(g.id)}><Icon n="calendar" /><span className="lab">Schedule</span></button>
-          <button type="button" className="btn orange" aria-label="Start a Holler" onClick={() => s.call.join(g)}><Icon n="headphones" /><span className="lab">Holler</span></button>
-        </>
+        <HollerSplitButton g={g} onSchedule={() => onScheduleHoller?.(g.id)} />
       )}
-      <button type="button" className={cx('btn', chatSearch && 'on')} aria-pressed={chatSearch} aria-label="Search in chat" title="Search in this chat" onClick={onToggleSearch}><Icon n="magnifying-glass" /></button>
-      <button type="button" className={cx('btn', panel?.pins && 'on')} aria-pressed={!!panel?.pins} aria-label="Pinned and bookmarks" title="Pinned & bookmarks" onClick={() => nav.setPanel(panel?.pins ? null : { pins: true })}><Icon n="push-pin" />{g.pins > 0 && <span className="num">{g.pins}</span>}</button>
-      {other ? <button type="button" className="btn" onClick={() => nav.person(other.e)}>Profile</button> : <>{!joining && <button type="button" className="btn det" onClick={() => nav.go({ g: g.id, v: 'info' })}>Details</button>}<button type="button" className="btn" aria-pressed={!!panel?.people} aria-label={`People, ${inn} of ${who.length} in`} onClick={() => nav.setPanel(panel?.people ? null : { people: true })}><span className="lab"><Faces who={who.filter((x) => x.e !== s.me).slice(0, 3)} /></span><span className="num">{inn} of {who.length} in</span></button></>}
     </>
   );
 }
 const useNavIn = () => useContext(Nav);
+
+function HollerSplitButton({ g, onSchedule }) {
+  const s = useStore();
+  const [open, setOpen] = useState(false);
+  const copyLink = () => {
+    setOpen(false);
+    const url = `${window.location.origin}${routeUrl({ g: g.id })}`;
+    navigator.clipboard?.writeText(url).then(() => s.say('Room link copied'));
+  };
+  return (
+    <div className="ws-call-split">
+      <button type="button" className="ws-call-main" aria-label="Start a Holler" onClick={() => s.call.join(g)}>
+        <Icon n="headphones" />
+        <span className="lab">Holler</span>
+      </button>
+      <Popover.Root open={open} onOpenChange={setOpen}>
+        <Popover.Trigger className="ws-call-drop" aria-label="More Holler options" title="Schedule or copy link">
+          <Icon n="caret-down" />
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Positioner side="bottom" align="end" sideOffset={6} collisionPadding={10} className="vt-pop-pos">
+            <Popover.Popup className="vt-pop-card ws-call-menu">
+              <div className="vt-pop-head">Holler</div>
+              <button type="button" className="vt-pop-item" onClick={() => { setOpen(false); onSchedule?.(); }}>
+                <Icon n="calendar" className="vt-at-ic" />
+                <span>Schedule a Holler ahead</span>
+              </button>
+              <button type="button" className="vt-pop-item" onClick={copyLink}>
+                <Icon n="link" />
+                <span>Copy room link</span>
+              </button>
+            </Popover.Popup>
+          </Popover.Positioner>
+        </Popover.Portal>
+      </Popover.Root>
+    </div>
+  );
+}
+
+function StudioToasts({ toasts = [], onDismiss }) {
+  if (!toasts.length) return null;
+  return (
+    <div className="ws-toasts" role="status" aria-live="polite" aria-label="Notifications">
+      {toasts.map((t, i) => (
+        <div key={t.id} className="ws-toast" style={{ '--i': i }}>
+          <span className="ws-toast-sq" aria-hidden="true" />
+          <span className="ws-toast-tx">{t.text}</span>
+          <button type="button" className="ws-toast-x" aria-label="Dismiss" onClick={() => onDismiss(t.id)}>
+            <Icon n="x" />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 // ── one quiet strip at a time: marking in, then alerts ──
 // a message for me that came while I was looking at something else
@@ -331,8 +397,9 @@ function Side({ view, g, activeProj, onJump, onDashboard, onSignOut, onCollapse 
       {home && <button type="button" className="home" onClick={home}><Icon n="caret-left" />Team dashboard</button>}
       <button type="button" className="find" onClick={onJump}><Icon n="magnifying-glass" /><span>Search</span><kbd>Ctrl K</kbd></button>
 
-      {/* Focus Switcher: view All, Workspace only, or Chats only */}
-      <div className="side-mode" role="tablist" aria-label="Sidebar view">
+      {/* Focus Switcher: sliding capsule indicator across All, Workspace, or Chats */}
+      <div className="side-mode" role="tablist" aria-label="Sidebar view" style={{ '--idx': ['all', 'workspace', 'chat'].indexOf(pref.mode) < 0 ? 0 : ['all', 'workspace', 'chat'].indexOf(pref.mode) }}>
+        <span className="side-mode-ind" aria-hidden="true" />
         {[['all', 'All'], ['workspace', 'Workspace'], ['chat', 'Chat']].map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={pref.mode === id} className={cx(pref.mode === id && 'on')} onClick={() => patchPref({ mode: id })}>
             {label}
