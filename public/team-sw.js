@@ -10,9 +10,11 @@ self.addEventListener('push', (e) => {
     // already looking at the workspace: the app shows it there. Apple turns alerts off for sites that stay
     // quiet like this, so Safari and iPhones always show it.
     const apple = /safari/i.test(navigator.userAgent) && !/chrome|android|edg/i.test(navigator.userAgent);
+    const hasOpenWs = open.some((c) => c.url.includes('view=workspace'));
     if (!apple && open.some((c) => c.focused && c.visibilityState === 'visible' && c.url.includes('view=workspace'))) return;
     await self.registration.showNotification(n.title, {
       body: n.body, tag: n.tag, renotify: !!n.tag, icon: '/icon-192.png', badge: '/icon-192.png',
+      silent: hasOpenWs,
       requireInteraction: !!(n.ring || n.urgent), vibrate: n.ring ? [300, 200, 300, 200, 300] : [120], data: { url: n.url },
     });
   })());

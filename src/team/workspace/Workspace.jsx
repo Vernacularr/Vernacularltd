@@ -5,7 +5,7 @@ import { Popover } from '@base-ui/react/popover';
 import { Store } from './store.js';
 import { Av, Faces, Icon, NARROW, PHONE, StoreProvider, addDays, cx, is, iso, statusText, useAway, useMedia, useStore } from './kit.jsx';
 import { Nav, readRoute, routeUrl } from './nav.js';
-import { alertState, later, ready, refresh, turnOff, turnOn } from './alerts.js';
+import { alertState, chime, later, ready, refresh, setSoundPref, soundPref, turnOff, turnOn } from './alerts.js';
 import Chat, { PeoplePanel, PinsPanel, ThreadPanel, closedLine, subOf } from './Chat.jsx';
 import GroupForm, { FormHead } from './Group.jsx';
 import Me, { PersonPanel } from './Profile.jsx';
@@ -561,6 +561,12 @@ function DeniedWorkspaceGate({ s, onDashboard }) {
 const ST = [['in', 'In', 'in'], ['busy', 'In a meeting', 'busy'], ['brk', 'On a break', 'busy'], ['off', 'Away', 'off']];
 function StatusMenu({ close, onDashboard, onSignOut }) {
   const s = useStore(), nav = useNavIn(), p = s.mine, [leave, setLeave] = useState(null), al = alertState();
+  const [snd, setSnd] = useState(() => soundPref());
+  const toggleSnd = () => {
+    const next = setSoundPref({ on: !snd.on });
+    setSnd(next);
+    if (next.on) chime('soft', { force: true });
+  };
   const { pref: themePref } = useWsTheme();
   const themeLabel = themePref === 'dark' ? 'Dark' : themePref === 'light' ? 'Light' : 'System';
   const opt = (t, f, extra) => <button type="button" className="opt" role="menuitem" onClick={() => { close(); f(); }}>{t}{extra}</button>;
@@ -574,6 +580,7 @@ function StatusMenu({ close, onDashboard, onSignOut }) {
       <hr />{opt('General settings & profile', () => nav.go({ v: 'me' }), <small>{themeLabel}</small>)}
       {['on', 'off', 'ask'].includes(al) && opt('Alerts on this device', () => (al === 'on' ? turnOff(s) : turnOn(s)), <small>{al === 'on' ? 'On' : 'Off'}</small>)}
       {al === 'blocked' && opt('Alerts on this device', () => s.say('Alerts are blocked for this site. Allow them in your browser settings.'), <small>Blocked</small>)}
+      <button type="button" className="opt" role="menuitem" onClick={toggleSnd}>Notification sound<small>{snd.on ? 'On' : 'Muted'}</small></button>
       <hr />{onDashboard && opt('Team dashboard', onDashboard)}{onSignOut && opt('Sign out', onSignOut)}
     </div>
   );

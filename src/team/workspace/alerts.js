@@ -42,15 +42,128 @@ export async function turnOff(store) {
 // the person signed in here may have changed, or the browser may have made a new address
 export function refresh(store) { if (alertState() === 'on' && store.pushKey) subscribe(store).catch(() => {}); }
 
-// two short notes for a message. Browsers only allow sound after the person has clicked somewhere in the page
+// ── Vernacular Step: unique signature notification sound engine ──
+const SOUND_KEY = 'vws-sound';
+const VOL = { subtle: 0.55, standard: 1.0, loud: 1.45 };
 let ctx;
-export function chime() {
+let knockBuf;
+
+export function soundPref() {
   try {
-    ctx ||= new AudioContext(); ctx.resume().catch(() => {});
-    [[784, 0], [1047, 0.11]].forEach(([f, d]) => {
-      const t = ctx.currentTime + d, o = ctx.createOscillator(), v = ctx.createGain();
-      o.frequency.value = f; v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(0.1, t + 0.015); v.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
-      o.connect(v).connect(ctx.destination); o.start(t); o.stop(t + 0.4);
-    });
+    const raw = JSON.parse(localStorage.getItem(SOUND_KEY) || '{}');
+    return {
+      on: raw.on !== false,
+      level: VOL[raw.level] ? raw.level : 'standard',
+    };
+  } catch {
+    return { on: true, level: 'standard' };
+  }
+}
+
+export function setSoundPref(patch) {
+  const next = { ...soundPref(), ...patch };
+  try { localStorage.setItem(SOUND_KEY, JSON.stringify(next)); } catch { /* private window */ }
+  return next;
+}
+
+function getAudioCtx() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!ctx || ctx.state === 'closed') ctx = new AC();
+  return ctx;
+}
+
+// Call inside real user gestures so Chrome/Edge/Safari keep AudioContext unlocked for incoming messages
+export function unlockSound() {
+  try {
+    const c = getAudioCtx();
+    if (!c) return;
+    if (c.state === 'suspended') c.resume().catch(() => {});
+  } catch { /* no audio */ }
+}
+
+function getKnockBuffer(c) {
+  if (knockBuf && knockBuf.sampleRate === c.sampleRate) return knockBuf;
+  const len = Math.floor(c.sampleRate * 0.014);
+  const buf = c.createBuffer(1, len, c.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) {
+    data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.28));
+  }
+  knockBuf = buf;
+  return buf;
+}
+
+function playStepNote(c, freq, delay, dur, peak, { shimmer = false, knock = false } = {}) {
+  const t = c.currentTime + delay;
+  // Warm marimba body (triangle fundamental + soft sine octave harmonic)
+  const osc = c.createOscillator();
+  const bodyGain = c.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(freq, t);
+  bodyGain.gain.setValueAtTime(0.0001, t);
+  bodyGain.gain.linearRampToValueAtTime(peak, t + 0.008);
+  bodyGain.gain.exponentialRampToValueAtTime(0.0008, t + dur);
+  osc.connect(bodyGain).connect(c.destination);
+  osc.start(t);
+  osc.stop(t + dur + 0.04);
+
+  const sub = c.createOscillator();
+  const subGain = c.createGain();
+  sub.type = 'sine';
+  sub.frequency.setValueAtTime(freq * (shimmer ? 1.5 : 2), t);
+  subGain.gain.setValueAtTime(0.0001, t);
+  subGain.gain.linearRampToValueAtTime(peak * (shimmer ? 0.22 : 0.14), t + 0.006);
+  subGain.gain.exponentialRampToValueAtTime(0.0005, t + dur * 0.65);
+  sub.connect(subGain).connect(c.destination);
+  sub.start(t);
+  sub.stop(t + dur * 0.7);
+
+  if (knock) {
+    const ns = c.createBufferSource();
+    ns.buffer = getKnockBuffer(c);
+    const bp = c.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(Math.min(2600, freq * 2.1), t);
+    bp.Q.setValueAtTime(4.5, t);
+    const ng = c.createGain();
+    ng.gain.setValueAtTime(peak * 0.35, t);
+    ng.gain.exponentialRampToValueAtTime(0.0005, t + 0.014);
+    ns.connect(bp).connect(ng).connect(c.destination);
+    ns.start(t);
+  }
+}
+
+// kind: 'message' | 'tag' | 'soft' | 'holler'
+export async function chime(kind = 'message', opts = {}) {
+  try {
+    const pref = soundPref();
+    if (!opts.force && !pref.on) return;
+    const c = getAudioCtx();
+    if (!c) return;
+    if (c.state === 'suspended') {
+      try { await c.resume(); } catch { return; }
+    }
+    if (c.state !== 'running') return;
+    const m = VOL[pref.level] || 1;
+    if (kind === 'soft') {
+      // Gentle single warm pop inside the open chat you're currently watching
+      playStepNote(c, 880, 0, 0.17, 0.16 * m, { knock: true });
+    } else if (kind === 'tag') {
+      // Unmistakable ascending 4-step Vernacular studio chord (D5 -> F#5 -> A5 -> D6)
+      playStepNote(c, 587.33, 0, 0.24, 0.24 * m, { knock: true });
+      playStepNote(c, 739.99, 0.065, 0.26, 0.24 * m);
+      playStepNote(c, 880.0, 0.13, 0.3, 0.26 * m);
+      playStepNote(c, 1174.66, 0.195, 0.42, 0.28 * m, { shimmer: true });
+    } else if (kind === 'holler') {
+      // Warm syncopated 3-note studio doorbell (D5 -> A5 -> F#5)
+      playStepNote(c, 587.33, 0, 0.38, 0.26 * m, { knock: true });
+      playStepNote(c, 880.0, 0.14, 0.42, 0.28 * m, { shimmer: true });
+      playStepNote(c, 739.99, 0.32, 0.52, 0.24 * m);
+    } else {
+      // 'message': crisp 2-step warm marimba (D5 -> A5 + subtle E6 shimmer)
+      playStepNote(c, 587.33, 0, 0.26, 0.24 * m, { knock: true });
+      playStepNote(c, 880.0, 0.095, 0.36, 0.26 * m, { shimmer: true, knock: true });
+    }
   } catch { /* no sound on this device */ }
 }

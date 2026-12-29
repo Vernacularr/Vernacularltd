@@ -3,6 +3,7 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Popover } from '@base-ui/react/popover';
 import { Av, Dialog, Faces, Icon, Steps, clock, colors, cx, list, secs, some, statusText, useAway, useStore } from './kit.jsx';
+import { chime } from './alerts.js';
 import Chat, { ThreadPanel } from './Chat.jsx';
 import { Nav, routeUrl } from './nav.js';
 import { add as uploadFile } from './files.js';
@@ -453,11 +454,9 @@ export function CallBar({ g }) {
 
 function useRinging() {
   useEffect(() => {
-    let ctx; try { ctx = new AudioContext(); } catch { return undefined; }
-    const note = (f, t) => { const o = ctx.createOscillator(), v = ctx.createGain(); o.frequency.value = f; v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(0.12, t + 0.02); v.gain.exponentialRampToValueAtTime(0.001, t + 0.5); o.connect(v).connect(ctx.destination); o.start(t); o.stop(t + 0.55); };
-    const ring = () => { if (ctx.state === 'running') { note(659, ctx.currentTime); note(523, ctx.currentTime + 0.28); } };
-    ring(); const i = setInterval(ring, 2400);
-    return () => { clearInterval(i); ctx.close().catch(() => {}); };
+    chime('holler');
+    const i = setInterval(() => chime('holler'), 2400);
+    return () => clearInterval(i);
   }, []);
 }
 export function Ringing({ onJoin }) {

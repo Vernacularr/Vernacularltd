@@ -4,6 +4,7 @@ import { Big, Dialog, Icon, ROLES, Steps, cx, dot, statusText, useStore } from '
 import { Nav } from './nav.js';
 import { Err, useProblems } from './Group.jsx';
 import { useWsTheme } from './theme.js';
+import { chime, setSoundPref, soundPref } from './alerts.js';
 
 const STAGE = 280;
 const OUT = 640;
@@ -171,6 +172,12 @@ function PhotoEditor({ src, onApply, onClose }) {
 export default function Me() {
   const s = useStore(), nav = useContext(Nav), p = s.mine;
   const { pref: themePref, system: sysTheme, setPref: setTheme } = useWsTheme();
+  const [snd, setSnd] = useState(() => soundPref());
+  const patchSnd = (patch, previewKind) => {
+    const next = setSoundPref(patch);
+    setSnd(next);
+    if (previewKind) chime(previewKind, { force: true });
+  };
   const groups = s.shared(s.me).filter((g) => !g.auto && !s.joining(g));
   const was = () => ({ name: p.name, job: p.job, phone: p.phone, about: p.about, photo: s.photo(p) || '', roles: Object.fromEntries(groups.map((g) => [g.id, s.role(g, s.me)])) });
   const [f, set] = useState(was), [busy, setBusy] = useState(false), [pic, setPic] = useState('');
@@ -240,6 +247,40 @@ export default function Me() {
                     </button>
                   );
                 })}
+              </div>
+            </fieldset>
+            <fieldset className="ws-snd-set">
+              <legend>Notification sound</legend>
+              <p className="hint">Vernacular Step — our studio marimba chime for messages, @mentions, reminders, and Hollers. Plays even when your browser tab is in the background.</p>
+              <div className="ws-snd-row">
+                <button
+                  type="button"
+                  className={cx('btn', snd.on && 'orange')}
+                  aria-pressed={snd.on}
+                  onClick={() => patchSnd({ on: !snd.on }, !snd.on ? 'message' : null)}
+                >
+                  <Icon n="bell" />
+                  <span>{snd.on ? 'Sound on' : 'Muted'}</span>
+                </button>
+                <div className="ws-snd-lvl" role="radiogroup" aria-label="Sound volume">
+                  {[['subtle', 'Subtle'], ['standard', 'Standard'], ['loud', 'Loud']].map(([id, lbl]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="radio"
+                      aria-checked={snd.level === id}
+                      className={cx(snd.level === id && 'on')}
+                      onClick={() => patchSnd({ level: id, on: true }, 'message')}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="ws-snd-tests">
+                <button type="button" className="btn" onClick={() => chime('message', { force: true })}><Icon n="play-fill" /><span>Test message</span></button>
+                <button type="button" className="btn" onClick={() => chime('tag', { force: true })}><Icon n="play-fill" /><span>Test @mention</span></button>
+                <button type="button" className="btn" onClick={() => chime('holler', { force: true })}><Icon n="play-fill" /><span>Test Holler</span></button>
               </div>
             </fieldset>
             <fieldset><legend>Photo</legend><div className="ph"><label className="btn up"><input type="file" accept="image/*" onChange={(e) => { choose(e.target.files[0]); e.target.value = ''; }} />{f.photo ? 'Change photo' : 'Choose a photo'}</label>{f.photo && <button type="button" className="btn" onClick={() => setEditSrc(rawUrl.current || f.photo)}>Adjust</button>}{f.photo && <button type="button" className="btn" onClick={() => put('photo', '')}>Remove</button>}<span>Crop, zoom and rotate before saving.</span></div><Err>{pic}</Err></fieldset>

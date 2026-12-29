@@ -1,7 +1,7 @@
 // Everything the workspace knows, kept in one place and updated live.
 // Components read from it with useStore() and redraw when it changes.
 import { Call } from './call.js';
-import { alertState, chime } from './alerts.js';
+import { alertState, chime, unlockSound } from './alerts.js';
 
 const PHOTOS = 'vws-photos';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -93,8 +93,10 @@ export class Store {
       this.lastMove = now;
       this.touch();
     };
+    this.unlock = () => unlockSound();
     document.addEventListener('visibilitychange', this.seen); window.addEventListener('focus', this.seen); window.addEventListener('online', this.seen);
     window.addEventListener('pointerdown', this.touch); window.addEventListener('keydown', this.touch);
+    window.addEventListener('pointerdown', this.unlock, { passive: true }); window.addEventListener('keydown', this.unlock, { passive: true });
     window.addEventListener('scroll', this.move, true); window.addEventListener('mousemove', this.move, { passive: true });
     this.touched = Date.now();
     this.beatT = setInterval(() => this.beat(), 2 * 60e3);
@@ -107,6 +109,7 @@ export class Store {
     [this.beatT, this.pollT, this.minT, this.downT].forEach(clearInterval);
     document.removeEventListener('visibilitychange', this.seen); window.removeEventListener('focus', this.seen); window.removeEventListener('online', this.seen);
     window.removeEventListener('pointerdown', this.touch); window.removeEventListener('keydown', this.touch);
+    window.removeEventListener('pointerdown', this.unlock); window.removeEventListener('keydown', this.unlock);
     window.removeEventListener('scroll', this.move, true); window.removeEventListener('mousemove', this.move);
   }
   async retry() { for (let i = 1; !this.ready && !this.stopped; i++) { await wait(Math.min(20, i * 3) * 1000); if (!this.ready) await this.boot().catch(() => {}); } }
@@ -228,7 +231,7 @@ export class Store {
         const id = Math.random();
         this.notice = { id, page: d.id, from: d.by, where: d.title || 'Page comment', text: d.text };
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 9000);
-        if (document.hasFocus() || alertState() !== 'on') chime();
+        chime('tag');
         this.bump();
       }
     } else if (event === 'inline_comment') {
@@ -248,7 +251,7 @@ export class Store {
           text: d.quote ? `“${d.quote}” — ${d.text}` : d.text,
         };
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
-        if (document.hasFocus() || alertState() !== 'on') chime();
+        chime('tag');
         this.bump();
       }
     } else if (event === 'mention_ping') {
@@ -263,7 +266,7 @@ export class Store {
           text: d.text || 'Tagged you in Workspace',
         };
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
-        if (document.hasFocus() || alertState() !== 'on') chime();
+        chime('tag');
         this.bump();
       }
     } else if (event === 'hq') {
@@ -279,7 +282,7 @@ export class Store {
         const id = Math.random();
         this.notice = { id, holler: d.code, from: d.by, where: 'Scheduled Holler', text: `Invited you to ${d.title}` };
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
-        if (document.hasFocus() || alertState() !== 'on') chime();
+        chime('tag');
         this.bump();
       }
     } else if (event === 'goal_checkin') {
@@ -300,7 +303,7 @@ export class Store {
           text: d.text ? `${d.title}: ${d.text}` : d.title,
         };
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 9000);
-        if (document.hasFocus() || alertState() !== 'on') chime();
+        chime('tag');
         this.bump();
       }
     } else if (event === 'access_request') {
@@ -309,7 +312,7 @@ export class Store {
         const id = Math.random();
         this.notice = { id, hq: true, from: d.who, where: 'Access request', text: `Asked for access to ${d.label}${d.note ? ` — ${d.note}` : ''}` };
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
-        if (document.hasFocus() || alertState() !== 'on') chime();
+        chime('tag');
         this.bump();
       }
     } else if (event === 'access_resolved') {
@@ -332,7 +335,7 @@ export class Store {
         const where = d.kind === 'comment' ? 'Task comment' : d.kind === 'informed' ? 'Informed on task' : 'Assigned task';
         this.notice = { id, task: d.id, from: d.by, where, text: d.text ? `${d.title}: ${d.text}` : d.title };
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 8000);
-        if (document.hasFocus() || alertState() !== 'on') chime();
+        chime('tag');
         this.bump();
       }
     } else if (event === 'message_reminders') {
@@ -364,7 +367,7 @@ export class Store {
         this.notice = { id, task: d.task, from: d.by || this.me, where: 'Reminder', text: d.kind === 'comment' && d.note ? `${d.title} — ${d.note}` : `${d.title}${d.label ? ` · ${d.label}` : ''}` };
       }
       clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 12000);
-      if (document.hasFocus() || alertState() !== 'on') chime();
+      chime('tag');
       this.bump();
     } else if (event === 'auto_ping') {
       const id = Math.random();
@@ -376,7 +379,7 @@ export class Store {
         text: d.text || d.title || 'Automated update',
       };
       clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
-      if (document.hasFocus() || alertState() !== 'on') chime();
+      chime('tag');
       this.bump();
     }
   }
@@ -387,7 +390,7 @@ export class Store {
     if (!known && !m.event && !m.gone && m.u !== this.me) {
       const fresh = new Date(m.at) > new Date(g.last || 0);
       if (fresh) g.last = m.at;
-      if (this.looking(m.g)) this.readSoon();
+      if (this.looking(m.g)) { chime('soft'); this.readSoon(); }
       else if (fresh) {
         g.unread++;
         const here = m.g === this.call.group && this.call.full;
@@ -404,8 +407,8 @@ export class Store {
     const id = Math.random();
     if (!this.onScreen(m.g)) this.notice = { id, g: m.g, m: m.id, p: m.p, from: m.u, where: g.kind === 'dm' ? '' : g.name, text: m.x.replace(/@\[([^\]\s]+)\]/g, (_, e) => `@${this.first(e)}`) || (m.files?.length > 1 ? `${m.files.length} files` : m.files?.[0]?.name || '') };
     clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 8000);
-    // the phone or computer's own alert already makes a sound when the app is in the background
-    if (!quiet && (document.hasFocus() || alertState() !== 'on')) chime();
+    const isTag = m.urgent || m.x.includes(`@[${this.me}]`) || /(^|\s)@all\b/.test(m.x);
+    if (!quiet) chime(isTag ? 'tag' : 'message');
   }
   // adds or updates one message in what is loaded; true if it was already there
   put(m) {
