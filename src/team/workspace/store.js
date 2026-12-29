@@ -1355,9 +1355,13 @@ export class Store {
     const where = g?.kind === 'dm' ? 'Direct Holler' : g?.name ? `In ${g.name}` : 'Incoming Holler';
     showRingNotification({ caller, where, groupId: d.g });
     this.ringStopT = setTimeout(() => {
-      if (this.ring?.id === id) this.clearRing();
+      if (this.ring?.id === id) this.declineRing(d.g, false);
     }, 45e3);
     this.bump();
+  }
+  declineRing(groupId, declined = true) {
+    this.clearRing();
+    if (groupId) this.rpc('ws_holler_decline', { p_group: groupId, p_declined: declined }).catch(() => {});
   }
   muteRing() {
     stopHollerRing();

@@ -111,6 +111,7 @@ alter table public.ws_messages add column if not exists forward_meta jsonb;
 alter table public.ws_messages add column if not exists poll jsonb;
 alter table public.ws_messages add column if not exists pinned_at timestamptz;
 alter table public.ws_messages add column if not exists pinned_by text;
+alter table public.ws_messages add column if not exists holler_meta jsonb;
 create index if not exists ws_messages_group_idx on public.ws_messages (group_id, created_at desc);
 create index if not exists ws_messages_parent_idx on public.ws_messages (parent_id, created_at);
 create index if not exists ws_messages_pinned_idx on public.ws_messages (group_id, pinned_at desc) where pinned_at is not null and not deleted;
@@ -212,7 +213,9 @@ create table if not exists public.ws_holler_rings (
   created_at timestamptz not null default now(),
   emailed_at timestamptz
 );
+alter table public.ws_holler_rings add column if not exists missed_posted_at timestamptz;
 create index if not exists ws_holler_rings_waiting_idx on public.ws_holler_rings (created_at) where emailed_at is null;
+create index if not exists ws_holler_rings_missed_idx on public.ws_holler_rings (created_at) where missed_posted_at is null;
 create table if not exists public.ws_push (
   endpoint text primary key check (endpoint like 'https://%' and length(endpoint) < 1000),
   email text not null, keys jsonb not null, added_at timestamptz not null default now()
@@ -855,6 +858,7 @@ language sql stable security definer set search_path = public as $$
     || case when m.forward_meta is not null and not m.deleted then jsonb_build_object('fwd', m.forward_meta) else '{}' end
     || case when m.poll is not null and not m.deleted then jsonb_build_object('poll', m.poll) else '{}' end
     || case when m.pinned_at is not null and not m.deleted then jsonb_build_object('pinned', jsonb_build_object('at', m.pinned_at, 'by', m.pinned_by)) else '{}' end
+    || case when m.holler_meta is not null and not m.deleted then jsonb_build_object('holler', m.holler_meta) else '{}' end
     || case when m.urgent then jsonb_build_object('urgent', true, 'seen', coalesce((select jsonb_agg(s.email) from ws_seen s where s.message_id = m.id), '[]')) else '{}' end
     || coalesce((select jsonb_build_object('r', jsonb_agg(jsonb_build_array(q.emoji, q.who) order by q.first))
         from (select emoji, jsonb_agg(email order by at) who, min(at) first from ws_reactions where message_id = m.id group by emoji) q having count(*) > 0), '{}')
@@ -1981,14 +1985,102 @@ create or replace function public.ws_holler_tell(p_group uuid) returns void lang
   select ws_tell(ws_members_of(p_group), 'holler', jsonb_build_object('g', p_group, 'who', (select coalesce(jsonb_agg(jsonb_build_object('e', email, 'at', joined_at) order by joined_at), '[]')
     from ws_holler where group_id = p_group and beat_at > now() - interval '70 seconds')))
 $$;
+create or replace function public.ws_holler_record_missed(p_ring_id uuid, p_reason text default 'missed') returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  r ws_holler_rings;
+  g ws_groups;
+  m ws_messages;
+  v_target uuid;
+  v_is_dm boolean;
+  v_k text;
+  v_body text;
+begin
+  update ws_holler_rings
+     set missed_posted_at = now()
+   where id = p_ring_id and missed_posted_at is null
+   returning * into r;
+  if not found then return; end if;
+
+  -- Callee actually joined — do not log a missed Holler
+  if exists (
+    select 1 from ws_holler
+    where group_id = r.group_id and email = r.email and beat_at > now() - interval '70 seconds'
+  ) then return; end if;
+
+  select * into g from ws_groups where id = r.group_id;
+  if not found or g.closed_at is not null then return; end if;
+
+  if g.kind = 'holler' then
+    -- Upgraded/standalone Holler rooms are hidden from the Chats sidebar: log into caller<->callee DM
+    v_k := least(r.caller, r.email) || '|' || greatest(r.caller, r.email);
+    select id into v_target from ws_groups where dm_key = v_k;
+    if v_target is null then
+      insert into ws_groups (kind, dm_key, created_by)
+      values ('dm', v_k, r.caller)
+      on conflict (dm_key) do update set dm_key = excluded.dm_key
+      returning id into v_target;
+      insert into ws_members (group_id, email, opened)
+      values (v_target, r.caller, true), (v_target, r.email, true)
+      on conflict do nothing;
+      perform ws_tell(array[r.caller, r.email], 'boot', '{}');
+    end if;
+    v_is_dm := true;
+  else
+    v_target := g.id;
+    v_is_dm := (g.kind = 'dm');
+  end if;
+
+  if v_is_dm then
+    if g.kind = 'holler' then
+      v_body := 'Missed Holler · Tried to holler you in ' || coalesce(nullif(g.name, ''), 'a group Holler');
+    elsif p_reason = 'declined' then
+      v_body := 'Missed Holler · Not available right now';
+    else
+      v_body := 'Missed Holler · Tried to holler you — no answer';
+    end if;
+  else
+    if p_reason = 'declined' then
+      v_body := 'Tried to holler @[' || r.email || '] — not available right now';
+    else
+      v_body := 'Tried to holler @[' || r.email || '] — no answer';
+    end if;
+  end if;
+
+  insert into ws_messages (group_id, author, kind, body, mentions, plain, holler_meta)
+  values (
+    v_target,
+    r.caller,
+    'message',
+    v_body,
+    case when v_is_dm then '{}'::text[] else array[r.email] end,
+    ws_plain(v_body),
+    jsonb_build_object(
+      'status', case when p_reason = 'declined' then 'declined' else 'missed' end,
+      'from', r.caller,
+      'to', r.email,
+      'source_group', r.group_id,
+      'source_name', case when g.kind = 'dm' then '' else coalesce(g.name, '') end
+    )
+  )
+  returning * into m;
+
+  perform ws_tell(ws_members_of(v_target), 'message', ws_message_json(m));
+  perform ws_tell(array[r.email], 'activity', '{}');
+end $$;
 create or replace function public.ws_holler_join(p_group uuid) returns void
 language plpgsql security definer set search_path = public as $$
-declare me text := ws_me(); first boolean; n int; o uuid;
+declare me text := ws_me(); first boolean; n int; o uuid; mr record;
 begin
   if not ws_in(p_group) then raise exception 'You are not in this group'; end if;
   if exists (select 1 from ws_groups where id = p_group and closed_at is not null) then raise exception 'This project is closed'; end if;
   delete from ws_holler where group_id = p_group and beat_at < now() - interval '70 seconds';
-  for o in delete from ws_holler where email = me and group_id <> p_group returning group_id loop perform ws_holler_tell(o); end loop;
+  for o in delete from ws_holler where email = me and group_id <> p_group returning group_id loop
+    for mr in select id from ws_holler_rings where group_id = o and caller = me and missed_posted_at is null and created_at > now() - interval '15 minutes' loop
+      perform ws_holler_record_missed(mr.id, 'missed');
+    end loop;
+    perform ws_holler_tell(o);
+  end loop;
   select count(*) into n from ws_holler where group_id = p_group and email <> me;
   if n >= 8 then raise exception 'This Holler is full. Up to 8 people can join.'; end if;
   insert into ws_holler (group_id, email) values (p_group, me) on conflict (group_id, email) do update set beat_at = now(), joined_at = clock_timestamp();
@@ -2004,9 +2096,29 @@ create or replace function public.ws_holler_beat(p_group uuid) returns void lang
 $$;
 create or replace function public.ws_holler_leave(p_group uuid) returns void
 language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); mr record;
 begin
-  delete from ws_holler where group_id = p_group and email = ws_me();
-  if found then perform ws_holler_tell(p_group); end if;
+  delete from ws_holler where group_id = p_group and email = me;
+  if found then
+    for mr in select id from ws_holler_rings where group_id = p_group and caller = me and missed_posted_at is null and created_at > now() - interval '15 minutes' loop
+      perform ws_holler_record_missed(mr.id, 'missed');
+    end loop;
+    perform ws_holler_tell(p_group);
+  end if;
+end $$;
+create or replace function public.ws_holler_decline(p_group uuid, p_declined boolean default true) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); mr record;
+begin
+  for mr in
+    select id from ws_holler_rings
+    where group_id = p_group and email = me and missed_posted_at is null and created_at > now() - interval '15 minutes'
+  loop
+    if p_declined then
+      update ws_holler_rings set emailed_at = coalesce(emailed_at, now()) where id = mr.id;
+    end if;
+    perform ws_holler_record_missed(mr.id, case when p_declined then 'declined' else 'missed' end);
+  end loop;
 end $$;
 create or replace function public.ws_holler_call(p_group uuid, p_email text) returns void
 language plpgsql security definer set search_path = public as $$
@@ -4948,7 +5060,7 @@ create or replace function public.ws_safe_date(p text) returns date
 language plpgsql stable set search_path = public as $$ begin return nullif(p, '')::date; exception when others then return null; end $$;
 create or replace function public.ws_tick() returns void
 language plpgsql security definer set search_path = public as $$
-declare t timestamp := now() at time zone 'Africa/Lagos'; p ws_people; r ws_reach; d date; h uuid; x record; rr ws_task_rules; nt ws_tasks; rem record; au ws_automations; dow int := extract(isodow from (now() at time zone 'Africa/Lagos')::date)::int; hr int := extract(hour from (now() at time zone 'Africa/Lagos'))::int; dr ws_pages; sm ws_scheduled_messages;
+declare t timestamp := now() at time zone 'Africa/Lagos'; p ws_people; r ws_reach; d date; h uuid; x record; rr ws_task_rules; nt ws_tasks; rem record; au ws_automations; dow int := extract(isodow from (now() at time zone 'Africa/Lagos')::date)::int; hr int := extract(hour from (now() at time zone 'Africa/Lagos'))::int; dr ws_pages; sm ws_scheduled_messages; mr record;
 begin
   -- automatically mark someone out after 1 hour away/inactive from the workspace tab
   for p in select * from ws_people where (
@@ -5083,6 +5195,9 @@ begin
     end;
   end loop;
   if exists (select 1 from ws_mention_mail_waiting) then perform ws_job('{"job":"mention_mail"}'); end if;
+  for mr in select id from ws_holler_rings where missed_posted_at is null and created_at < now() - interval '50 seconds' loop
+    perform ws_holler_record_missed(mr.id, 'missed');
+  end loop;
   delete from ws_holler_rings where emailed_at is null and created_at < now() - interval '30 minutes';
   if exists (select 1 from ws_holler_mail_waiting) then perform ws_job('{"job":"holler_mail"}'); end if;
   if exists (select 1 from ws_mail_waiting) then perform ws_job('{"job":"mail"}'); end if;
@@ -5101,7 +5216,7 @@ do $$ declare f record; begin
                      'ws_schedule_send', 'ws_scheduled_messages_list', 'ws_scheduled_message_cancel', 'ws_scheduled_message_send_now',
                      'ws_bookmarks_list', 'ws_bookmark_save', 'ws_bookmark_delete', 'ws_group_search', 'ws_typing',
                      'ws_profile', 'ws_status', 'ws_go_on_leave', 'ws_history', 'ws_history_allow', 'ws_activity', 'ws_mark_done', 'ws_search', 'ws_files', 'ws_answer',
-                     'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_holler_ring_all', 'ws_holler_invite_member', 'ws_holler_save_notes', 'ws_holler_guest_link', 'ws_push_save', 'ws_push_drop',
+                     'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_decline', 'ws_holler_call', 'ws_holler_ring_all', 'ws_holler_invite_member', 'ws_holler_save_notes', 'ws_holler_guest_link', 'ws_push_save', 'ws_push_drop',
                      'ws_hollers_scheduled_list', 'ws_holler_schedule_save', 'ws_holler_schedule_cancel', 'ws_holler_schedule_join', 'ws_holler_schedule_cal_link',
                      'ws_integrations_list', 'ws_integration_save', 'ws_integration_disconnect',
                      'ws_tasks_list', 'ws_task_detail', 'ws_task_save', 'ws_task_delete', 'ws_task_comment', 'ws_task_comment_delete', 'ws_task_cal_link',

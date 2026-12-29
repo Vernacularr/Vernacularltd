@@ -974,7 +974,7 @@ const dmCT = await as(chris, 'ws_dm', { p_email: tunde });
 await as(tunde, 'ws_read', { p_group: dmCT });
 ok('DM group json exposes other_read timestamp', !!(await boot(chris)).groups.find((g) => g.id === dmCT)?.other_read);
 
-// ── Holler Complete: DM-to-multi-person mid-call invite, ring payload hydration, ring_all & save to Meeting Notes
+// ── Holler Complete: DM-to-multi-person mid-call invite, ring payload hydration, ring_all, missed-holler chat cards & Meeting Notes
 await as(chris, 'ws_holler_join', { p_group: dmCT });
 const upg = await as(chris, 'ws_holler_invite_member', { p_group: dmCT, p_email: samuel });
 ok('inviting a 3rd teammate into a DM Holler upgrades it to a multi-person room',
@@ -982,14 +982,40 @@ ok('inviting a 3rd teammate into a DM Holler upgrades it to a multi-person room'
 const ringEv = (await q("select payload from realtime.messages where topic=$1 and event='ring' order by id desc limit 1", [`ws:${samuel}`]))[0]?.payload;
 ok('ring realtime payload hydrates upgraded holler group metadata for callee',
   ringEv?.g === upg.group.id && ringEv?.by === chris && ringEv?.group?.id === upg.group.id && ringEv?.group?.kind === 'holler');
+// Leaving upgraded kind='holler' room before callee joins posts Missed Holler into caller<->callee DM
+await as(chris, 'ws_holler_leave', { p_group: upg.group.id });
+const dmCS = await as(chris, 'ws_dm', { p_email: samuel });
+ok('missed holler from upgraded room posts into visible caller<->callee DM',
+  (await list(samuel, dmCS)).some((x) => x.holler?.from === chris && x.holler?.to === samuel && x.holler?.status === 'missed'));
+// Unanswered DM Holler posts missed card on caller leave and shows in Activity
+const dmCA = await as(chris, 'ws_dm', { p_email: ada });
+await as(chris, 'ws_holler_join', { p_group: dmCA });
+await as(chris, 'ws_holler_leave', { p_group: dmCA });
+ok('unanswered DM Holler posts Missed Holler message and appears in callee Activity',
+  (await list(ada, dmCA)).some((x) => x.holler?.from === chris && x.holler?.to === ada && x.holler?.status === 'missed')
+  && (await as(ada, 'ws_activity')).some((a) => a.g === dmCA && a.say?.holler?.to === ada));
+// Answered DM Holler does NOT post Missed Holler card
+const dmCZ = await as(chris, 'ws_dm', { p_email: zainab });
+await as(chris, 'ws_holler_join', { p_group: dmCZ });
+await as(zainab, 'ws_holler_join', { p_group: dmCZ });
+await as(chris, 'ws_holler_leave', { p_group: dmCZ });
+await as(zainab, 'ws_holler_leave', { p_group: dmCZ });
+ok('answered DM Holler does not post a Missed Holler card',
+  !(await list(zainab, dmCZ)).some((x) => !!x.holler));
+// Group Holler ring_all + decline posts exactly one declined card
 await as(chris, 'ws_holler_join', { p_group: rev });
 await as(samuel, 'ws_holler_join', { p_group: rev });
 const ringedN = await as(chris, 'ws_holler_ring_all', { p_group: rev });
 ok('ws_holler_ring_all rings non-joined active members and skips joined callers',
   ringedN === 2 && (await q("select count(*)::int c from realtime.messages where event='ring' and payload->>'g'=$1 and topic in ($2,$3)", [rev, `ws:${zainab}`, `ws:${tolu}`]))[0].c >= 2);
 await no('ws_holler_ring_all refuses callers not in the Holler', as(zainab, 'ws_holler_ring_all', { p_group: rev }), /Join the Holler/);
+await as(zainab, 'ws_holler_decline', { p_group: rev, p_declined: true });
 await as(chris, 'ws_holler_leave', { p_group: rev });
 await as(samuel, 'ws_holler_leave', { p_group: rev });
+await q('select public.ws_tick()');
+const zCards = (await list(zainab, rev)).filter((x) => x.holler?.to === zainab && x.holler?.from === chris);
+ok('declined group Holler posts exactly one declined card without duplicates on leave/tick',
+  zCards.length === 1 && zCards[0].holler.status === 'declined');
 const savedNotes = await as(chris, 'ws_holler_save_notes', {
   p_group: gen, p_title: 'Q1 Sprint Sync Notes', p_notes: 'Ship Chat & Holler upgrades',
   p_transcript: '[09:00] Christopher: Let us go live today', p_duration_secs: 420, p_attendees: [chris, tunde],

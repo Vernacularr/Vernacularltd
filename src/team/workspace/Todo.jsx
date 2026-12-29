@@ -11,7 +11,9 @@ function Entry({ x, replying, setReplying }) {
   const s = useStore(), nav = useContext(Nav), g = s.groups[x.g], say = x.say, [text, setText] = useState('');
   if (!g) return null;
   const last = say.u, people = x.from, many = people.length > 1;
-  const did = { urgent: 'in', tag: /(^|\s)@all\b/.test(say.x) ? 'tagged everyone in' : 'tagged you in', reply: 'replied to you in', dm: 'sent you a message' }[x.kind];
+  const did = say.holler
+    ? (x.kind === 'dm' ? 'tried to holler you' : 'tried to holler you in')
+    : { urgent: 'in', tag: /(^|\s)@all\b/.test(say.x) ? 'tagged everyone in' : 'tagged you in', reply: 'replied to you in', dm: 'sent you a message' }[x.kind];
   const open = () => nav.message({ g: x.g, id: x.id, p: say.p });
   const send = (e) => {
     e.preventDefault(); if (!text.trim()) return;
@@ -34,7 +36,7 @@ function Entry({ x, replying, setReplying }) {
         {replying === x.id && <form className="qr" onSubmit={send}><input className="inp" autoFocus maxLength={600} autoComplete="off" placeholder={`Reply to ${s.first(last)}`} aria-label={`Reply to ${s.person(last).name}`} value={text} onChange={(e) => setText(e.target.value)} /><button className="btn dark">Send</button><button type="button" className="btn" onClick={() => setReplying(null)}>Cancel</button></form>}
       </div>
       {x.done ? <div className="dn"><span>{x.done}</span>{x.done === 'Marked done' && <button type="button" onClick={() => { s.finish(x, false); s.say('Back at the top'); }}>Put back</button>}</div>
-        : replying !== x.id && <div className="ab"><button type="button" className="btn" onClick={() => (shut ? open() : setReplying(x.id))}>Reply</button><button type="button" className="btn" onClick={() => { s.finish(x, true); s.say(x.kind === 'urgent' ? `${s.first(last)} can see that you got it` : 'Marked done'); }}>{x.kind === 'urgent' ? 'Got it' : 'Done'}</button></div>}
+        : replying !== x.id && <div className="ab">{say.holler && !shut && <button type="button" className="btn orange" onClick={() => { nav.go({ g: g.id }); s.call.join(g); }}><Icon n="headphones" />Holler back</button>}<button type="button" className="btn" onClick={() => (shut ? open() : setReplying(x.id))}>Reply</button><button type="button" className="btn" onClick={() => { s.finish(x, true); s.say(x.kind === 'urgent' ? `${s.first(last)} can see that you got it` : 'Marked done'); }}>{x.kind === 'urgent' ? 'Got it' : 'Done'}</button></div>}
     </article>
   );
 }

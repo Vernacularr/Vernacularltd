@@ -598,7 +598,7 @@ export function CallBar({ g }) {
 
 export function Ringing({ onJoin }) {
   const s = useStore(), r = s.ring, g = s.groups[r.g] || r.group;
-  const no = () => s.clearRing();
+  const no = () => s.declineRing(r.g, true);
   if (!g) return null;
   const caller = s.person(r.by);
   const where = g.kind === 'dm' ? 'Just the two of you' : `In ${g.name}`;

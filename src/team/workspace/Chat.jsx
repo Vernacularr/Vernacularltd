@@ -275,6 +275,36 @@ function ReachLine({ m }) {
     return <div className="rch" key={r.id}><div><strong>{r.why ? `${r.why}. ` : ''}{r.back === 'Not today' ? 'Not back today' : `Back by ${r.back}`}</strong><p>Only you and line managers can see the reason.</p></div>{ring}</div>;
   });
 }
+function MissedHollerCard({ m, g, shut }) {
+  const s = useStore();
+  const h = m.holler;
+  const forMe = h.to === s.me;
+  const byMe = h.from === s.me;
+  const title = forMe
+    ? (h.status === 'declined' ? 'Declined Holler' : 'Missed Holler')
+    : byMe
+      ? `${s.first(h.to)} didn’t pick up`
+      : `Missed Holler · ${s.first(h.to)}`;
+  const sub = forMe
+    ? `${s.first(h.from)} tried to holler you${h.source_name && g.kind === 'dm' ? ` in ${h.source_name}` : ''} · ${stamp(m.at)}`
+    : `${s.first(h.from)} tried to holler ${s.first(h.to)} · ${stamp(m.at)}`;
+  return (
+    <div className="m-holler-card" role="status">
+      <div className="m-hc-ic" aria-hidden="true"><Icon n="phone-disconnect" /></div>
+      <div className="m-hc-body">
+        <strong>{title}</strong>
+        <span>{sub}</span>
+      </div>
+      {!shut && (
+        <button type="button" className={cx('btn m-hc-btn', forMe && 'orange')} onClick={() => s.call.join(g)}>
+          <Icon n="headphones" />
+          <span>{forMe ? 'Holler back' : 'Call again'}</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
 const gap = (a, b) => new Date(b) - new Date(a) < 15 * 60e3;
 
 export function Message({ m, before, g, inThread, hit, onQuote, isLastMineDm }) {
@@ -295,9 +325,9 @@ export function Message({ m, before, g, inThread, hit, onQuote, isLastMineDm }) 
     t.focus(); t.setSelectionRange(t.value.length, t.value.length);
   }, [editing]);
   if (m.event) return <p className="sysl"><EventText x={m.x} /></p>;
-  const more = before && !before.event && !before.gone && before.u === m.u && !before.urgent && !m.urgent && !m.gone && !m.reply_to && !m.fwd && !m.pinned && gap(before.at, m.at) && iso(before.at) === iso(m.at);
+  const more = before && !before.event && !before.gone && !before.holler && !m.holler && before.u === m.u && !before.urgent && !m.urgent && !m.gone && !m.reply_to && !m.fwd && !m.pinned && gap(before.at, m.at) && iso(before.at) === iso(m.at);
   const p = s.person(m.u), shut = !!g.closed, can = !m.state && !m.gone && !shut;
-  const canEdit = can && m.u === s.me && !m.poll && (Date.now() + s.skew - new Date(m.at).getTime() < 3600e3);
+  const canEdit = can && m.u === s.me && !m.poll && !m.holler && (Date.now() + s.skew - new Date(m.at).getTime() < 3600e3);
   const isSaved = s.savedIds?.has(m.id);
   const thread = () => nav.setPanel({ thread: m.p || m.id });
   const react = (e) => { setPick(false); setSheet(false); s.react(m, e); };
@@ -390,7 +420,7 @@ export function Message({ m, before, g, inThread, hit, onQuote, isLastMineDm }) 
               <button className="btn dark" disabled={saving || (!draft.trim() && !(m.files && m.files.length))}>{saving ? 'Saving…' : 'Save'}</button>
             </div>
           </form>
-        ) : m.gone ? <div className="body gone">Message deleted</div> : m.x && <div className="body">{more && hasTag && <span className="m-tag-badge m-tag-inline">{hasMyTag ? 'Tagged you' : 'Tagged'}</span>}<Rich x={m.x} highlights={msgHlThreads} onHighlightClick={(th) => setOpenHlAnchor(th.anchor)} />{more && m.edited && <span className="ed"> (edited)</span>}</div>}
+        ) : m.gone ? <div className="body gone">Message deleted</div> : m.holler ? <MissedHollerCard m={m} g={g} shut={shut} /> : m.x && <div className="body">{more && hasTag && <span className="m-tag-badge m-tag-inline">{hasMyTag ? 'Tagged you' : 'Tagged'}</span>}<Rich x={m.x} highlights={msgHlThreads} onHighlightClick={(th) => setOpenHlAnchor(th.anchor)} />{more && m.edited && <span className="ed"> (edited)</span>}</div>}
         {!m.gone && m.poll && <PollCard m={m} shut={shut} />}
         {!m.gone && m.x && <ChatUnfurl x={m.x} />}
         {!m.gone && <ReachLine m={m} />}
