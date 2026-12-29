@@ -27,6 +27,7 @@ export class Store {
     this.bookmarksByGroup = {};
     this.typingByGroup = {};
     this.typingSent = {};
+    this.manualOff = false; this.lastBeat = 0; this.hidAt = 0;
     this.spaces = []; this.spaceCatalog = []; this.myRequests = []; this.accessRequests = []; this.teamSpaces = [];
     this.drafts = {}; this.newFrom = {}; this.toast = null; this.ring = null; this.skew = 0;
     this.open = null; // the group on screen
@@ -57,12 +58,36 @@ export class Store {
       clearTimeout(this.downT);
       if (up) { if (!this.online) { this.online = true; this.bump(); } } else this.downT = setTimeout(() => { this.online = false; this.bump(); }, 6000);
     });
-    this.seen = () => { if (document.visibilityState === 'visible') { if (Date.now() - (this.last || 0) > 60e3) this.catchUp(); this.beat(); this.readSoon(); } };
-    this.touch = () => { this.touched = Date.now(); };
+    this.seen = () => {
+      if (document.visibilityState === 'hidden') { this.hidAt = Date.now(); return; }
+      if (document.visibilityState === 'visible') {
+        if (this.hidAt && Date.now() - this.hidAt > 30e3) this.manualOff = false;
+        this.hidAt = 0;
+        this.touched = Date.now();
+        if (Date.now() - (this.last || 0) > 60e3) this.catchUp();
+        this.beat(true);
+        this.readSoon();
+      }
+    };
+    this.touch = () => {
+      const now = Date.now();
+      this.touched = now;
+      if (!this.manualOff && this.ready && this.mine?.status === 'off' && !this.mine?.leave) {
+        this.beat(true);
+      }
+    };
+    this.lastMove = 0;
+    this.move = () => {
+      const now = Date.now();
+      if (now - this.lastMove < 15e3) return;
+      this.lastMove = now;
+      this.touch();
+    };
     document.addEventListener('visibilitychange', this.seen); window.addEventListener('focus', this.seen); window.addEventListener('online', this.seen);
     window.addEventListener('pointerdown', this.touch); window.addEventListener('keydown', this.touch);
+    window.addEventListener('scroll', this.move, true); window.addEventListener('mousemove', this.move, { passive: true });
     this.touched = Date.now();
-    this.beatT = setInterval(() => this.beat(), 5 * 60e3);
+    this.beatT = setInterval(() => this.beat(), 2 * 60e3);
     // without a live connection, look every 20 seconds instead
     this.pollT = setInterval(() => { if (!this.online && document.visibilityState === 'visible') this.catchUp(); }, 20e3);
     this.minT = setInterval(() => this.bump(), 60e3);
@@ -72,11 +97,27 @@ export class Store {
     [this.beatT, this.pollT, this.minT, this.downT].forEach(clearInterval);
     document.removeEventListener('visibilitychange', this.seen); window.removeEventListener('focus', this.seen); window.removeEventListener('online', this.seen);
     window.removeEventListener('pointerdown', this.touch); window.removeEventListener('keydown', this.touch);
+    window.removeEventListener('scroll', this.move, true); window.removeEventListener('mousemove', this.move);
   }
   async retry() { for (let i = 1; !this.ready && !this.stopped; i++) { await wait(Math.min(20, i * 3) * 1000); if (!this.ready) await this.boot().catch(() => {}); } }
   // an admin switched the workspace off for this person
   out(e) { if (/do not have access|not on the team/.test(e.message)) this.denied = true; return this.denied; }
-  beat() { if (document.visibilityState === 'visible' && Date.now() - this.touched < 6 * 60e3) this.rpc('ws_beat').catch(() => {}); }
+  beat(force = false) {
+    if (document.visibilityState !== 'visible') return;
+    if (Date.now() - this.touched >= 5 * 60e3 && !this.call.group) return;
+    const me = this.mine;
+    if (this.manualOff && me?.status === 'off') return;
+    const now = Date.now();
+    if (!(force && me?.status === 'off') && now - (this.lastBeat || 0) < 30e3) return;
+    this.lastBeat = now;
+    if (me && me.status === 'off' && !me.leave) {
+      const isoNow = new Date(now + this.skew).toISOString();
+      const day = me.day && new Date(me.day).toDateString() === new Date(isoNow).toDateString() ? me.day : isoNow;
+      this.people = { ...this.people, [this.me]: { ...me, status: 'in', since: isoNow, day, back: null } };
+      this.bump();
+    }
+    this.rpc('ws_beat').catch(() => {});
+  }
   catchUp() { this.last = Date.now(); this.reboot(); if (this.open && this.msgs[this.open]) this.load(this.open).catch(() => {}); }
 
   async boot() {
@@ -1320,6 +1361,7 @@ export class Store {
     this.reActivity();
   }
   async status(s, site = false) {
+    this.manualOff = (s === 'off');
     const p = this.mine, now = new Date().toISOString();
     this.people = { ...this.people, [this.me]: { ...p, status: s, site, since: now, day: s !== 'off' ? (p.day && new Date(p.day).toDateString() === new Date().toDateString() ? p.day : now) : p.day, back: null, leave: null } };
     this.bump();

@@ -2,7 +2,7 @@
 // The design was approved as a clickable prototype first; these screens follow it. Rules live in supabase/workspace.sql.
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Store } from './store.js';
-import { Av, Faces, Icon, NARROW, PHONE, StoreProvider, addDays, cx, is, iso, mins, statusText, useAway, useMedia, useStore, weekday } from './kit.jsx';
+import { Av, Faces, Icon, NARROW, PHONE, StoreProvider, addDays, cx, is, iso, statusText, useAway, useMedia, useStore } from './kit.jsx';
 import { Nav, readRoute, routeUrl } from './nav.js';
 import { alertState, later, ready, refresh, turnOff, turnOn } from './alerts.js';
 import Chat, { PeoplePanel, PinsPanel, ThreadPanel, closedLine, subOf } from './Chat.jsx';
@@ -274,14 +274,12 @@ function Notice({ n }) {
   return <div className="notice" role="status"><button type="button" className="nt" onClick={() => { if (n.holler) { shut(); nav.go({ holler: n.holler }); return; } if (n.hq) { shut(); nav.go({ v: 'hq' }); return; } if (n.goal) { shut(); nav.go({ v: 'goals', gl: n.goal }); return; } if (n.inline) { shut(); const { type, target, g: pg } = n.inline; if (type === 'hq') nav.go({ v: 'hq' }); else if (type === 'goal') nav.go({ v: 'goals', gl: target }); else if (type === 'task') nav.task(target); else if (type === 'message' && pg) nav.message({ g: pg, id: target }); else if (type === 'project') nav.go({ v: 'projects', pr: target }); else if (type === 'page') { if (pg) nav.go({ v: 'projects', pr: pg, tab: 'docs', pg: target }); else nav.go({ v: 'docs', pg: target }); } return; } if (n.task) { shut(); nav.go({ v: s.allTasks ? 'tasks' : 'office', t: n.task }); return; } if (n.page) { shut(); nav.go({ v: 'docs', pg: n.page }); return; } const here = s.call.full && n.g === s.call.group; if (here) s.call.side = 'chat'; else s.call.full = false; shut(); if (!here) nav.message({ g: n.g, id: n.m, p: n.p }); }}><Av p={s.person(n.from)} size={36} status={false} /><span><strong className="trunc">{s.person(n.from).name}{n.where && ` in ${n.where}`}</strong><span className="trunc">{n.text}</span></span></button><button type="button" className="x" aria-label="Close" onClick={shut}><Icon n="x" /></button></div>;
 }
 function Strip() {
-  const s = useStore(), [st, setSt] = useState(alertState), [hid, setHid] = useState(false), p = s.mine, now = mins(Date.now());
-  const work = weekday(iso()) < 5 && now >= 480 && now < 1020, fresh = !p.day || iso(p.day) !== iso();
+  const s = useStore(), [st, setSt] = useState(alertState), [hid, setHid] = useState(false);
   const no = () => { if (st === 'install') sessionStorage.setItem('vws-install', '1'); else later(); setHid(true); };
   // alerts come first: without them, nobody here can be reached
   const askNow = !hid && ['ask', 'install'].includes(st) && !(st === 'install' && sessionStorage.getItem('vws-install'));
   if (askNow && st === 'install') return <div className="strip"><p><strong>To get alerts on your iPhone,</strong> tap Share, then Add to Home Screen, and open it from there.</p><button type="button" className="btn" onClick={no}>Not now</button></div>;
   if (askNow) return <div className="strip"><p><strong>Turn on alerts on this device.</strong> You’ll hear about tags, direct messages and Hollers.</p><button type="button" className="btn" onClick={no}>Not now</button><button type="button" className="btn dark" onClick={async () => { await turnOn(s); setSt(alertState()); }}>Turn on</button></div>;
-  if (work && fresh && p.status === 'off' && !p.leave) return <div className="strip"><p><strong>You are not marked in yet.</strong> The team sees you as out.</p><button type="button" className="btn dark" onClick={() => s.status('in')}>I’m in</button></div>;
   return null;
 }
 
@@ -493,7 +491,7 @@ function DeniedWorkspaceGate({ s, onDashboard }) {
   );
 }
 
-const ST = [['in', 'In', 'in'], ['busy', 'In a meeting', 'busy'], ['brk', 'On a break', 'busy'], ['off', 'Finished for today', 'off']];
+const ST = [['in', 'In', 'in'], ['busy', 'In a meeting', 'busy'], ['brk', 'On a break', 'busy'], ['off', 'Away', 'off']];
 function StatusMenu({ close, onDashboard, onSignOut }) {
   const s = useStore(), nav = useNavIn(), p = s.mine, [leave, setLeave] = useState(null), al = alertState();
   const { pref: themePref } = useWsTheme();
@@ -503,7 +501,8 @@ function StatusMenu({ close, onDashboard, onSignOut }) {
     <label className="sl">Last day of your leave<input type="date" className="inp" autoFocus min={iso()} max={addDays(iso(), 120)} value={leave} onChange={(e) => setLeave(e.target.value)} /></label><p className="hint">You show as out until then. Messages for you come by email.</p><div className="lb"><button type="button" className="btn" onClick={() => setLeave(null)}>Back</button><button className="btn dark" disabled={!leave}>Start leave</button></div></form>;
   return (
     <div className="pop stat" role="menu">
-      {ST.map(([st, t, c]) => <button type="button" key={t} role="menuitem" className={cx('opt', p.status === st && !p.back && (st !== 'off' || statusText(p) === t) && 'cur')} onClick={() => { close(); s.status(st, false); }}><span className={cx('sq', c)} />{t}</button>)}
+      <p className="stat-auto-note">Auto-in while active · Out after 1 hr away</p>
+      {ST.map(([st, t, c]) => <button type="button" key={t} role="menuitem" className={cx('opt', p.status === st && !p.back && 'cur')} onClick={() => { close(); s.status(st, false); }}><span className={cx('sq', c)} />{t}</button>)}
       <button type="button" role="menuitem" className={cx('opt', p.leave && 'cur')} onClick={() => setLeave('')}><span className="sq off" />On leave</button>
       <hr />{opt('General settings & profile', () => nav.go({ v: 'me' }), <small>{themeLabel}</small>)}
       {['on', 'off', 'ask'].includes(al) && opt('Alerts on this device', () => (al === 'on' ? turnOff(s) : turnOn(s)), <small>{al === 'on' ? 'On' : 'Off'}</small>)}

@@ -911,7 +911,7 @@ begin
     if a.email is null then delete from ws_members m using ws_groups x where x.id = m.group_id and x.kind <> 'dm' and m.email = p_email; end if;
     -- someone who never used it, and whom no message names, leaves nothing behind
     if not exists (select 1 from ws_members m join ws_groups x on x.id = m.group_id where m.email = p_email and x.auto is null)
-      and not exists (select 1 from ws_messages where author = p_email or position('@[' || p_email || ']' in body) > 0) and not exists (select 1 from ws_log where email = p_email)
+      and not exists (select 1 from ws_messages where author = p_email or position('@[' || p_email || ']' in body) > 0) and not exists (select 1 from ws_log where email = p_email and not auto)
       and not exists (select 1 from ws_leave where email = p_email) then
       delete from ws_members where email = p_email;
       delete from ws_people where email = p_email;
@@ -954,6 +954,13 @@ declare me text := ws_me(); admin boolean := is_team_admin(); mgr boolean := is_
 begin
   if not exists (select 1 from ws_people where email = me) then perform ws_sync_person(me); end if;
   update ws_people set active_at = now() where email = me;
+  if exists (
+    select 1 from ws_people
+    where email = me and status = 'off'
+      and not coalesce(leave_to >= ws_today(), false)
+  ) then
+    perform ws_set_status(me, 'in', false, true, now());
+  end if;
   return jsonb_build_object('me', me, 'manager', mgr, 'admin', admin,
     'all_tasks', ws_has_space('all_tasks', me),
     'spaces', to_jsonb(ws_user_spaces(me)),
@@ -995,10 +1002,21 @@ end $$;
 create or replace function public.ws_photos(p_who text[]) returns jsonb language sql stable security definer set search_path = public as $$
   select coalesce(jsonb_object_agg(email, photo), '{}') from ws_people where photo is not null and email = any (p_who) and ws_me() is not null
 $$;
--- keeps "open in front of them" fresh, so a day that nobody finished can end by itself
-create or replace function public.ws_beat() returns void language sql security definer set search_path = public as $$
-  update ws_people set active_at = now() where email = ws_me()
-$$;
+-- keeps "open in front of them" fresh and automatically marks them In while active in the tab
+create or replace function public.ws_beat() returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if me is null then return; end if;
+  update ws_people set active_at = now() where email = me;
+  if exists (
+    select 1 from ws_people
+    where email = me and status = 'off'
+      and not coalesce(leave_to >= ws_today(), false)
+  ) then
+    perform ws_set_status(me, 'in', false, true, now());
+  end if;
+end $$;
 
 -- ── Messages ────────────────────────────────────────────────────────────────────────────────
 -- The latest p_limit messages before a time; or, to open one message, everything from just before it.
@@ -4833,11 +4851,12 @@ create or replace function public.ws_tick() returns void
 language plpgsql security definer set search_path = public as $$
 declare t timestamp := now() at time zone 'Africa/Lagos'; p ws_people; r ws_reach; d date; h uuid; x record; rr ws_task_rules; nt ws_tasks; rem record; au ws_automations; dow int := extract(isodow from (now() at time zone 'Africa/Lagos')::date)::int; hr int := extract(hour from (now() at time zone 'Africa/Lagos'))::int; dr ws_pages; sm ws_scheduled_messages;
 begin
-  -- a forgotten "Finished for today" ends at 5:00, once the person has been away from the app for half an hour
-  for p in select * from ws_people where status <> 'off' and (
-      (since at time zone 'Africa/Lagos')::date < t::date or (t::time >= time '17:00' and coalesce(active_at, since) < now() - interval '30 minutes')) loop
-    d := (p.since at time zone 'Africa/Lagos')::date;
-    perform ws_set_status(p.email, 'off', false, true, greatest(p.since + interval '1 minute', (d + time '17:00') at time zone 'Africa/Lagos'));
+  -- automatically mark someone out after 1 hour away/inactive from the workspace tab
+  for p in select * from ws_people where (
+      (status = 'in' and coalesce(active_at, since) < now() - interval '1 hour')
+      or (status in ('busy', 'brk') and (since at time zone 'Africa/Lagos')::date < t::date and coalesce(active_at, since) < now() - interval '1 hour')
+    ) loop
+    perform ws_set_status(p.email, 'off', false, true, now());
   end loop;
   -- back from "Back by 11:30"
   for p in select * from ws_people where back is not null and back_at < now() loop

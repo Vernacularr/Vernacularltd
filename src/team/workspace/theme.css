@@ -3316,3 +3316,11 @@ body.ws-body { background: var(--s-canvas, #161614); }
 .vws .hdock .hc.hrec[aria-pressed="true"] { background: #dc2626; color: #fff; }
 .vws .hdock .hc.hnd[aria-pressed="true"], .vws .hdock .hc.cc[aria-pressed="true"] { background: #F75115; color: #fff; }
 .vws .hdock .hc.nts[aria-pressed="true"], .vws .hdock .hc.ppl[aria-pressed="true"], .vws .hdock .hc.set[aria-pressed="true"], .vws .hdock .hc.cht[aria-pressed="true"] { background: rgba(255,255,255,0.2); color: #fff; }
+
+.vws .stat-auto-note {
+  margin: 0 0 4px;
+  padding: 5px 10px 7px;
+  font-size: 11px;
+  color: var(--ws-muted);
+  border-bottom: 1px solid var(--ws-line);
+}

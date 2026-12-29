@@ -178,20 +178,33 @@ await no('only the admin gives access', as(ife, 'ws_history_allow', { p_email: i
 await as(chris, 'ws_history_allow', { p_email: ife, p_on: true });
 ok('then they can', Array.isArray((await hist(ife)).log) && (await boot(ife)).history);
 const iso = (await q('select extract(isodow from ws_today())::int d'))[0].d;
-ok('weekends are not recorded', (await q('select count(*)::int c from ws_log'))[0].c === (iso < 6 ? 1 : 0));
-// yesterday's forgotten day ends at 5:00
-await q("update ws_people set status='in', since=(ws_today()-1+time '08:50') at time zone 'Africa/Lagos', day_start=(ws_today()-1+time '08:50') at time zone 'Africa/Lagos' where email=$1", [kemi]);
+ok('weekends are not recorded', iso < 6 ? (await q('select count(*)::int c from ws_log'))[0].c >= 1 : (await q('select count(*)::int c from ws_log'))[0].c === 0);
+// auto-in on boot/beat, auto-out after 1 hour away/inactive, manual break preserved
+await q("update ws_people set status='off', active_at=now()-interval '2 hours' where email=$1", [kemi]);
+await boot(kemi);
+ok('opening workspace automatically marks an off teammate in', (await q('select status from ws_people where email=$1', [kemi]))[0].status === 'in');
+await q("update ws_people set active_at=now()-interval '30 minutes' where email=$1", [kemi]);
 await db.query('select ws_tick()');
-const k = (await q("select status, to_char(since at time zone 'Africa/Lagos','HH24:MI') t from ws_people where email=$1", [kemi]))[0];
-ok('a forgotten day ends at 5:00', k.status === 'off' && k.t === '17:00', k);
+ok('still in within 1 hour of activity', (await q('select status from ws_people where email=$1', [kemi]))[0].status === 'in');
+await q("update ws_people set active_at=now()-interval '65 minutes' where email=$1", [kemi]);
+await db.query('select ws_tick()');
+ok('automatically marked out after 1 hour away', (await q('select status from ws_people where email=$1', [kemi]))[0].status === 'off');
+await as(kemi, 'ws_beat');
+ok('returning to the tab (ws_beat) automatically marks them in again', (await q('select status from ws_people where email=$1', [kemi]))[0].status === 'in');
+await as(kemi, 'ws_status', { p_status: 'brk' });
+await boot(kemi);
+await as(kemi, 'ws_beat');
+ok('manual break status is preserved across boot and beat', (await q('select status from ws_people where email=$1', [kemi]))[0].status === 'brk');
+await q("update ws_people set day_start=null where email=$1", [kemi]);
 await as(kemi, 'ws_go_on_leave', { p_to: (await q('select (ws_today()+3)::text d'))[0].d });
-ok('on leave', (await boot(ada)).people.find((x) => x.e === kemi).leave);
+await boot(kemi);
+ok('on leave stays off even when opening workspace', (await boot(ada)).people.find((x) => x.e === kemi).leave && (await q('select status from ws_people where email=$1', [kemi]))[0].status === 'off');
 await as(kemi, 'ws_status', { p_status: 'in' });
 ok('back early', !(await boot(ada)).people.find((x) => x.e === kemi).leave && (await q('select * from ws_leave')).length === 0);
 
 // ── can't reach (made to think it is a working hour)
 const def = (await q("select pg_get_functiondef('ws_tick'::regproc) d"))[0].d;
-await db.exec(def.replace("ws_workday(t::date) and t::time between time '09:00' and time '17:00'", 'true').replace(/t::time >= time '17:00'/, 'false'));
+await db.exec(def.replace("ws_workday(t::date) and t::time between time '09:00' and time '17:00'", 'true'));
 await as(samuel, 'ws_status', { p_status: 'in' });
 await q("update ws_people set since=now()-interval '20 minutes', active_at=now() where email=$1", [samuel]);
 const ds = await as(chris, 'ws_dm', { p_email: samuel });

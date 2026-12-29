@@ -69,7 +69,7 @@ export function statusText(p) {
   if (p.status === 'busy') return 'In a meeting';
   if (p.status === 'brk') return 'On a break';
   if (p.status === 'in') return `In since ${clock(p.day || p.since)}`;
-  return p.day && iso(p.day) === iso() ? 'Finished for today' : 'Not in';
+  return p.day && iso(p.day) === iso() ? 'Away' : 'Out';
 }
 
 // finished for today or on leave: not alerted, but emailed after 30 minutes
