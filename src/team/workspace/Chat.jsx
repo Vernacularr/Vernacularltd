@@ -48,11 +48,27 @@ export function Sound({ f }) {
     setSpd(next);
     if (au.current) au.current.playbackRate = next;
   };
-  const seek = (e) => { if (!au.current || !f.dur) return; const r = wave.current.getBoundingClientRect(); au.current.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.min(208, r.width))) * f.dur; };
-  const button = <button type="button" onClick={toggle} aria-label={`${on ? 'Pause' : 'Play'} ${f.name}`}><Icon n={on ? 'pause-fill' : 'play-fill'} /></button>;
+  const seek = (e) => { if (!au.current || !f.dur) return; const r = wave.current.getBoundingClientRect(); au.current.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))) * f.dur; };
+  const button = <button type="button" className="v-play" onClick={toggle} aria-label={`${on ? 'Pause' : 'Play'} ${f.name}`}><Icon n={on ? 'pause-fill' : 'play-fill'} /></button>;
   const left = on || at ? secs(at) : f.dur ? secs(f.dur) : '';
   const spdBtn = <button type="button" className="v-spd num" aria-label={`Playback speed ${spd}x`} title="Change playback speed" onClick={cycleSpeed}>{spd}×</button>;
-  if (f.voice && Array.isArray(f.peaks)) return <div className="voice">{button}<div className="wave" ref={wave} onClick={seek} style={{ '--at': `${100 - Math.min(100, at / (f.dur || 1) * 100)}%` }}><Bars peaks={f.peaks} /><Bars peaks={f.peaks} /></div><small className="num">{left}</small>{spdBtn}</div>;
+  if (f.voice && Array.isArray(f.peaks)) {
+    return (
+      <div className={cx('voice', on && 'is-playing')}>
+        {button}
+        <div className="v-body">
+          <div className="wave" ref={wave} onClick={seek} style={{ '--at': `${100 - Math.min(100, (at / (f.dur || 1)) * 100)}%` }}>
+            <Bars peaks={f.peaks} />
+            <Bars peaks={f.peaks} />
+          </div>
+          <div className="v-foot">
+            <small className="num">{left}</small>
+            {spdBtn}
+          </div>
+        </div>
+      </div>
+    );
+  }
   return <div className="aud">{button}<span className="ft"><strong className="trunc">{f.name}</strong><small className="num">{[left, size(f.size)].filter(Boolean).join(', ')}</small></span>{spdBtn}</div>;
 }
 export function LinkPreview({ f, onClose }) {
@@ -414,45 +430,75 @@ export function Message({ m, before, g, inThread, hit, onQuote, isLastMineDm }) 
     ['Copy text', 'file-text', copy, !!m.x],
     ['Delete message', 'trash', () => { setSheet(false); setSure(true); }, can && m.u === s.me],
   ];
+  const mine = m.u === s.me;
+  const dm = g.kind === 'dm';
+  const dmSeen = mine && dm && !m.state && !m.gone && g.other_read && new Date(g.other_read) >= new Date(m.at);
   const msgHlThreads = groupThreads(s.getInlineComments('message', m.id)).filter((th) => !th.resolved);
   const hasTag = !m.gone && !!m.x && (/@\[[^\]]+\]/.test(m.x) || /(^|\s)@all\b/.test(m.x));
   const hasMyTag = !m.gone && !!m.x && (m.x.includes(`@[${s.me}]`) || /(^|\s)@all\b/.test(m.x));
-  const dmSeen = isLastMineDm && g.kind === 'dm' && g.other_read && new Date(g.other_read) >= new Date(m.at);
   return (
-    <article ref={ref} className={cx('m', more && 'more', m.urgent && !m.gone && 'urgent', m.pinned && !m.gone && 'is-pinned', hasMyTag ? 'has-my-tag' : hasTag && 'has-tag', hit && 'hit', m.state && 'wait-send', editing && 'editing')} data-cm-type={!m.gone && !m.state ? 'message' : undefined} data-cm-target={!m.gone && !m.state ? m.id : undefined} data-cm-label={g.name} {...touch}>
-      {more ? <Time at={m.at} className="gut num" /> : <button type="button" className="avb" tabIndex={-1} aria-label={`${p.name}, profile`} onClick={() => nav.person(m.u)}><Av p={p} status={false} /></button>}
-      <div>
-        {m.pinned && !m.gone && (
-          <div className="m-pin-line"><Icon n="push-pin" /><span>Pinned by {m.pinned.by === s.me ? 'you' : s.first(m.pinned.by)}</span></div>
-        )}
-        {m.fwd && !m.gone && (
-          <div className="m-fwd-line"><Icon n="share-fat" /><span>Forwarded from <strong>{m.fwd.group}</strong> · {s.first(m.fwd.from)}</span></div>
-        )}
-        {m.reply_to && !m.gone && (
-          <button type="button" className="m-quote" onClick={() => nav.message({ g: g.id, id: m.reply_to.id })}>
-            <span className="m-q-bar" aria-hidden="true" />
-            <span className="m-q-tx trunc"><strong>{s.first(m.reply_to.u)}</strong> {m.reply_to.gone ? 'Message deleted' : m.reply_to.x ? <Rich x={m.reply_to.x} links={false} /> : `${m.reply_to.files_n || 1} file`}</span>
-          </button>
-        )}
-        {!more && <div className="who">{m.urgent && !m.gone && <span className="urg">Urgent</span>}{hasTag && <span className="m-tag-badge">{hasMyTag ? 'Tagged you' : 'Tagged'}</span>}<button type="button" className="nm" onClick={() => nav.person(m.u)}><strong>{p.name}</strong></button><span>{g.kind === 'dm' ? p.job : s.role(g, m.u)}</span><Time at={m.at} />{m.edited && !m.gone && <span className="ed">(edited)</span>}</div>}
-        {editing ? (
-          <form className="edit-box" onSubmit={saveEdit}>
-            <textarea ref={edRef} rows={1} value={draft} maxLength={7000} aria-label="Edit message" onChange={(e) => setDraft(e.target.value)} onKeyDown={editKeys} />
-            <div className="edit-bar">
-              <span className="edit-hint">Enter to save · Esc to cancel</span>
-              <button type="button" className="btn" onClick={() => setEditing(false)} disabled={saving}>Cancel</button>
-              <button className="btn dark" disabled={saving || (!draft.trim() && !(m.files && m.files.length))}>{saving ? 'Saving…' : 'Save'}</button>
+    <article ref={ref} className={cx('m', mine ? 'mine' : 'theirs', dm && 'in-dm', more && 'more', m.urgent && !m.gone && 'urgent', m.pinned && !m.gone && 'is-pinned', hasMyTag ? 'has-my-tag' : hasTag && 'has-tag', hit && 'hit', m.state && 'wait-send', editing && 'editing')} data-cm-type={!m.gone && !m.state ? 'message' : undefined} data-cm-target={!m.gone && !m.state ? m.id : undefined} data-cm-label={g.name} {...touch}>
+      {!mine && (more ? <span className="av-gap" aria-hidden="true" /> : <button type="button" className="avb" tabIndex={-1} aria-label={`${p.name}, profile`} onClick={() => nav.person(m.u)}><Av p={p} size={30} status={false} /></button>)}
+      <div className="m-col">
+        <div className="m-bub">
+          {m.pinned && !m.gone && (
+            <div className="m-pin-line"><Icon n="push-pin" /><span>Pinned by {m.pinned.by === s.me ? 'you' : s.first(m.pinned.by)}</span></div>
+          )}
+          {m.fwd && !m.gone && (
+            <div className="m-fwd-line"><Icon n="share-fat" /><span>Forwarded from <strong>{m.fwd.group}</strong> · {s.first(m.fwd.from)}</span></div>
+          )}
+          {m.reply_to && !m.gone && (
+            <button type="button" className="m-quote" onClick={() => nav.message({ g: g.id, id: m.reply_to.id })}>
+              <span className="m-q-bar" aria-hidden="true" />
+              <span className="m-q-tx trunc"><strong>{s.first(m.reply_to.u)}</strong> {m.reply_to.gone ? 'Message deleted' : m.reply_to.x ? <Rich x={m.reply_to.x} links={false} /> : `${m.reply_to.files_n || 1} file`}</span>
+            </button>
+          )}
+          {((!mine && !dm && !more) || (m.urgent && !m.gone) || hasTag) && (
+            <div className="who">
+              {m.urgent && !m.gone && <span className="urg">Urgent</span>}
+              {hasTag && <span className="m-tag-badge">{hasMyTag ? 'Tagged you' : 'Tagged'}</span>}
+              {!mine && !dm && !more && <><button type="button" className="nm" onClick={() => nav.person(m.u)}><strong>{p.name}</strong></button><span>{s.role(g, m.u)}</span></>}
             </div>
-          </form>
-        ) : m.gone ? <div className="body gone">Message deleted</div> : m.x && <div className="body">{more && hasTag && <span className="m-tag-badge m-tag-inline">{hasMyTag ? 'Tagged you' : 'Tagged'}</span>}<Rich x={m.x} highlights={msgHlThreads} onHighlightClick={(th) => setOpenHlAnchor(th.anchor)} />{more && m.edited && <span className="ed"> (edited)</span>}</div>}
-        {!m.gone && m.poll && <PollCard m={m} shut={shut} />}
-        {!m.gone && m.x && <ChatUnfurl x={m.x} />}
-        {!m.gone && <ReachLine m={m} />}
-        {m.urgent && !m.gone && !m.state && <Seen m={m} g={g} />}
-        {m.files && <Files files={m.files} />}
-        {m.state === 'sending' && <p className="st">Sending…</p>}
-        {m.state === 'failed' && <p className="st bad" role="alert">{m.why || 'Not sent. Check your connection.'} <button type="button" onClick={() => s.post(m)}>Try again</button> <button type="button" onClick={() => s.discard(m)}>Delete</button></p>}
-        {isLastMineDm && !m.state && !m.gone && <p className={cx('dm-seen', dmSeen && 'is-seen')}>{dmSeen ? `Seen by ${s.first(s.other(g).e)}` : 'Sent'}</p>}
+          )}
+          {editing ? (
+            <form className="edit-box" onSubmit={saveEdit}>
+              <textarea ref={edRef} rows={1} value={draft} maxLength={7000} aria-label="Edit message" onChange={(e) => setDraft(e.target.value)} onKeyDown={editKeys} />
+              <div className="edit-bar">
+                <span className="edit-hint">Enter to save · Esc to cancel</span>
+                <button type="button" className="btn" onClick={() => setEditing(false)} disabled={saving}>Cancel</button>
+                <button className="btn dark" disabled={saving || (!draft.trim() && !(m.files && m.files.length))}>{saving ? 'Saving…' : 'Save'}</button>
+              </div>
+            </form>
+          ) : m.gone ? <div className="body gone">Message deleted</div> : m.x && <div className="body"><Rich x={m.x} highlights={msgHlThreads} onHighlightClick={(th) => setOpenHlAnchor(th.anchor)} /></div>}
+          {!m.gone && m.poll && <PollCard m={m} shut={shut} />}
+          {!m.gone && m.x && <ChatUnfurl x={m.x} />}
+          {!m.gone && <ReachLine m={m} />}
+          {m.urgent && !m.gone && !m.state && <Seen m={m} g={g} />}
+          {m.files && <Files files={m.files} />}
+          {!editing && (
+            <div className="m-meta">
+              {m.edited && !m.gone && <span className="ed">edited</span>}
+              <Time at={m.at} className="m-tm num" />
+              {mine && !m.gone && (m.state === 'sending' ? (
+                <span className="m-sending">Sending…</span>
+              ) : dm && (
+                <span className={cx('m-tick', dmSeen && 'is-seen')} aria-label={dmSeen ? 'Seen' : 'Sent'} title={dmSeen ? `Seen by ${s.first(s.other(g).e)}` : 'Sent'}>
+                  {dmSeen ? (
+                    <svg width="16" height="11" viewBox="0 0 16 11" fill="none" aria-hidden="true">
+                      <path d="M1.2 5.7L4.4 9L10.6 2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                      <path d="M5.6 5.7L8.8 9L15 2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  ) : (
+                    <svg width="12" height="11" viewBox="0 0 12 11" fill="none" aria-hidden="true">
+                      <path d="M1.5 5.7L4.7 9L10.8 2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
+          {m.state === 'failed' && <p className="st bad" role="alert">{m.why || 'Not sent. Check your connection.'} <button type="button" onClick={() => s.post(m)}>Try again</button> <button type="button" onClick={() => s.discard(m)}>Delete</button></p>}
+        </div>
         {m.r && <div className="reacts">{m.r.map(([e, who]) => { const on = who.includes(s.me); return <button key={e} type="button" className={cx('react num', on && 'on')} aria-pressed={on} title={list(who.map((x) => (x === s.me ? 'You' : s.first(x))))} aria-label={`${e} ${who.length}, from ${list(who.map((x) => (x === s.me ? 'you' : s.first(x))))}`} onClick={() => !shut && react(e)}><em>{e}</em>{who.length}</button>; })}</div>}
         {groupedRems.length > 0 && !m.gone && (
           <div className="msg-rems">
@@ -473,8 +519,7 @@ export function Message({ m, before, g, inThread, hit, onQuote, isLastMineDm }) 
           </div>
         )}
         {m.thr && !inThread && <button type="button" className="thr" onClick={thread}><Faces who={[...new Set(m.thr.map((x) => x.u))].slice(0, 3).map((e) => s.person(e))} /><strong>{m.thr.length} {m.thr.length > 1 ? 'replies' : 'reply'}</strong><span className="num">Last at {stamp(m.thr.at(-1).at)}</span></button>}
-      </div>
-      {can && !editing && <div className={cx('tools', (pick || remindOpen || moreOpen) && 'open')}>
+        {can && !editing && <div className={cx('tools', (pick || remindOpen || moreOpen) && 'open')}>
         <button type="button" onClick={() => react('👍')} aria-label="React with thumbs up">👍</button><button type="button" onClick={() => react('🔥')} aria-label="React with fire">🔥</button>
         <button type="button" onClick={() => { setRemindOpen(false); setMoreOpen(false); setPick(!pick); }} aria-label="Another reaction" title="Another reaction" aria-expanded={pick}><Icon n="smiley" /></button>
         {onQuote && !inThread && <button type="button" onClick={() => onQuote(m)} aria-label="Quote reply" title="Quote reply"><Icon n="arrow-bend-up-left" /></button>}
@@ -513,7 +558,8 @@ export function Message({ m, before, g, inThread, hit, onQuote, isLastMineDm }) 
           </Popover.Portal>
         </Popover.Root>
         {pick && <EmojiPop className="emo-msg" onPick={react} onClose={() => setPick(false)} />}
-      </div>}
+        </div>}
+      </div>
       {fwdOpen && <ForwardDialog m={m} fromGroup={g} onClose={() => setFwdOpen(false)} />}
       {remindDlg && <Dialog className="ask v-mr-dlg" aria-label="Set message reminder" onClose={() => setRemindDlg(false)}><MessageRemindPanel members={members} onSubmit={scheduleReminder} onCancel={() => setRemindDlg(false)} /></Dialog>}
       {sheet && <Dialog className="ask sheet" aria-label="Message" onClose={() => setSheet(false)}>{can && <div className="emo">{EMOJI.slice(0, 12).map((e) => <button key={e} type="button" onClick={() => react(e)} aria-label={`React with ${e}`}>{e}</button>)}</div>}{actions.filter((a) => a[3]).map(([t, ic, f]) => <button key={t} type="button" className="opt" onClick={() => { setSheet(false); f(); }}><Icon n={ic} />{t}</button>)}</Dialog>}
@@ -655,7 +701,7 @@ export default function Chat({ g, at, inCall, searchOpen, onCloseSearch }) {
     <>
       {!inCall && searchOpen && <InChatSearch g={g} onClose={onCloseSearch} />}
       {!inCall && <BookmarksBar g={g} />}
-      <div className={cx('log', g.closed && 'shut')} ref={el} tabIndex={-1} onScroll={scrolled} onLoadCapture={settle} onLoadedMetadataCapture={settle}>
+      <div className={cx('log chat-log', g.closed && 'shut')} ref={el} tabIndex={-1} onScroll={scrolled} onLoadCapture={settle} onLoadedMetadataCapture={settle}>
         {box && !box.more && (g.kind === 'dm' ? <p className="sysl first">This is the start of your chat with {s.first(s.other(g).e)}.</p> : !inCall && <section className="start"><h2>{g.name}</h2><p>{subOf(g, s)}.</p><Steps /></section>)}
         {!box && <p className="sysl first">{err || 'Loading messages…'} {err && <button type="button" className="btn" onClick={load}>Try again</button>}</p>}
         {box?.more && <p className="sysl first">Loading earlier messages…</p>}
@@ -728,7 +774,7 @@ export function ThreadPanel({ g, id, at }) {
   return (
     <>
       <div className="phead"><div><h2>Thread</h2><p className="trunc">{s.title(g)}</p></div><button type="button" className="x" aria-label="Close thread" onClick={() => nav.setPanel(null)}><Icon n="x" /></button></div>
-      <div className="pbody" ref={el}>{m ? <><Message m={m} g={g} inThread />{n > 0 && <div className="day">{n} {n > 1 ? 'replies' : 'reply'}</div>}{(m.thr || []).map((x, i) => <Message key={x.id} m={x} before={m.thr[i - 1]} g={g} inThread hit={x.id === at} />)}</> : <p className="sysl">That message is not here any more.</p>}</div>
+      <div className="pbody chat-log" ref={el}>{m ? <><Message m={m} g={g} inThread />{n > 0 && <div className="day">{n} {n > 1 ? 'replies' : 'reply'}</div>}{(m.thr || []).map((x, i) => <Message key={x.id} m={x} before={m.thr[i - 1]} g={g} inThread hit={x.id === at} />)}</> : <p className="sysl">That message is not here any more.</p>}</div>
       {m && !g.closed && !m.state && !m.gone && !s.joining(g) && <Composer key={id} g={g} parent={id} label="Reply" focus={id} />}
     </>
   );

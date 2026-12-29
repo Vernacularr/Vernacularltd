@@ -4747,3 +4747,366 @@ body.ws-body { background: var(--s-canvas, #161614); }
     justify-content: center;
   }
 }
+
+/* ── WhatsApp-Inspired Vernacular Chat Bubbles (Light & Dark) ── */
+.vws .chat-log {
+  background: #F4F1EA;
+  padding: 12px 24px 16px;
+}
+:root[data-ws-theme="dark"] .vws .chat-log {
+  background: #111110;
+}
+.vws .panel .chat-log {
+  padding: 12px 14px 16px;
+}
+
+/* Centered floating date pills & unread divider */
+.vws .chat-log .day {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  margin: 18px auto 10px;
+  padding: 4px 13px;
+  border-radius: 999px;
+  background: var(--s-elev);
+  border: 1px solid var(--b-1);
+  box-shadow: var(--sh-sm);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--t-2);
+  letter-spacing: 0.01em;
+}
+.vws .chat-log .day::after {
+  display: none;
+}
+.vws .chat-log .day.new {
+  width: 100%;
+  margin: 14px 0 8px;
+  padding: 0;
+  gap: 10px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: #F75115;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.vws .chat-log .day.new::before,
+.vws .chat-log .day.new::after {
+  content: "";
+  display: block;
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, #F75115 55%, transparent);
+}
+
+/* Center call events cleanly as timeline milestones */
+.vws .chat-log .m-call {
+  margin: 12px auto;
+}
+
+/* Directional left / right message rows */
+.vws .m.mine,
+.vws .m.theirs {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 0;
+  margin: 10px 0 0;
+  background: transparent !important;
+  border-left: 0 !important;
+}
+.vws .m.mine.more,
+.vws .m.theirs.more {
+  margin-top: 3px;
+}
+.vws .m.mine {
+  justify-content: flex-end;
+}
+.vws .m.theirs {
+  justify-content: flex-start;
+}
+.vws .m.theirs .avb,
+.vws .m.theirs .av-gap {
+  width: 30px;
+  flex: none;
+  margin-bottom: 2px;
+}
+.vws .m-col {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-width: min(72%, 580px);
+  min-width: 0;
+}
+.vws .m.mine .m-col {
+  align-items: flex-end;
+}
+.vws .m.theirs .m-col {
+  align-items: flex-start;
+}
+
+/* Bubble surfaces with directional corner tails */
+.vws .m-bub {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  padding: 9px 13px 7px;
+  border-radius: 16px;
+  border: 1px solid var(--b-1);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition: box-shadow 140ms ease, border-color 140ms ease;
+}
+.vws .m.theirs .m-bub {
+  background: #FFFFFF;
+  border-color: rgba(23, 23, 21, 0.08);
+  color: #171715;
+  border-bottom-left-radius: 5px;
+}
+.vws .m.theirs.more .m-bub {
+  border-top-left-radius: 6px;
+}
+:root[data-ws-theme="dark"] .vws .m.theirs .m-bub {
+  background: #1E1E1B;
+  border-color: rgba(255, 255, 255, 0.09);
+  color: #F2EEE3;
+}
+.vws .m.mine .m-bub {
+  background: #FFF1EB;
+  border-color: #F2C9B8;
+  color: #171715;
+  border-bottom-right-radius: 5px;
+}
+.vws .m.mine.more .m-bub {
+  border-top-right-radius: 6px;
+}
+:root[data-ws-theme="dark"] .vws .m.mine .m-bub {
+  background: #2C1D17;
+  border-color: rgba(247, 81, 21, 0.30);
+  color: #F5F2EB;
+}
+.vws .m.mine .m-bub .body,
+.vws .m.theirs .m-bub .body {
+  font-size: 14.5px;
+  line-height: 1.42;
+}
+.vws .m.editing .m-col {
+  width: min(72%, 520px);
+}
+.vws .m.editing .m-bub {
+  width: 100%;
+  padding: 6px;
+}
+.vws .m.urgent .m-bub {
+  border-color: #F75115;
+  box-shadow: 0 0 0 1px rgba(247, 81, 21, 0.25);
+}
+.vws .m.is-pinned .m-bub {
+  border-color: color-mix(in srgb, #F75115 45%, var(--b-1));
+}
+.vws .m.hit .m-bub {
+  box-shadow: 0 0 0 2px #F75115;
+}
+
+/* Compact sender name header inside incoming group bubbles */
+.vws .m .who {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+.vws .m .who strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ac-text);
+}
+.vws .m .who span {
+  font-size: 11.5px;
+  color: var(--t-3);
+}
+
+/* Quote card blends cleanly inside bubbles */
+.vws .m-bub .m-quote {
+  width: 100%;
+  background: color-mix(in srgb, var(--t-1) 5%, transparent);
+  border-radius: 8px;
+  padding: 5px 9px 5px 7px;
+  margin: 0 0 6px;
+}
+
+/* Inline bottom-right timestamp + single/double ticks */
+.vws .m-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--t-3);
+  line-height: 1;
+}
+.vws .m.mine .m-meta {
+  color: color-mix(in srgb, var(--t-2) 78%, transparent);
+}
+.vws .m-meta .ed {
+  font-size: 10.5px;
+  font-style: italic;
+}
+.vws .m-sending {
+  font-size: 10.5px;
+  color: var(--t-3);
+}
+.vws .m-tick {
+  display: inline-flex;
+  align-items: center;
+  color: var(--t-3);
+}
+.vws .m-tick.is-seen {
+  color: #F75115;
+}
+
+/* Cohesive circular-play + pill-speed voice note player inside bubbles */
+.vws .voice {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: min(280px, 100%);
+  min-width: 224px;
+  padding: 3px 0 1px;
+  margin: 1px 0 0;
+}
+.vws .voice .v-play {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: #F75115;
+  color: #fff;
+  box-shadow: 0 4px 12px -4px rgba(247, 81, 21, 0.55);
+  transition: transform 120ms ease, background-color 140ms ease;
+}
+.vws .voice .v-play:active {
+  transform: scale(0.93);
+}
+.vws .voice .v-play svg {
+  width: 15px;
+  height: 15px;
+}
+.vws .m.theirs .voice .v-play {
+  background: var(--t-1);
+  color: var(--s-elev);
+  box-shadow: none;
+}
+.vws .m.theirs .voice .v-play:hover,
+.vws .m.theirs .voice.is-playing .v-play {
+  background: #F75115;
+  color: #fff;
+}
+.vws .voice .v-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.vws .voice .wave {
+  position: relative;
+  width: 100%;
+  flex: none;
+  height: 26px;
+  cursor: pointer;
+  color: color-mix(in srgb, var(--t-3) 40%, transparent);
+}
+.vws .voice .wave svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 26px;
+}
+.vws .voice .wave svg + svg {
+  color: #F75115;
+}
+.vws .voice .v-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vws .voice .v-foot small {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--t-2);
+}
+.vws .voice .v-spd {
+  width: auto;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--s-hover);
+  border: 1px solid var(--b-1);
+  color: var(--t-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.vws .voice .v-spd:hover {
+  background: var(--s-active);
+  color: var(--t-1);
+  border-color: var(--b-2);
+}
+
+/* Hover toolbar hugs the active bubble edge cleanly without clipping */
+.vws .m .tools {
+  top: -34px;
+  right: 0;
+  left: auto;
+  border-radius: 8px;
+}
+.vws .m.theirs .tools {
+  left: 0;
+  right: auto;
+}
+@media (hover: hover) {
+  .vws .m:hover .tools {
+    opacity: 1;
+  }
+}
+
+/* Reactions & thread pill hug bubble side */
+.vws .m.mine .reacts,
+.vws .m.mine .msg-rems,
+.vws .m.mine .msg-hl-cms {
+  justify-content: flex-end;
+}
+.vws .m .thr {
+  margin: 4px 0 0;
+  background: var(--s-elev);
+  border: 1px solid var(--b-1);
+  border-radius: 999px;
+  padding: 3px 10px 3px 4px;
+}
+
+@media (max-width: 760px) {
+  .vws .chat-log {
+    padding: 10px 12px 14px;
+  }
+  .vws .m-col {
+    max-width: 86%;
+  }
+  .vws .m-bub {
+    padding: 8px 11px 6px;
+  }
+  .vws .voice {
+    min-width: 196px;
+  }
+  .vws .chat-log .m-call {
+    max-width: 100%;
+  }
+}
