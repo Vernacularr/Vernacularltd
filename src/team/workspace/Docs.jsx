@@ -1,18 +1,24 @@
 // Vernacular HQ Entrance (Expressive Studio Welcome, Find·Make·Move Manifesto, Always-Open Doors,
 // Access-Controlled Spaces Gallery, LockedSpace Gate & Admin Space Permissions Drawer)
 // + Playbook & Nested Collaborative Pages Hub + Project Docs/Meetings tabs.
-import { useContext, useEffect, useMemo, useState } from 'react';
-import { Av, Faces, Icon, Steps, WsIllo, addDays, cx, dayName, iso, useStore } from './kit.jsx';
+import { useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Popover } from '@base-ui/react/popover';
+import { Av, Dialog, Faces, HighlightedText, Icon, Rich, Steps, WsIllo, addDays, cx, dayName, iso, size, useLink, useStore } from './kit.jsx';
+import { HoldButton } from '../BrandArt.jsx';
 import { Nav } from './nav.js';
 import { StatusMark, formatDue, shortDate } from './TaskCells.jsx';
 import { EmptyTasks, GlidingTabs, NewTaskDialog } from './Tasks.jsx';
+import { KIND, KIND_ICON, MAX_MB, about, add, googlePreviewUrl, linkCard } from './files.js';
+import { openFile } from './Chat.jsx';
+import { HighlightCommentLayer, InlineCommentPopover, InlineCommentsDrawer, MentionInput, groupThreads } from './InlineComments.jsx';
 import PageEditor from './PageEditor.jsx';
 
 export const DOC_SCOPES = [
-  { id: 'playbook', space: 'playbook', icon: 'file-text', label: 'Playbook', desc: 'SOPs, templates, contracts & company tools' },
+  { id: 'playbook', space: 'playbook', icon: 'file-text', label: 'Playbook', desc: 'SOPs, templates, handbooks & company tools' },
   { id: 'meeting', space: 'meetings', icon: 'users-three', label: 'Meeting Notes', desc: 'Agendas, attendees & synced action tasks' },
   { id: 'news', space: 'news', icon: 'bell', label: 'Daily News', desc: 'Morning marketing briefings & industry signals' },
-  { id: 'hr_legal', space: 'hr_legal', icon: 'lock-simple', label: 'HR & Legal', desc: 'Employee policies, contracts & confidential docs' },
+  { id: 'hr', space: 'hr', icon: 'users-three', label: 'HR', desc: 'People ops, onboarding, leave policies & employee records' },
+  { id: 'legal', space: 'legal', icon: 'lock-simple', label: 'Legal', desc: 'Contracts, NDAs, compliance & client agreements' },
   { id: 'ideas', space: 'ideas', icon: 'smiley', label: 'Stupid Ideas', desc: 'Wild pitches, experiments & creative sparks' },
   { id: 'trends', space: 'trends', icon: 'magnifying-glass', label: 'Trend Spotting', desc: 'Cultural moments, viral formats & platform shifts' },
   { id: 'resources', space: 'resources', icon: 'link', label: 'Resources', desc: 'Brand assets, creator tools & onboarding guides' },
@@ -21,19 +27,51 @@ export const DOC_SCOPES = [
 ];
 
 export const ADMIN_SPACES = [
-  { id: 'projects', num: '01', accent: '#F75115', label: 'Projects & Deliverables', desc: 'Client project pages, studio checklists, tasks & influencer deliverables' },
-  { id: 'all_tasks', num: '02', accent: '#171715', label: 'All Tasks & Automations', desc: 'Company-wide task sheet, deadline accountability & recurring rules' },
-  { id: 'playbook', num: '03', accent: '#025BE0', label: 'Playbook', desc: 'SOPs, templates, contracts & company operating manuals' },
-  { id: 'meetings', num: '04', accent: '#07A11C', label: 'Meeting Notes', desc: 'Agendas, attendees & two-way synced action points' },
-  { id: 'news', num: '05', accent: '#FDC319', label: 'Daily News', desc: 'Morning marketing briefings & cultural industry signals' },
-  { id: 'hr_legal', num: '06', accent: '#925CF8', label: 'HR & Legal', desc: 'Employee policies, contracts & confidential studio records' },
-  { id: 'ideas', num: '07', accent: '#F75115', label: 'Stupid Ideas', desc: 'Wild creative pitches, experiments & moonshots' },
-  { id: 'trends', num: '08', accent: '#10D1EB', label: 'Trend Spotting', desc: 'Cultural moments, viral formats & platform shifts' },
-  { id: 'resources', num: '09', accent: '#171715', label: 'Resources', desc: 'Brand assets, creator tools & onboarding guides' },
-  { id: 'shared', num: '10', accent: '#45433F', label: 'Shared Docs & Notes', desc: 'Collaborative working docs & your private scratchpad' },
+  { id: 'projects', accent: '#F75115', icon: 'briefcase', kind: 'projects', scope: null, core: true, label: 'Projects & Deliverables', desc: 'Client project pages, studio checklists, tasks & influencer deliverables' },
+  { id: 'all_tasks', accent: '#171715', icon: 'check-square', kind: 'all_tasks', scope: null, core: true, label: 'All Tasks & Automations', desc: 'Company-wide task sheet, deadline accountability & recurring rules' },
+  { id: 'playbook', accent: '#025BE0', icon: 'file-text', kind: 'docs', scope: 'playbook', core: false, label: 'Playbook', desc: 'SOPs, templates, handbooks & company operating manuals' },
+  { id: 'meetings', accent: '#07A11C', icon: 'users-three', kind: 'docs', scope: 'meeting', core: false, label: 'Meeting Notes', desc: 'Agendas, attendees & two-way synced action points' },
+  { id: 'news', accent: '#FDC319', icon: 'bell', kind: 'docs', scope: 'news', core: false, label: 'Daily News', desc: 'Morning marketing briefings & cultural industry signals' },
+  { id: 'hr', accent: '#925CF8', icon: 'users-three', kind: 'docs', scope: 'hr', core: false, label: 'HR', desc: 'People ops, onboarding, leave policies & employee records' },
+  { id: 'legal', accent: '#45433F', icon: 'lock-simple', kind: 'docs', scope: 'legal', core: false, label: 'Legal', desc: 'Contracts, NDAs, compliance & client agreements' },
+  { id: 'ideas', accent: '#F75115', icon: 'smiley', kind: 'docs', scope: 'ideas', core: false, label: 'Stupid Ideas', desc: 'Wild creative pitches, experiments & moonshots' },
+  { id: 'trends', accent: '#10D1EB', icon: 'magnifying-glass', kind: 'docs', scope: 'trends', core: false, label: 'Trend Spotting', desc: 'Cultural moments, viral formats & platform shifts' },
+  { id: 'resources', accent: '#171715', icon: 'link', kind: 'docs', scope: 'resources', core: false, label: 'Resources', desc: 'Brand assets, creator tools & onboarding guides' },
+  { id: 'shared', accent: '#45433F', icon: 'file-text', kind: 'docs', scope: 'shared', core: false, label: 'Shared Docs & Notes', desc: 'Collaborative working docs & your private scratchpad' },
 ];
 
 export const SPACE_META = Object.fromEntries(ADMIN_SPACES.map((x) => [x.id, x]));
+
+const SPACE_ACCENTS = [
+  ['#F75115', 'Vernacular Orange'],
+  ['#025BE0', 'Studio Blue'],
+  ['#07A11C', 'Studio Green'],
+  ['#FDC319', 'Warm Yellow'],
+  ['#925CF8', 'Studio Purple'],
+  ['#10D1EB', 'Cyan'],
+  ['#45433F', 'Graphite'],
+  ['#171715', 'Obsidian'],
+];
+
+function catalogOf(s) {
+  return Array.isArray(s?.spaceCatalog) && s.spaceCatalog.length ? s.spaceCatalog : ADMIN_SPACES;
+}
+
+function docScopesOf(s) {
+  const cat = catalogOf(s).filter((x) => x.kind === 'docs');
+  const out = cat.map((sp) => ({
+    id: sp.scope || sp.id,
+    space: sp.id,
+    icon: sp.icon || 'file-text',
+    label: sp.label,
+    desc: sp.desc || '',
+    accent: sp.accent || '#F75115',
+  }));
+  if (cat.some((x) => x.id === 'shared')) {
+    out.push({ id: 'private', space: 'shared', icon: 'lock-simple', label: 'Private', desc: 'Strictly yours — scratchpad & 1:1 notes' });
+  }
+  return out;
+}
 
 const DEFAULT_PROFILE = {
   tagline: 'We help brands be believed, not just seen.',
@@ -58,7 +96,7 @@ function lagosTime() {
 // ── LOCKED SPACE GATE (Request access when admin hasn't enabled a space yet) ──
 export function LockedSpace({ spaceId, title, desc, targetType = 'space', targetKey, onBack }) {
   const s = useStore(), nav = useContext(Nav);
-  const meta = SPACE_META[spaceId] || { label: title || spaceId, desc: desc || 'This space is managed by Vernacular admins.' };
+  const meta = catalogOf(s).find((x) => x.id === spaceId) || SPACE_META[spaceId] || { label: title || spaceId, desc: desc || 'This space is managed by Vernacular admins.' };
   const label = title || meta.label;
   const detail = desc || meta.desc;
   const reqKey = targetKey || spaceId;
@@ -134,8 +172,92 @@ export function LockedSpace({ spaceId, title, desc, targetType = 'space', target
   );
 }
 
-// ── ADMIN SPACE ACCESS & REQUESTS RIGHT-HAND SIDE PEEK ──
-export function SpaceAccessPeek({ onClose, initialTab = 'requests' }) {
+// ── CREATE NEW STUDIO SPACE DIALOG (Admin only) ──
+function NewSpaceDialog({ onClose, onCreated }) {
+  const s = useStore();
+  const [label, setLabel] = useState('');
+  const [desc, setDesc] = useState('');
+  const [accent, setAccent] = useState('#F75115');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!label.trim() || busy) return;
+    setBusy(true);
+    const out = await s.createSpace({ label: label.trim(), desc: desc.trim(), accent });
+    setBusy(false);
+    if (out) {
+      s.say(`Created studio space “${out.label}”`);
+      onCreated?.(out);
+      onClose();
+    }
+  };
+
+  return (
+    <Dialog className="vt-modal vdoc-modal" aria-label="New studio space" onClose={onClose}>
+      <form onSubmit={submit}>
+        <div className="vt-modal-body">
+          <div className="vdoc-m-head">
+            <div>
+              <h3>New studio space</h3>
+              <p>Starts locked by default. Admins can grant access to teammates at any time.</p>
+            </div>
+            <button type="button" className="vt-ic-btn" aria-label="Close" onClick={onClose}><Icon n="x" /></button>
+          </div>
+          <label className="sl">
+            Space name
+            <input
+              className="inp"
+              autoFocus
+              maxLength={80}
+              placeholder="e.g. Finance, Brand Strategy, Partnerships"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              required
+            />
+          </label>
+          <label className="sl">
+            Description <small>(optional)</small>
+            <input
+              className="inp"
+              maxLength={240}
+              placeholder="What lives inside this studio space?"
+              value={desc}
+              onChange={(e) => setDesc(e.target.value)}
+            />
+          </label>
+          <div className="sl">
+            <span>Accent color</span>
+            <div className="vsp-swatches" role="radiogroup" aria-label="Space accent color">
+              {SPACE_ACCENTS.map(([hex, nm]) => (
+                <button
+                  key={hex}
+                  type="button"
+                  role="radio"
+                  aria-checked={accent === hex}
+                  aria-label={nm}
+                  title={nm}
+                  className={cx('vsp-sw', accent === hex && 'on')}
+                  style={{ '--swc': hex }}
+                  onClick={() => setAccent(hex)}
+                >
+                  {accent === hex && <Icon n="check" />}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+        <footer>
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn orange" disabled={!label.trim() || busy}>{busy ? 'Creating…' : 'Create space'}</button>
+        </footer>
+      </form>
+    </Dialog>
+  );
+}
+
+// ── ADMIN SPACE ACCESS, REQUESTS & SPACE MANAGER RIGHT-HAND SIDE PEEK ──
+export function SpaceAccessPeek({ onClose, initialTab = 'requests', onNewSpace }) {
   const s = useStore();
   const [tab, setTab] = useState(initialTab);
   const [q, setQ] = useState('');
@@ -148,6 +270,7 @@ export function SpaceAccessPeek({ onClose, initialTab = 'requests' }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  const catalog = catalogOf(s);
   const reqs = s.accessRequests || [];
   const members = useMemo(() => {
     const ql = q.trim().toLowerCase();
@@ -166,19 +289,27 @@ export function SpaceAccessPeek({ onClose, initialTab = 'requests' }) {
   const toggleSpace = async (member, spaceId) => {
     if (member.admin) return;
     const has = (member.spaces || []).includes(spaceId);
+    const lbl = catalog.find((x) => x.id === spaceId)?.label || spaceId;
     setBusy(`${member.email}:${spaceId}`);
     const out = await s.setSpaceAccess(member.email, spaceId, !has);
     setBusy('');
-    if (out) s.say(`${!has ? 'Unlocked' : 'Locked'} ${SPACE_META[spaceId]?.label || spaceId} for ${member.name.split(' ')[0]}`);
+    if (out) s.say(`${!has ? 'Unlocked' : 'Locked'} ${lbl} for ${member.name.split(' ')[0]}`);
   };
 
   const setBulk = async (member, grantAll) => {
     if (member.admin) return;
     setBusy(`${member.email}:bulk`);
-    const next = grantAll ? ADMIN_SPACES.map((x) => x.id) : [];
+    const next = grantAll ? catalog.map((x) => x.id) : [];
     const out = await s.setSpaceAccessBulk(member.email, next);
     setBusy('');
     if (out) s.say(grantAll ? `Granted all spaces to ${member.name.split(' ')[0]}` : `Locked all extra spaces for ${member.name.split(' ')[0]}`);
+  };
+
+  const removeSpace = async (sp) => {
+    setBusy(`del:${sp.id}`);
+    const ok = await s.deleteSpace(sp.id);
+    setBusy('');
+    if (ok) s.say(`Deleted space “${sp.label}”`);
   };
 
   return (
@@ -186,7 +317,7 @@ export function SpaceAccessPeek({ onClose, initialTab = 'requests' }) {
       <aside className="vt-peek" role="dialog" aria-label="Manage workspace access" onClick={(e) => e.stopPropagation()}>
         <header className="vt-peek-h">
           <div className="vt-peek-crumb">
-            <span className="vt-crumb-root">Admin · Workspace access</span>
+            <span className="vt-crumb-root">Admin · Workspace spaces &amp; access</span>
           </div>
           <div className="vt-peek-acts">
             <button type="button" className="vt-ic-btn" aria-label="Close" onClick={onClose}><Icon n="x" /></button>
@@ -198,6 +329,7 @@ export function SpaceAccessPeek({ onClose, initialTab = 'requests' }) {
             items={[
               { id: 'requests', label: 'Requests', count: reqs.length },
               { id: 'team', label: 'Team permissions', count: (s.teamSpaces || []).length },
+              { id: 'spaces', label: 'Studio spaces', count: catalog.length },
             ]}
             value={tab}
             onChange={setTab}
@@ -206,7 +338,7 @@ export function SpaceAccessPeek({ onClose, initialTab = 'requests' }) {
         </div>
 
         <div className="vt-peek-body">
-          <p className="vt-auto-intro">Every space starts locked except Vernacular HQ, General Chat, and personal Office. Grant spaces per teammate below.</p>
+          <p className="vt-auto-intro">Every space starts locked except Vernacular HQ, General Chat, and personal Office. Create spaces or grant permissions below.</p>
           {tab === 'requests' ? (
             reqs.length > 0 ? (
               <div className="vhq-req-list">
@@ -234,6 +366,39 @@ export function SpaceAccessPeek({ onClose, initialTab = 'requests' }) {
             ) : (
               <EmptyTasks title="No pending access requests" text="When a teammate requests access to a restricted space, it appears here immediately." />
             )
+          ) : tab === 'spaces' ? (
+            <div className="vsp-mgr">
+              <div className="vsp-mgr-head">
+                <strong>All studio spaces ({catalog.length})</strong>
+                {onNewSpace && (
+                  <button type="button" className="btn orange" onClick={onNewSpace}>
+                    <Icon n="plus" /><span>New space</span>
+                  </button>
+                )}
+              </div>
+              <div className="vhq-perm-list">
+                {catalog.map((sp) => (
+                  <div key={sp.id} className="vhq-perm-row vsp-row">
+                    <span className="vsp-dot" style={{ background: sp.accent || '#F75115' }} aria-hidden="true" />
+                    <div className="vhq-perm-t">
+                      <strong>{sp.label}</strong>
+                      <small>{sp.desc || 'Studio doc space'}</small>
+                    </div>
+                    {sp.core ? (
+                      <span className="vt-dtag">Core</span>
+                    ) : (
+                      <HoldButton
+                        label="Delete"
+                        holdingLabel="Hold…"
+                        className="btn vsp-del-btn"
+                        disabled={busy === `del:${sp.id}`}
+                        onConfirm={() => removeSpace(sp)}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
           ) : (
             <div className="vhq-perm-wrap">
               <div className="vp-tree-search" style={{ border: '1px solid var(--line)', borderRadius: 4 }}>
@@ -252,7 +417,7 @@ export function SpaceAccessPeek({ onClose, initialTab = 'requests' }) {
                   >
                     <Av p={s.person(m.email)} size={24} status={false} />
                     <span className="trunc">{m.name}</span>
-                    {m.admin ? <em className="vhq-badge-admin">Admin</em> : <small className="num">{(m.spaces || []).length}/{ADMIN_SPACES.length}</small>}
+                    {m.admin ? <em className="vhq-badge-admin">Admin</em> : <small className="num">{(m.spaces || []).length}/{catalog.length}</small>}
                   </button>
                 ))}
               </div>
@@ -272,7 +437,7 @@ export function SpaceAccessPeek({ onClose, initialTab = 'requests' }) {
                     )}
                   </div>
                   <div className="vhq-perm-list">
-                    {ADMIN_SPACES.map((sp) => {
+                    {catalog.map((sp) => {
                       const on = activeMember.admin || (activeMember.spaces || []).includes(sp.id);
                       const isBusy = busy === `${activeMember.email}:${sp.id}` || busy === `${activeMember.email}:bulk`;
                       return (
@@ -317,6 +482,9 @@ export function VernacularHQ({ onOpenTask }) {
   const [newTask, setNewTask] = useState(false);
   const [accessTab, setAccessTab] = useState(null);
   const [editingHq, setEditingHq] = useState(false);
+  const [hqCommentsOpen, setHqCommentsOpen] = useState(false);
+  const [hqFocusAnchor, setHqFocusAnchor] = useState(null);
+  const [newSpaceOpen, setNewSpaceOpen] = useState(false);
   const [hqForm, setHqForm] = useState(DEFAULT_PROFILE);
   const [resolving, setResolving] = useState('');
 
@@ -324,6 +492,7 @@ export function VernacularHQ({ onOpenTask }) {
     s.loadHq();
     if (s.tasks === null) s.loadTasks();
     if (s.pages === null) s.loadPages();
+    s.loadInlineComments('hq', 'hq');
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const profile = s.hq?.profile || DEFAULT_PROFILE;
@@ -387,22 +556,22 @@ export function VernacularHQ({ onOpenTask }) {
   };
 
   const pageCount = (sc) => (s.pages || []).filter((p) => !p.is_row && p.scope === sc).length;
+  const catalog = catalogOf(s);
 
-  const spaceTiles = [
-    { ...SPACE_META.projects, count: projects.length, unit: 'active', go: () => nav.go({ v: 'projects' }) },
-    { ...SPACE_META.all_tasks, count: null, unit: '', go: () => nav.go({ v: 'tasks' }) },
-    { ...SPACE_META.playbook, count: pageCount('playbook'), unit: 'pages', go: () => nav.go({ v: 'docs', scope: 'playbook' }) },
-    { ...SPACE_META.meetings, count: pageCount('meeting'), unit: 'notes', go: () => nav.go({ v: 'docs', scope: 'meeting' }) },
-    { ...SPACE_META.news, count: pageCount('news'), unit: 'briefs', go: () => nav.go({ v: 'docs', scope: 'news' }) },
-    { ...SPACE_META.hr_legal, count: pageCount('hr_legal'), unit: 'docs', go: () => nav.go({ v: 'docs', scope: 'hr_legal' }) },
-    { ...SPACE_META.ideas, count: pageCount('ideas'), unit: 'pitches', go: () => nav.go({ v: 'docs', scope: 'ideas' }) },
-    { ...SPACE_META.trends, count: pageCount('trends'), unit: 'signals', go: () => nav.go({ v: 'docs', scope: 'trends' }) },
-    { ...SPACE_META.resources, count: pageCount('resources'), unit: 'guides', go: () => nav.go({ v: 'docs', scope: 'resources' }) },
-    { ...SPACE_META.shared, count: pageCount('shared') + pageCount('private'), unit: 'docs', go: () => nav.go({ v: 'docs', scope: 'shared' }) },
-  ];
+  const spaceTiles = catalog.map((sp, i) => {
+    const num = String(i + 1).padStart(2, '0');
+    if (sp.kind === 'projects') return { ...sp, num, count: projects.length, unit: 'active', go: () => nav.go({ v: 'projects' }) };
+    if (sp.kind === 'all_tasks') return { ...sp, num, count: null, unit: '', go: () => nav.go({ v: 'tasks' }) };
+    const docSc = sp.scope || sp.id;
+    const cnt = sp.id === 'shared' ? pageCount('shared') + pageCount('private') : pageCount(docSc);
+    const unit = sp.id === 'playbook' ? 'pages' : sp.id === 'meetings' ? 'notes' : sp.id === 'news' ? 'briefs' : sp.id === 'ideas' ? 'pitches' : sp.id === 'trends' ? 'signals' : sp.id === 'resources' ? 'guides' : 'docs';
+    return { ...sp, num, count: cnt, unit, go: () => nav.go({ v: 'docs', scope: docSc }) };
+  });
 
   const dateLabel = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Lagos' });
   const heading = (profile.welcome_title || DEFAULT_PROFILE.welcome_title).replace(/\.$/, '');
+  const hqThreads = groupThreads(s.getInlineComments('hq', 'hq')).filter((t) => !t.resolved);
+  const openHqThread = (th) => { setHqFocusAnchor(th.anchor); setHqCommentsOpen(true); };
 
   return (
     <div className="vt-screen">
@@ -410,16 +579,16 @@ export function VernacularHQ({ onOpenTask }) {
         {/* ── 1. ARCHITECTURAL STUDIO ENTRANCE HERO ── */}
         <section className="vhq-stage">
           <div className="vhq-stage-in">
-            <div className="vhq-stage-copy">
+            <HighlightCommentLayer type="hq" target="hq" anchorPrefix="hq_about" className="vhq-stage-copy">
               <div className="vhq-live-bar">
                 <span className="vhq-live-dot" aria-hidden="true" />
                 <span>Lagos Studio · {dateLabel} · {lagosTime()} WAT</span>
               </div>
               <h2 className="vhq-display">
-                {heading}<em>.</em>
+                <HighlightedText text={heading} threads={hqThreads} onSelect={openHqThread} /><em>.</em>
               </h2>
-              <p className="vhq-lead">{profile.tagline || DEFAULT_PROFILE.tagline}</p>
-              <p className="vhq-sub-copy">{profile.welcome_body || DEFAULT_PROFILE.welcome_body}</p>
+              <p className="vhq-lead"><HighlightedText text={profile.tagline || DEFAULT_PROFILE.tagline} threads={hqThreads} onSelect={openHqThread} /></p>
+              <p className="vhq-sub-copy"><HighlightedText text={profile.welcome_body || DEFAULT_PROFILE.welcome_body} threads={hqThreads} onSelect={openHqThread} /></p>
 
               <div className="vhq-greet-row">
                 <div className="vhq-greet-who">
@@ -438,6 +607,15 @@ export function VernacularHQ({ onOpenTask }) {
                   <button type="button" className="btn orange" onClick={() => setNewTask(true)}>
                     <Icon n="plus" /><span>New task</span>
                   </button>
+                  {(() => {
+                    const openHqCom = groupThreads(s.getInlineComments('hq', 'hq')).filter((t) => !t.resolved).length;
+                    return (
+                      <button type="button" className="btn vhq-dark-btn" onClick={() => setHqCommentsOpen(true)}>
+                        <Icon n="chat-teardrop-text" />
+                        <span>Comments{openHqCom > 0 ? ` · ${openHqCom}` : ''}</span>
+                      </button>
+                    );
+                  })()}
                   {s.admin && (
                     <button type="button" className="btn vhq-dark-btn vhq-adm-btn" onClick={() => setAccessTab(pendingReqs.length ? 'requests' : 'team')}>
                       <Icon n="gear-six" />
@@ -452,7 +630,7 @@ export function VernacularHQ({ onOpenTask }) {
                   )}
                 </div>
               </div>
-            </div>
+            </HighlightCommentLayer>
 
             {/* Sculptural Vernacular Architectural Studio Panel (pure brand geometry + live studio roster) */}
             <aside className="vhq-sculpt" aria-label="Studio pulse">
@@ -480,7 +658,7 @@ export function VernacularHQ({ onOpenTask }) {
                   <span>On your desk</span>
                 </div>
                 <div>
-                  <strong className="num">{s.spaces.length}/{ADMIN_SPACES.length}</strong>
+                  <strong className="num">{s.spaces.length}/{catalog.length}</strong>
                   <span>Spaces open</span>
                 </div>
                 <div>
@@ -537,37 +715,46 @@ export function VernacularHQ({ onOpenTask }) {
           </section>
         )}
 
-        {/* ── 2. FIND · MAKE · MOVE — OFFICIAL VERNACULAR PILLARS (from vernacularltd.com) ── */}
+        {/* ── 2. FIND · MAKE · MOVE — OFFICIAL VERNACULAR PILLARS (highlight any text to comment) ── */}
         <section className="vhq-manifesto" aria-label="How Vernacular works">
-          <div className="vhq-container vhq-fmm">
+          <HighlightCommentLayer type="hq" target="hq" anchorPrefix="hq_manifesto" className="vhq-container vhq-fmm">
             <article className="vhq-pillar">
               <div className="vhq-pillar-art"><WsIllo name="magnifier" accent="#FDC319" size={56} /></div>
               <div className="vhq-pillar-t">
-                <span className="vhq-num">01 · Brand &amp; Design</span>
+                <div className="vhq-pillar-h">
+                  <span className="vhq-num">01 · Brand &amp; Design</span>
+                  <InlineCommentPopover type="hq" target="hq" anchor="hq_find" kind="section" quote="Find it. — Brand & Design" label="Find it" />
+                </div>
                 <h3>Find it.</h3>
-                <p>We listen to your audience and understand what matters to them, then find the right words and visuals to make your brand resonate.</p>
+                <p><HighlightedText text="We listen to your audience and understand what matters to them, then find the right words and visuals to make your brand resonate." threads={hqThreads} onSelect={openHqThread} /></p>
                 <small className="vhq-pillar-svcs">Brand Strategy · Verbal Identity · Visual Identity · Campaign &amp; Collateral</small>
               </div>
             </article>
             <article className="vhq-pillar">
               <div className="vhq-pillar-art"><WsIllo name="camera" accent="#10D1EB" size={56} /></div>
               <div className="vhq-pillar-t">
-                <span className="vhq-num">02 · Studio</span>
+                <div className="vhq-pillar-h">
+                  <span className="vhq-num">02 · Studio</span>
+                  <InlineCommentPopover type="hq" target="hq" anchor="hq_make" kind="section" quote="Make it. — Studio" label="Make it" />
+                </div>
                 <h3>Make it.</h3>
-                <p>We turn the language into content people actually want to watch and share, not just another ad to scroll past.</p>
+                <p><HighlightedText text="We turn the language into content people actually want to watch and share, not just another ad to scroll past." threads={hqThreads} onSelect={openHqThread} /></p>
                 <small className="vhq-pillar-svcs">Brand Films · Always-on Content · Photography · Motion · Digital · Podcasts · BTS</small>
               </div>
             </article>
             <article className="vhq-pillar">
               <div className="vhq-pillar-art"><WsIllo name="megaphone" accent="#F75115" size={56} /></div>
               <div className="vhq-pillar-t">
-                <span className="vhq-num">03 · Marketing</span>
+                <div className="vhq-pillar-h">
+                  <span className="vhq-num">03 · Marketing</span>
+                  <InlineCommentPopover type="hq" target="hq" anchor="hq_move" kind="section" quote="Move it. — Marketing" label="Move it" />
+                </div>
                 <h3>Move it.</h3>
-                <p>We put it right back into the hands of the communities that inspired it through creators and channels they already trust.</p>
+                <p><HighlightedText text="We put it right back into the hands of the communities that inspired it through creators and channels they already trust." threads={hqThreads} onSelect={openHqThread} /></p>
                 <small className="vhq-pillar-svcs">Chorus · VAN · Dialect · Cosign · Landmark · Experiential</small>
               </div>
             </article>
-          </div>
+          </HighlightCommentLayer>
         </section>
 
         {/* ── 3. MAIN ARCHITECTURAL FLOOR ── */}
@@ -685,6 +872,25 @@ export function VernacularHQ({ onOpenTask }) {
                   </div>
                 </div>
               </div>
+
+              {/* Architectural Goal Tracker Strip */}
+              <div className="vgl-hq-bar">
+                <div className="vgl-hq-bar-l">
+                  <span className="vgl-hq-ic" aria-hidden="true"><Icon n="target" /></span>
+                  <div>
+                    <strong>Vernacular 2027 · Goal Tracker</strong>
+                    <p>Track CEO &amp; upline targets alongside your 100% private personal goals.</p>
+                  </div>
+                </div>
+                <div className="vgl-hq-bar-r">
+                  <span className="vgl-hq-stat num">
+                    <b>{s.myActiveGoals.length}</b> active {s.myActiveGoals.length === 1 ? 'goal' : 'goals'}
+                  </span>
+                  <button type="button" className="btn dark" onClick={() => nav.go({ v: 'goals' })}>
+                    <span>Open Goal Tracker</span><Icon n="caret-right" />
+                  </button>
+                </div>
+              </div>
             </section>
 
             {/* ── ACCESS-CONTROLLED STUDIO SPACES GALLERY ── */}
@@ -696,9 +902,14 @@ export function VernacularHQ({ onOpenTask }) {
                   <p>Spaces stay locked until an admin grants you access. Click any locked space to request entry.</p>
                 </div>
                 {s.admin && (
-                  <button type="button" className="btn" onClick={() => setAccessTab('team')}>
-                    <Icon n="gear-six" /><span>Manage permissions</span>
-                  </button>
+                  <div className="vsp-hq-acts">
+                    <button type="button" className="btn orange" onClick={() => setNewSpaceOpen(true)}>
+                      <Icon n="plus" /><span>New space</span>
+                    </button>
+                    <button type="button" className="btn" onClick={() => setAccessTab('spaces')}>
+                      <Icon n="gear-six" /><span>Manage spaces &amp; access</span>
+                    </button>
+                  </div>
                 )}
               </header>
 
@@ -800,7 +1011,9 @@ export function VernacularHQ({ onOpenTask }) {
       </div>
 
       {newTask && <NewTaskDialog initial={{ who: [s.me] }} onClose={() => setNewTask(false)} onCreated={(t) => onOpenTask(t.id)} />}
-      {accessTab && s.admin && <SpaceAccessPeek initialTab={accessTab} onClose={() => setAccessTab(null)} />}
+      {hqCommentsOpen && <InlineCommentsDrawer type="hq" target="hq" title="Vernacular HQ · Comments" focusAnchor={hqFocusAnchor} onClose={() => { setHqCommentsOpen(false); setHqFocusAnchor(null); }} />}
+      {newSpaceOpen && s.admin && <NewSpaceDialog onClose={() => setNewSpaceOpen(false)} />}
+      {accessTab && s.admin && <SpaceAccessPeek initialTab={accessTab} onNewSpace={() => setNewSpaceOpen(true)} onClose={() => setAccessTab(null)} />}
     </div>
   );
 }
@@ -853,7 +1066,8 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
   useEffect(() => { if (initScope && initScope !== scope) setScope(initScope); }, [initScope]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const allPages = useMemo(() => (s.pages || []).filter((p) => !p.is_row), [s.pages]);
-  const curScope = DOC_SCOPES.find((x) => x.id === scope) || DOC_SCOPES[0];
+  const docScopes = useMemo(() => docScopesOf(s), [s.spaceCatalog]);
+  const curScope = docScopes.find((x) => x.id === scope) || docScopes[0] || DOC_SCOPES[0];
   const hasCurAccess = !curScope.space || s.hasSpace(curScope.space);
 
   const scopePages = useMemo(() => {
@@ -868,7 +1082,7 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
   const roots = scopePages.filter((p) => !p.p || !scopePages.some((x) => x.id === p.p));
 
   const createInScope = async (targetScope = scope, parent = null, kind = 'page') => {
-    const sc = DOC_SCOPES.find((x) => x.id === targetScope);
+    const sc = docScopes.find((x) => x.id === targetScope);
     if (sc?.space && !s.hasSpace(sc.space)) {
       setScope(targetScope);
       onNav({ v: 'docs', scope: targetScope });
@@ -899,7 +1113,7 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
           </div>
 
           <div className="vp-tree-secs">
-            {DOC_SCOPES.map((sc) => {
+            {docScopes.map((sc) => {
               const allowed = !sc.space || s.hasSpace(sc.space);
               const list = allowed ? allPages.filter((p) => p.scope === sc.id) : [];
               const scRoots = list.filter((p) => !p.p || !list.some((x) => x.id === p.p));
@@ -1040,9 +1254,503 @@ export function DocsHub({ scope: initScope, pageId, onNav, onOpenTask }) {
   );
 }
 
+// ── Multi-Format Doc Helpers, Upload & Link Modals, and Inline Asset Previewer ──
+function docIconOf(p) {
+  if (p.kind === 'database') return 'table';
+  if (p.kind === 'file') return KIND_ICON[p.props?.file?.kind] || 'file-text';
+  if (p.kind === 'link') {
+    const ext = (p.props?.link?.ext || '').toLowerCase();
+    if (ext.includes('google')) return 'google-drive-logo';
+    return KIND_ICON[p.props?.link?.kind] || 'link';
+  }
+  return 'file-text';
+}
+
+function docFormatLabel(p) {
+  if (p.kind === 'database') return 'Database';
+  if (p.kind === 'file') {
+    const f = p.props?.file;
+    if (!f) return 'File';
+    return [KIND[f.kind] || 'File', f.size ? size(f.size) : ''].filter(Boolean).join(' · ');
+  }
+  if (p.kind === 'link') return p.props?.link?.ext || 'Link';
+  return 'Page';
+}
+
+function UploadDocDialog({ g, onClose, onCreated }) {
+  const s = useStore();
+  const [, redraw] = useReducer((x) => x + 1, 0);
+  const alive = useRef(true);
+  const itemsRef = useRef([]);
+  const [err, setErr] = useState('');
+  const [over, setOver] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+
+  const changed = () => alive.current && redraw();
+
+  const takeFiles = (fileList) => {
+    const incoming = [...(fileList || [])];
+    const big = incoming.filter((f) => f.size > MAX_MB * 1048576);
+    const ok = incoming.filter((f) => f.size && f.size <= MAX_MB * 1048576);
+    const room = 10 - itemsRef.current.length;
+    ok.slice(0, room).forEach((f) => {
+      const entry = add(s.api, g.id, f, null, changed);
+      entry.title = f.name;
+      itemsRef.current.push(entry);
+    });
+    setErr(
+      big.length
+        ? `${big.length > 1 ? `${big.length} files are` : `“${big[0].name}” is`} over ${MAX_MB} MB. Attach it as a Google Drive link instead.`
+        : ok.length > room ? 'You can upload up to 10 files at once.' : '',
+    );
+    redraw();
+  };
+
+  const pickFiles = () => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.multiple = true;
+    inp.onchange = () => takeFiles(inp.files);
+    inp.click();
+  };
+
+  const dropItem = (x) => {
+    x.drop();
+    itemsRef.current = itemsRef.current.filter((y) => y !== x);
+    redraw();
+  };
+
+  const cancelAll = () => {
+    itemsRef.current.forEach((x) => x.drop());
+    itemsRef.current = [];
+    onClose();
+  };
+
+  const items = itemsRef.current;
+  const uploading = items.some((x) => !x.done && !x.failed);
+  const doneItems = items.filter((x) => x.done);
+
+  const saveAll = async (e) => {
+    e.preventDefault();
+    if (!doneItems.length || uploading || saving) return;
+    setSaving(true);
+    let lastCreated = null;
+    for (const x of doneItems) {
+      const title = (x.title || x.file.name || 'Uploaded file').trim().slice(0, 200);
+      const out = await s.savePage(null, {
+        g: g.id,
+        scope: 'project',
+        kind: 'file',
+        title,
+        props: { file: { ...x.file, name: x.file.name } },
+      });
+      if (out) lastCreated = out;
+    }
+    setSaving(false);
+    if (lastCreated) {
+      itemsRef.current = [];
+      s.say(doneItems.length === 1 ? `Uploaded ${lastCreated.title}` : `Uploaded ${doneItems.length} files`);
+      onCreated(doneItems.length === 1 ? lastCreated : null);
+    }
+  };
+
+  return (
+    <Dialog className="vt-modal vdoc-modal" aria-label="Upload file to project" onClose={cancelAll}>
+      <form onSubmit={saveAll}>
+        <div className="vt-modal-body">
+          <div className="vdoc-m-head">
+            <div>
+              <h3>Upload a document or file</h3>
+              <p>PDFs, Word docs, spreadsheets, slide decks, images or videos (up to {MAX_MB} MB each).</p>
+            </div>
+            <button type="button" className="vt-ic-btn" aria-label="Close" onClick={cancelAll}><Icon n="x" /></button>
+          </div>
+
+          <div
+            className={cx('vdoc-drop', over && 'over')}
+            onDragOver={(e) => { e.preventDefault(); setOver(true); }}
+            onDragLeave={() => setOver(false)}
+            onDrop={(e) => { e.preventDefault(); setOver(false); takeFiles(e.dataTransfer?.files); }}
+            onClick={pickFiles}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickFiles(); } }}
+          >
+            <Icon n="file-text" />
+            <strong>Drop files here, or click to browse</strong>
+            <small>Files stay private to members of {g.name}</small>
+          </div>
+
+          {items.length > 0 && (
+            <div className="vdoc-up-list">
+              {items.map((x) => (
+                <div key={x.id} className="vdoc-up-row">
+                  <span className="vdoc-up-ic"><Icon n={KIND_ICON[x.file.kind] || 'file-text'} /></span>
+                  <div className="vdoc-up-main">
+                    <input
+                      className="vdoc-up-title"
+                      value={x.title}
+                      maxLength={200}
+                      aria-label="Document title"
+                      onChange={(e) => { x.title = e.target.value; redraw(); }}
+                    />
+                    <small className={cx(x.failed && 'err')}>
+                      {x.failed ? x.failed : x.done ? about(x.file) : `Uploading… ${Math.round(x.part * 100)}%`}
+                    </small>
+                    {!x.done && !x.failed && (
+                      <div className="vdoc-prog"><i style={{ width: `${Math.max(8, Math.round(x.part * 100))}%` }} /></div>
+                    )}
+                  </div>
+                  {x.failed && <button type="button" className="btn" onClick={x.retry}>Retry</button>}
+                  <button type="button" className="vt-ic-btn" aria-label={`Remove ${x.file.name}`} onClick={() => dropItem(x)}><Icon n="x" /></button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {err && <p className="err" role="alert">{err}</p>}
+        </div>
+        <footer>
+          <button type="button" className="btn" onClick={cancelAll}>Cancel</button>
+          <button className="btn orange" disabled={!doneItems.length || uploading || saving}>
+            {saving ? 'Saving…' : uploading ? 'Uploading…' : doneItems.length > 1 ? `Add ${doneItems.length} files` : 'Add to project docs'}
+          </button>
+        </footer>
+      </form>
+    </Dialog>
+  );
+}
+
+function AttachLinkDocDialog({ g, onClose, onCreated }) {
+  const s = useStore();
+  const [url, setUrl] = useState('');
+  const [title, setTitle] = useState('');
+  const [note, setNote] = useState('');
+  const [meta, setMeta] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState('');
+  const [saving, setSaving] = useState(false);
+  const reqId = useRef(0);
+
+  useEffect(() => {
+    const raw = url.trim();
+    const base = linkCard(raw);
+    if (!base) { setMeta(null); setLoading(false); return undefined; }
+    const id = ++reqId.current;
+    const t = setTimeout(() => {
+      setLoading(true);
+      s.api.preview?.(raw).then((m) => {
+        if (reqId.current !== id) return;
+        setLoading(false);
+        setMeta(m || null);
+      }).catch(() => {
+        if (reqId.current !== id) return;
+        setLoading(false);
+        setMeta(null);
+      });
+    }, 240);
+    return () => clearTimeout(t);
+  }, [url, s.api]);
+
+  const card = linkCard(url, title, meta);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!card) { setErr('Paste a full link starting with https://'); return; }
+    setSaving(true);
+    const out = await s.savePage(null, {
+      g: g.id,
+      scope: 'project',
+      kind: 'link',
+      title: (title.trim() || card.name).slice(0, 200),
+      props: { link: card, ...(note.trim() ? { note: note.trim() } : {}) },
+    });
+    setSaving(false);
+    if (out) {
+      s.say(`Attached ${out.title}`);
+      onCreated(out);
+    }
+  };
+
+  return (
+    <Dialog className="vt-modal vdoc-modal" aria-label="Attach link to project" onClose={onClose}>
+      <form onSubmit={submit}>
+        <div className="vt-modal-body">
+          <div className="vdoc-m-head">
+            <div>
+              <h3>Attach a link</h3>
+              <p>Google Docs, Sheets, Slides, Drive folders, Figma files, or any web URL.</p>
+            </div>
+            <button type="button" className="vt-ic-btn" aria-label="Close" onClick={onClose}><Icon n="x" /></button>
+          </div>
+
+          <label className="sl">
+            Link URL
+            <input
+              className="inp"
+              autoFocus
+              inputMode="url"
+              autoComplete="off"
+              placeholder="https://docs.google.com/document/d/…"
+              value={url}
+              onChange={(e) => { setUrl(e.target.value); setErr(''); }}
+            />
+          </label>
+
+          {card && (
+            <div className="vdoc-link-prev">
+              <span className="vdoc-up-ic">
+                {card.thumb ? <img src={card.thumb} alt="" /> : <Icon n={card.ext.includes('Google') ? 'google-drive-logo' : KIND_ICON[card.kind] || 'link'} />}
+              </span>
+              <div className="vdoc-up-main">
+                <strong className="trunc">{loading ? 'Loading title & preview…' : card.name}</strong>
+                <small className="trunc">
+                  {loading ? `Checking ${card.ext}` : card.embed ? `${card.ext} · Inline preview ready` : card.ext}
+                </small>
+              </div>
+            </div>
+          )}
+
+          <label className="sl">
+            Document name <small>(optional — auto-fills from the link)</small>
+            <input
+              className="inp"
+              maxLength={200}
+              placeholder={card?.name || 'e.g. Campaign Media Plan'}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </label>
+
+          <label className="sl">
+            Context note <small>(optional)</small>
+            <textarea
+              className="vt-notes"
+              rows={2}
+              maxLength={800}
+              placeholder="What is this document for?"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </label>
+
+          {err && <p className="err" role="alert">{err}</p>}
+        </div>
+        <footer>
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn orange" disabled={!card || loading || saving}>
+            {saving ? 'Attaching…' : loading ? 'Loading…' : 'Attach to project docs'}
+          </button>
+        </footer>
+      </form>
+    </Dialog>
+  );
+}
+
+function DocAssetView({ pageId, g, onDeleted }) {
+  const s = useStore();
+  const det = s.pageDetails[pageId];
+  const p = det?.page || (s.pages || []).find((x) => x.id === pageId);
+  const file = p?.props?.file || null;
+  const link = p?.props?.link || null;
+  const signedUrl = useLink(p?.kind === 'file' ? file?.path : null);
+  const [title, setTitle] = useState(p?.title || '');
+  const [note, setNote] = useState(p?.props?.note || '');
+  const [comment, setComment] = useState('');
+  const [busyCom, setBusyCom] = useState(false);
+
+  useEffect(() => { s.loadPage(pageId); }, [pageId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (p) { setTitle(p.title || ''); setNote(p.props?.note || ''); }
+  }, [p?.id, p?.title, p?.props?.note]);
+
+  if (!p) return <p className="sysl" style={{ padding: 24 }}>Loading document…</p>;
+
+  const isFile = p.kind === 'file';
+  const embedUrl = !isFile && link ? (link.embed || googlePreviewUrl(link.url)) : null;
+  const comments = det?.comments || [];
+
+  const saveTitle = () => {
+    const clean = title.trim();
+    if (clean && clean !== p.title) s.savePage(p.id, { title: clean });
+    else setTitle(p.title);
+  };
+  const saveNote = () => {
+    if (note !== (p.props?.note || '')) s.savePage(p.id, { props: { ...(p.props || {}), note } });
+  };
+  const copyUrl = () => {
+    const target = isFile ? window.location.href : link?.url;
+    if (target) navigator.clipboard?.writeText(target).then(() => s.say(isFile ? 'Doc link copied' : 'URL copied'));
+  };
+  const removeDoc = async () => {
+    const paths = isFile && file ? [file.path, file.thumb].filter(Boolean) : [];
+    const ok = await s.deletePage(p.id);
+    if (ok) {
+      if (paths.length) s.api.remove(paths).catch(() => {});
+      s.say('Removed from project docs');
+      onDeleted?.();
+    }
+  };
+  const postComment = async (e) => {
+    e.preventDefault();
+    if (!comment.trim() || busyCom) return;
+    setBusyCom(true);
+    const out = await s.commentPage(p.id, comment);
+    setBusyCom(false);
+    if (out) setComment('');
+  };
+
+  return (
+    <div className="vdoc-asset">
+      <div className="vdoc-asset-in">
+        <header className="vdoc-asset-head">
+          <div className="vdoc-asset-title">
+            <span className="vdoc-asset-badge">
+              <Icon n={docIconOf(p)} />
+              <span>{docFormatLabel(p)}</span>
+            </span>
+            <input
+              className="vdoc-title-inp"
+              value={title}
+              maxLength={200}
+              disabled={!!g.closed}
+              aria-label="Document title"
+              onChange={(e) => setTitle(e.target.value)}
+              onBlur={saveTitle}
+              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+            />
+            <p className="vdoc-asset-meta">
+              Added by <strong>{s.person(p.by).name}</strong> · {dayName(p.at)}
+              {!isFile && link?.url && <> · <span className="trunc">{link.url.replace(/^https?:\/\/(www\.)?/, '')}</span></>}
+            </p>
+          </div>
+
+          <div className="vdoc-asset-acts">
+            {isFile && file ? (
+              <>
+                {file.kind === 'pdf' && (
+                  <button type="button" className="btn" onClick={() => openFile(s, file, false)}>
+                    <Icon n="arrow-square-out" /><span>Open tab</span>
+                  </button>
+                )}
+                <button type="button" className="btn orange" onClick={() => openFile(s, file, true)}>
+                  <Icon n="download-simple" /><span>Download</span>
+                </button>
+              </>
+            ) : link?.url ? (
+              <>
+                <button type="button" className="btn" onClick={copyUrl}><Icon n="link" /><span>Copy link</span></button>
+                <a className="btn orange" href={link.url} target="_blank" rel="noopener noreferrer">
+                  <Icon n="arrow-square-out" /><span>Open link</span>
+                </a>
+              </>
+            ) : null}
+            {!g.closed && (
+              <HoldButton className="btn vdoc-del-btn" label="Delete" onConfirm={removeDoc} />
+            )}
+          </div>
+        </header>
+
+        {/* Rich Inline Preview Stage */}
+        <div className="vdoc-stage">
+          {isFile && file ? (
+            file.kind === 'image' ? (
+              signedUrl ? <img className="vdoc-img" src={signedUrl} alt={p.title} /> : <p className="vdoc-wait">Loading preview…</p>
+            ) : file.kind === 'pdf' ? (
+              signedUrl ? <iframe className="vdoc-frame" src={signedUrl} title={p.title} /> : <p className="vdoc-wait">Loading PDF preview…</p>
+            ) : file.kind === 'video' ? (
+              signedUrl ? <video className="vdoc-vid" src={signedUrl} controls playsInline /> : <p className="vdoc-wait">Loading video…</p>
+            ) : file.kind === 'audio' ? (
+              signedUrl ? <div className="vdoc-card-fallback"><Icon n="music-notes" /><strong>{file.name}</strong><audio controls src={signedUrl} style={{ width: '100%', maxWidth: 420 }} /></div> : <p className="vdoc-wait">Loading audio…</p>
+            ) : (
+              <div className="vdoc-card-fallback">
+                <span className="vdoc-fb-ic"><Icon n={KIND_ICON[file.kind] || 'file-text'} /></span>
+                <strong>{file.name}</strong>
+                <p>{about(file)} · Click download to open this file on your device.</p>
+                <button type="button" className="btn dark" onClick={() => openFile(s, file, true)}>
+                  <Icon n="download-simple" /><span>Download {file.name}</span>
+                </button>
+              </div>
+            )
+          ) : embedUrl ? (
+            <iframe className="vdoc-frame" src={embedUrl} title={p.title} allow="fullscreen" />
+          ) : (
+            <div className="vdoc-card-fallback">
+              {link?.thumb ? <img className="vdoc-fb-thumb" src={link.thumb} alt="" /> : <span className="vdoc-fb-ic"><Icon n={docIconOf(p)} /></span>}
+              <strong>{link?.name || p.title}</strong>
+              <p>{link?.ext || 'External link'} · Opens directly in a new tab.</p>
+              {link?.url && (
+                <a className="btn dark" href={link.url} target="_blank" rel="noopener noreferrer">
+                  <Icon n="arrow-square-out" /><span>Open in {link.ext || 'browser'}</span>
+                </a>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Context Note */}
+        <section className="vdoc-sec">
+          <h4>Notes</h4>
+          <textarea
+            className="vt-notes"
+            rows={2}
+            disabled={!!g.closed}
+            placeholder="Add context, version notes, or key takeaways for the team…"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            onBlur={saveNote}
+          />
+        </section>
+
+        {/* Team Comments */}
+        <section className="vdoc-sec">
+          <h4>Comments {comments.length > 0 && <span className="num">{comments.length}</span>}</h4>
+          {comments.length > 0 && (
+            <div className="vp-coms">
+              {comments.map((c) => (
+                <div key={c.id} className="vp-com">
+                  <Av p={s.person(c.u)} size={24} status={false} />
+                  <div>
+                    <div className="vp-com-h">
+                      <strong>{s.person(c.u).name}</strong>
+                      <small>{dayName(c.at)}</small>
+                      {c.u === s.me && (
+                        <button type="button" className="vt-com-del" aria-label="Delete comment" onClick={() => s.deletePageComment(p.id, c.id)}><Icon n="x" /></button>
+                      )}
+                    </div>
+                    <p><Rich x={c.x} /></p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {!g.closed && (
+            <MentionInput
+              value={comment}
+              onChange={setComment}
+              onSubmit={postComment}
+              placeholder="Comment on this document or @mention someone…"
+              submitLabel="Send"
+              busy={busyCom}
+            />
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
 // ── Embedded Project Docs / Meetings Tab inside any Project Page ──
 export function ProjectPagesTab({ g, mode = 'project', pageId, onOpenPage, onOpenTask }) {
   const s = useStore();
+  const [addOpen, setAddOpen] = useState(false);
+  const [modal, setModal] = useState(null); // 'upload' | 'link' | null
+  const [fmt, setFmt] = useState('all'); // all | page | file | link | database
   useEffect(() => { if (s.pages === null) s.loadPages(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isMtg = mode === 'meeting';
@@ -1051,19 +1759,24 @@ export function ProjectPagesTab({ g, mode = 'project', pageId, onOpenPage, onOpe
     [s.pages, g.id, isMtg],
   );
   const roots = list.filter((p) => !p.p || !list.some((x) => x.id === p.p));
+  const shown = useMemo(() => (isMtg || fmt === 'all' ? roots : roots.filter((p) => p.kind === fmt)), [roots, isMtg, fmt]);
 
-  const create = async () => {
+  const create = async (kind = 'page') => {
+    setAddOpen(false);
     const today = iso();
     const created = await s.savePage(null, {
       g: g.id,
       scope: isMtg ? 'meeting' : 'project',
-      title: isMtg ? `${g.name} Sync · ${shortDate(today)}` : 'Untitled doc',
+      kind,
+      title: kind === 'database' ? 'Untitled database' : isMtg ? `${g.name} Sync · ${shortDate(today)}` : 'Untitled doc',
       ...(isMtg && { mdate: today, att: [s.me] }),
     });
     if (created) onOpenPage(created.id);
   };
 
   if (pageId) {
+    const activeDoc = (s.pages || []).find((x) => x.id === pageId) || s.pageDetails[pageId]?.page;
+    const isAsset = activeDoc && (activeDoc.kind === 'file' || activeDoc.kind === 'link');
     return (
       <div className="vt-screen">
         <div className="vp-back-strip">
@@ -1071,49 +1784,125 @@ export function ProjectPagesTab({ g, mode = 'project', pageId, onOpenPage, onOpe
             <Icon n="caret-left" /><span>All {isMtg ? 'meetings' : 'docs'} in {g.name}</span>
           </button>
         </div>
-        <PageEditor
-          key={pageId}
-          pageId={pageId}
-          onOpenPage={onOpenPage}
-          onOpenTask={onOpenTask}
-          onDeleted={() => onOpenPage(null)}
-        />
+        {isAsset ? (
+          <DocAssetView key={pageId} pageId={pageId} g={g} onDeleted={() => onOpenPage(null)} />
+        ) : (
+          <PageEditor
+            key={pageId}
+            pageId={pageId}
+            onOpenPage={onOpenPage}
+            onOpenTask={onOpenTask}
+            onDeleted={() => onOpenPage(null)}
+          />
+        )}
       </div>
     );
   }
 
+  const fmtCounts = !isMtg ? {
+    all: roots.length,
+    page: roots.filter((p) => p.kind === 'page').length,
+    file: roots.filter((p) => p.kind === 'file').length,
+    link: roots.filter((p) => p.kind === 'link').length,
+    database: roots.filter((p) => p.kind === 'database').length,
+  } : null;
+
   return (
     <div className="vt-screen">
       <div className="vt-vbar">
-        <span className="vp-tab-title">{isMtg ? 'Project Meeting Notes' : 'Project Docs'} <em className="num">{roots.length}</em></span>
-        <div className="vt-ctls">
-          {!g.closed && (
-            <button type="button" className="btn orange vt-sm-cta" onClick={create}>
-              <Icon n="plus" /><span>New {isMtg ? 'meeting note' : 'doc'}</span>
-            </button>
+        <div className="vdoc-bar-l">
+          <span className="vp-tab-title">{isMtg ? 'Project Meeting Notes' : 'Project Docs'} <em className="num">{roots.length}</em></span>
+          {!isMtg && roots.length > 0 && (
+            <div className="vdoc-filters" role="tablist" aria-label="Filter project docs by format">
+              {[
+                ['all', 'All'],
+                ['page', 'Pages'],
+                ['file', 'Files'],
+                ['link', 'Links'],
+                ['database', 'Databases'],
+              ].filter(([id]) => id === 'all' || fmtCounts[id] > 0).map(([id, lbl]) => (
+                <button key={id} type="button" role="tab" aria-selected={fmt === id} className={cx('vdoc-f-pill', fmt === id && 'on')} onClick={() => setFmt(id)}>
+                  <span>{lbl}</span>
+                  {id !== 'all' && <em className="num">{fmtCounts[id]}</em>}
+                </button>
+              ))}
+            </div>
           )}
+        </div>
+        <div className="vt-ctls">
+          {!g.closed && (isMtg ? (
+            <button type="button" className="btn orange vt-sm-cta" onClick={() => create('page')}>
+              <Icon n="plus" /><span>New meeting note</span>
+            </button>
+          ) : (
+            <Popover.Root open={addOpen} onOpenChange={setAddOpen}>
+              <Popover.Trigger className="btn orange vt-sm-cta" aria-label="Add doc to project">
+                <Icon n="plus" /><span>Add doc</span><Icon n="caret-down" className="vdoc-chv" />
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Positioner sideOffset={6} align="end" collisionPadding={10} className="vt-pop-pos">
+                  <Popover.Popup className="vt-pop-card vdoc-add-pop">
+                    <div className="vt-pop-head">Choose doc format</div>
+                    <button type="button" className="vt-pop-item vdoc-add-opt" onClick={() => create('page')}>
+                      <span className="vdoc-opt-ic"><Icon n="file-text" /></span>
+                      <span className="vdoc-opt-tx"><strong>New page</strong><small>Collaborative doc with nested subpages</small></span>
+                    </button>
+                    <button type="button" className="vt-pop-item vdoc-add-opt" onClick={() => { setAddOpen(false); setModal('upload'); }}>
+                      <span className="vdoc-opt-ic"><Icon n="download-simple" /></span>
+                      <span className="vdoc-opt-tx"><strong>Upload file</strong><small>PDF, Word, Excel, decks, images or video</small></span>
+                    </button>
+                    <button type="button" className="vt-pop-item vdoc-add-opt" onClick={() => { setAddOpen(false); setModal('link'); }}>
+                      <span className="vdoc-opt-ic"><Icon n="link" /></span>
+                      <span className="vdoc-opt-tx"><strong>Attach link</strong><small>Google Docs, Sheets, Drive, Figma or URL</small></span>
+                    </button>
+                    <div className="vt-pop-div" />
+                    <button type="button" className="vt-pop-item vdoc-add-opt" onClick={() => create('database')}>
+                      <span className="vdoc-opt-ic"><Icon n="table" /></span>
+                      <span className="vdoc-opt-tx"><strong>New database</strong><small>Structured table, board, gallery &amp; rules</small></span>
+                    </button>
+                  </Popover.Popup>
+                </Popover.Positioner>
+              </Popover.Portal>
+            </Popover.Root>
+          ))}
         </div>
       </div>
       <div className="vt-canvas">
-        {roots.length > 0 ? (
-          <div className="vt-sheet" style={{ '--vt-cols': 'minmax(260px,1.5fr) 124px 140px 130px', minWidth: '680px' }} role="table">
+        {shown.length > 0 ? (
+          <div className="vt-sheet" style={{ '--vt-cols': isMtg ? 'minmax(260px,1.5fr) 124px 140px 130px' : 'minmax(260px,1.5fr) 156px 136px 128px', minWidth: '680px' }} role="table">
             <div className="vt-thead" role="row">
               <div className="vt-th">{isMtg ? 'Meeting' : 'Document'}</div>
-              <div className="vt-th">{isMtg ? 'Date' : 'Subpages'}</div>
-              <div className="vt-th">{isMtg ? 'Attendees' : 'Author'}</div>
+              <div className="vt-th">{isMtg ? 'Date' : 'Format'}</div>
+              <div className="vt-th">{isMtg ? 'Attendees' : 'Added by'}</div>
               <div className="vt-th">Updated</div>
             </div>
             <div className="vt-tbody">
-              {roots.map((p) => (
+              {shown.map((p) => (
                 <div key={p.id} className="vt-row" role="row" onClick={() => onOpenPage(p.id)}>
                   <div className="vt-c vt-c-task" role="cell">
-                    <Icon n={p.kind === 'database' ? 'table' : 'file-text'} className="vp-row-ic" />
-                    <span className="vt-title trunc">{p.title}</span>
-                    {p.kind === 'database' && <span className="vdb-sub-tag">DB</span>}
+                    <Icon n={docIconOf(p)} className="vp-row-ic" />
+                    <div className="vt-title-wrap">
+                      <span className="vt-title trunc">{p.title}</span>
+                      {p.kind === 'database' && <span className="vdb-sub-tag">DB</span>}
+                      {p.kind === 'link' && p.props?.link?.url && (
+                        <a
+                          className="vdoc-ext-go"
+                          href={p.props.link.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Open link in new tab"
+                          aria-label={`Open ${p.title} in new tab`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <Icon n="arrow-square-out" />
+                        </a>
+                      )}
+                      {p.subs > 0 && <span className="vt-chip num">{p.subs} sub</span>}
+                    </div>
                     <button type="button" className="vt-open-cue">Open</button>
                   </div>
-                  <div className="vt-c num" role="cell">
-                    <span className="vt-muted-cell">{isMtg ? (p.mdate ? shortDate(p.mdate) : '—') : (p.subs || 0)}</span>
+                  <div className="vt-c" role="cell">
+                    <span className={cx('vt-muted-cell trunc', !isMtg && 'vdoc-fmt-tag')}>{isMtg ? (p.mdate ? shortDate(p.mdate) : '—') : docFormatLabel(p)}</span>
                   </div>
                   <div className="vt-c" role="cell">
                     {isMtg ? (p.att?.length > 0 ? <Faces who={p.att.slice(0, 3).map((e) => s.person(e))} size={20} /> : <span className="vt-muted-cell">—</span>)
@@ -1125,12 +1914,37 @@ export function ProjectPagesTab({ g, mode = 'project', pageId, onOpenPage, onOpe
             </div>
           </div>
         ) : (
-          <EmptyTasks
-            title={`No ${isMtg ? 'meeting notes' : 'docs'} in ${g.name} yet`}
-            text={isMtg ? 'Capture agendas, attendees, and action points synced straight to Tasks.' : 'Write specs, briefs, and nested subpages together in real time.'}
-          />
+          <div className="vdoc-empty-wrap">
+            <EmptyTasks
+              title={roots.length > 0 ? 'No docs in this format' : `No ${isMtg ? 'meeting notes' : 'docs'} in ${g.name} yet`}
+              text={isMtg ? 'Capture agendas, attendees, and action points synced straight to Tasks.' : roots.length > 0 ? 'Switch back to All to see every document in this project.' : 'Create a collaborative page, upload a PDF or deck, attach a Google Doc or Figma link, or build a database.'}
+            />
+            {!isMtg && !g.closed && roots.length === 0 && (
+              <div className="vdoc-empty-acts">
+                <button type="button" className="btn dark" onClick={() => create('page')}><Icon n="file-text" /><span>New page</span></button>
+                <button type="button" className="btn" onClick={() => setModal('upload')}><Icon n="download-simple" /><span>Upload file</span></button>
+                <button type="button" className="btn" onClick={() => setModal('link')}><Icon n="link" /><span>Attach link</span></button>
+                <button type="button" className="btn" onClick={() => create('database')}><Icon n="table" /><span>New database</span></button>
+              </div>
+            )}
+          </div>
         )}
       </div>
+
+      {modal === 'upload' && (
+        <UploadDocDialog
+          g={g}
+          onClose={() => setModal(null)}
+          onCreated={(created) => { setModal(null); if (created) onOpenPage(created.id); }}
+        />
+      )}
+      {modal === 'link' && (
+        <AttachLinkDocDialog
+          g={g}
+          onClose={() => setModal(null)}
+          onCreated={(created) => { setModal(null); if (created) onOpenPage(created.id); }}
+        />
+      )}
     </div>
   );
 }

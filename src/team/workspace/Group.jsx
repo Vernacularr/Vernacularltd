@@ -3,7 +3,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { Av, Icon, ROLES, SERVICES, Steps, cx, list, some, useStore, is, PHONE } from './kit.jsx';
 import { Nav } from './nav.js';
 import { PROJECT_STAGES, PROJECT_TEMPLATES, SinglePersonPopover, StagePopover } from './Projects.jsx';
-import { DateRemindPanel, shortDate } from './TaskCells.jsx';
+import { DateRemindPanel, PeoplePopover, shortDate } from './TaskCells.jsx';
 import { Popover } from '@base-ui/react/popover';
 
 function InlineDateBtn({ value, placeholder, onChange }) {
@@ -50,8 +50,11 @@ export const FormHead = ({ title, sub, onBack }) => <><button type="button" clas
 
 export default function GroupForm({ g }) {
   const s = useStore(), nav = useContext(Nav);
-  const [f, set] = useState(() => (g ? { kind: g.kind, name: g.name, client: g.client, svc: g.services, about: g.about, who: g.who.map((x) => x.e).filter((e) => e !== s.me), role: '', own: '', stage: g.stage || 'in_progress', lead: g.lead || s.me, mgr: g.mgr || s.me, start: g.start || '', end: g.end || '', tpl: g.tpl || '' }
-    : { kind: 'project', name: '', client: '', svc: [], about: '', who: [], role: '', own: '', stage: 'in_progress', lead: s.me, mgr: s.me, start: '', end: '', tpl: '' }));
+  const initMgrs = g
+    ? (Array.isArray(g.mgrs) && g.mgrs.length ? g.mgrs : (g.mgr ? [g.mgr] : []))
+    : [s.me];
+  const [f, set] = useState(() => (g ? { kind: g.kind, name: g.name, client: g.client, svc: g.services, about: g.about, who: g.who.map((x) => x.e).filter((e) => e !== s.me), role: '', own: '', stage: g.stage || 'in_progress', lead: g.lead || s.me, mgrs: initMgrs, start: g.start || '', end: g.end || '', tpl: g.tpl || '' }
+    : { kind: 'project', name: '', client: '', svc: [], about: '', who: [], role: '', own: '', stage: 'in_progress', lead: s.me, mgrs: [s.me], start: '', end: '', tpl: '' }));
   const [busy, setBusy] = useState(false);
   const { bad, form, clear, check } = useProblems();
   const name = useRef(null);
@@ -71,7 +74,7 @@ export default function GroupForm({ g }) {
     if (!check({ name: !nm ? 'Give the group a name.' : twin ? 'There is already a group with this name.' : '', svc: project && !f.svc.length ? 'Choose at least one service.' : '', role: !g && !role ? 'Choose your role, or write your own.' : '', who: !auto && !f.who.length ? 'Add at least one person.' : '' })) return;
     setBusy(true);
     try {
-      const id = await s.rpc('ws_group_save', { p_id: g?.id || null, p: { kind: f.kind, name: nm, client: f.client, services: f.svc, about: f.about, who: f.who, role, stage: f.stage, lead: f.lead || null, mgr: f.mgr || null, start: f.start || null, end: f.end || null, tpl: f.tpl || null } });
+      const id = await s.rpc('ws_group_save', { p_id: g?.id || null, p: { kind: f.kind, name: nm, client: f.client, services: f.svc, about: f.about, who: f.who, role, stage: f.stage, lead: f.lead || null, mgr: f.mgrs[0] || null, mgrs: f.mgrs, start: f.start || null, end: f.end || null, tpl: f.tpl || null } });
       await s.boot();
       if (g) { s.say('Details saved'); nav.go({ g: g.id, v: 'info' }, true); } else nav.go({ g: id }, true);
     } catch (x) { setBusy(false); if (/already a group/.test(x.message)) check({ name: x.message }); else s.say(x.message); }
@@ -122,8 +125,8 @@ export default function GroupForm({ g }) {
                 </div>
                 <div className="two">
                   <div className="fld">
-                    <label>Manager assigned</label>
-                    <div className="vt-form-box"><SinglePersonPopover value={f.mgr} canEdit label="Manager" onChange={(mgr) => put({ mgr: mgr || '' })} /></div>
+                    <label>Managers assigned</label>
+                    <div className="vt-form-box"><PeoplePopover value={f.mgrs} align="start" label="Managers assigned" emptyText="Assign one or more managers" onChange={(mgrs) => put({ mgrs })} /></div>
                   </div>
                   <div className="fld">
                     <label>Timeline <em>optional</em></label>

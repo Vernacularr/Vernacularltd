@@ -41,7 +41,7 @@ alter table public.ws_people add constraint ws_people_photo_check
 
 create table if not exists public.ws_groups (
   id         uuid primary key default gen_random_uuid(),
-  kind       text not null check (kind in ('project', 'team', 'dm')),
+  kind       text not null check (kind in ('project', 'team', 'dm', 'holler')),
   auto       text unique check (auto in ('all', 'managers')),  -- General and Line managers keep their own members
   dm_key     text unique,
   name       text not null default '' check (length(name) <= 60),
@@ -53,9 +53,17 @@ create table if not exists public.ws_groups (
   closed_by  text,
   closed_at  timestamptz
 );
+do $$ declare c record; begin
+  for c in select conname from pg_constraint where conrelid = 'public.ws_groups'::regclass and contype = 'c' and pg_get_constraintdef(oid) like '%kind%' loop
+    execute format('alter table public.ws_groups drop constraint if exists %I', c.conname);
+  end loop;
+  alter table public.ws_groups add constraint ws_groups_kind_check check (kind in ('project', 'team', 'dm', 'holler'));
+end $$;
 alter table public.ws_groups add column if not exists stage text not null default 'in_progress' check (stage in ('idea','planning','in_progress','pending','completed','archived'));
 alter table public.ws_groups add column if not exists project_lead text;
 alter table public.ws_groups add column if not exists manager_assigned text;
+alter table public.ws_groups add column if not exists managers_assigned text[] not null default '{}';
+update public.ws_groups set managers_assigned = array[manager_assigned] where manager_assigned is not null and cardinality(managers_assigned) = 0;
 alter table public.ws_groups add column if not exists timeline_start date;
 alter table public.ws_groups add column if not exists timeline_end date;
 alter table public.ws_groups add column if not exists template text check (template is null or template in ('chorus','smm','brand'));
@@ -74,6 +82,7 @@ create table if not exists public.ws_members (
   primary key (group_id, email)
 );
 create index if not exists ws_members_email_idx on public.ws_members (email);
+alter table public.ws_members add column if not exists last_digest_at timestamptz;
 
 create table if not exists public.ws_messages (
   id         uuid primary key default gen_random_uuid(),
@@ -185,6 +194,7 @@ create index if not exists ws_tasks_parent_idx on public.ws_tasks (parent_id) wh
 create index if not exists ws_tasks_status_idx on public.ws_tasks (status, due_date) where not archived;
 alter table public.ws_tasks add column if not exists due_time text check (due_time is null or due_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$');
 alter table public.ws_tasks add column if not exists remind text not null default 'none' check (remind in ('none','at_time','5m','10m','15m','30m','1h','2h','on_day','1d','2d','1w'));
+alter table public.ws_tasks add column if not exists calendar_event_id text;
 create table if not exists public.ws_task_due_log (
   id         uuid primary key default gen_random_uuid(),
   task_id    uuid not null references public.ws_tasks (id) on delete cascade,
@@ -227,9 +237,11 @@ create table if not exists public.ws_task_rules (
 );
 create table if not exists public.ws_reminders (
   id         uuid primary key default gen_random_uuid(),
-  task_id    uuid not null references public.ws_tasks (id) on delete cascade,
+  task_id    uuid references public.ws_tasks (id) on delete cascade,
   comment_id uuid references public.ws_task_comments (id) on delete cascade,
-  kind       text not null default 'due' check (kind in ('due','comment')),
+  group_id   uuid references public.ws_groups (id) on delete cascade,
+  message_id uuid references public.ws_messages (id) on delete cascade,
+  kind       text not null default 'due' check (kind in ('due','comment','message')),
   recipient  text not null,
   created_by text not null,
   remind_at  timestamptz not null,
@@ -239,8 +251,21 @@ create table if not exists public.ws_reminders (
   emailed_at timestamptz,
   created_at timestamptz not null default now()
 );
+alter table public.ws_reminders alter column task_id drop not null;
+alter table public.ws_reminders add column if not exists group_id uuid references public.ws_groups (id) on delete cascade;
+alter table public.ws_reminders add column if not exists message_id uuid references public.ws_messages (id) on delete cascade;
+alter table public.ws_reminders add column if not exists target_type text;
+alter table public.ws_reminders add column if not exists target_id text;
+do $$ declare c record; begin
+  for c in select conname from pg_constraint where conrelid = 'public.ws_reminders'::regclass and contype = 'c' and pg_get_constraintdef(oid) like '%kind%' loop
+    execute format('alter table public.ws_reminders drop constraint if exists %I', c.conname);
+  end loop;
+  alter table public.ws_reminders add constraint ws_reminders_kind_check check (kind in ('due','comment','message','note'));
+end $$;
 create index if not exists ws_reminders_due_idx on public.ws_reminders (remind_at) where sent_at is null;
 create index if not exists ws_reminders_task_idx on public.ws_reminders (task_id, remind_at);
+create index if not exists ws_reminders_msg_idx on public.ws_reminders (message_id, remind_at) where message_id is not null;
+create index if not exists ws_reminders_rec_idx on public.ws_reminders (recipient, remind_at) where sent_at is null;
 create table if not exists public.ws_deliverables (
   id             uuid primary key default gen_random_uuid(),
   group_id       uuid not null references public.ws_groups (id) on delete cascade,
@@ -266,7 +291,7 @@ create table if not exists public.ws_pages (
   id           uuid primary key default gen_random_uuid(),
   parent_id    uuid references public.ws_pages (id) on delete cascade,
   group_id     uuid references public.ws_groups (id) on delete set null,
-  scope        text not null default 'playbook' check (scope in ('hq','playbook','project','meeting','news','hr_legal','ideas','trends','resources','shared','private')),
+  scope        text not null default 'playbook',
   title        text not null default 'Untitled' check (length(title) <= 200),
   icon         text not null default '' check (length(icon) <= 24),
   content_html text not null default '',
@@ -284,8 +309,48 @@ create table if not exists public.ws_pages (
 );
 alter table public.ws_pages drop constraint if exists ws_pages_scope_check;
 alter table public.ws_pages add constraint ws_pages_scope_check
-  check (scope in ('hq','playbook','project','meeting','news','hr_legal','ideas','trends','resources','shared','private'));
-alter table public.ws_pages add column if not exists kind text not null default 'page' check (kind in ('page','database'));
+  check (scope ~ '^[a-z0-9][a-z0-9_-]{0,39}$');
+create table if not exists public.ws_spaces (
+  id          text primary key check (id ~ '^[a-z0-9][a-z0-9_-]{1,39}$'),
+  label       text not null check (length(trim(label)) between 1 and 80),
+  description text not null default '' check (length(description) <= 240),
+  accent      text not null default '#F75115' check (length(accent) <= 20),
+  icon        text not null default 'file-text' check (length(icon) <= 40),
+  kind        text not null default 'docs' check (kind in ('projects','all_tasks','docs')),
+  doc_scope   text,
+  core        boolean not null default false,
+  position    int not null default 100,
+  created_by  text,
+  created_at  timestamptz not null default clock_timestamp()
+);
+insert into public.ws_spaces (id, label, description, accent, icon, kind, doc_scope, core, position) values
+  ('projects',  'Projects & Deliverables', 'Client project pages, studio checklists, tasks & influencer deliverables', '#F75115', 'briefcase',        'projects',  null,        true,  10),
+  ('all_tasks', 'All Tasks & Automations', 'Company-wide task sheet, deadline accountability & recurring rules',     '#171715', 'check-square',     'all_tasks', null,        true,  20),
+  ('playbook',  'Playbook',                'SOPs, templates, handbooks & company operating manuals',                 '#025BE0', 'file-text',        'docs',      'playbook',  false, 30),
+  ('meetings',  'Meeting Notes',           'Agendas, attendees & two-way synced action points',                      '#07A11C', 'users-three',      'docs',      'meeting',   false, 40),
+  ('news',      'Daily News',              'Morning marketing briefings & cultural industry signals',                '#FDC319', 'bell',             'docs',      'news',      false, 50),
+  ('hr',        'HR',                      'People ops, onboarding, leave policies & employee records',              '#925CF8', 'users-three',      'docs',      'hr',        false, 60),
+  ('legal',     'Legal',                   'Contracts, NDAs, compliance & client agreements',                        '#45433F', 'lock-simple',      'docs',      'legal',     false, 65),
+  ('ideas',     'Stupid Ideas',            'Wild creative pitches, experiments & moonshots',                         '#F75115', 'smiley',           'docs',      'ideas',     false, 70),
+  ('trends',    'Trend Spotting',          'Cultural moments, viral formats & platform shifts',                      '#10D1EB', 'magnifying-glass', 'docs',      'trends',    false, 80),
+  ('resources', 'Resources',               'Brand assets, creator tools & onboarding guides',                        '#171715', 'link',             'docs',      'resources', false, 90),
+  ('shared',    'Shared Docs & Notes',     'Collaborative working docs & your private scratchpad',                   '#45433F', 'file-text',        'docs',      'shared',    false, 100)
+on conflict (id) do nothing;
+delete from public.ws_spaces where id = 'hr_legal';
+update public.ws_pages set scope = 'hr' where scope = 'hr_legal';
+update public.team_access
+  set ws_spaces = (
+    select coalesce(array_agg(distinct s), '{}')
+    from unnest(array_remove(ws_spaces, 'hr_legal') || array['hr','legal']) s
+  )
+  where 'hr_legal' = any (ws_spaces);
+alter table public.ws_pages add column if not exists kind text not null default 'page';
+do $$ declare c record; begin
+  for c in select conname from pg_constraint where conrelid = 'public.ws_pages'::regclass and contype = 'c' and pg_get_constraintdef(oid) like '%kind%' loop
+    execute format('alter table public.ws_pages drop constraint if exists %I', c.conname);
+  end loop;
+  alter table public.ws_pages add constraint ws_pages_kind_check check (kind in ('page','database','file','link'));
+end $$;
 alter table public.ws_pages add column if not exists db_schema jsonb not null default '[]'::jsonb;
 alter table public.ws_pages add column if not exists db_views jsonb not null default '[]'::jsonb;
 alter table public.ws_pages add column if not exists db_props jsonb not null default '{}'::jsonb;
@@ -302,6 +367,125 @@ create table if not exists public.ws_page_comments (
   created_at timestamptz not null default clock_timestamp()
 );
 create index if not exists ws_page_comments_page_idx on public.ws_page_comments (page_id, created_at);
+create table if not exists public.ws_inline_comments (
+  id          uuid primary key default gen_random_uuid(),
+  target_type text not null check (target_type in ('page','project','hq','goal')),
+  target_id   text not null,
+  anchor_id   text not null default '' check (length(anchor_id) <= 120),
+  anchor_kind text not null default 'text' check (anchor_kind in ('text','checklist','section')),
+  quote       text not null default '' check (length(quote) <= 400),
+  parent_id   uuid references public.ws_inline_comments (id) on delete cascade,
+  author      text not null,
+  body        text not null check (length(body) between 1 and 4000),
+  mentions    text[] not null default '{}',
+  resolved_at timestamptz,
+  resolved_by text,
+  deleted     boolean not null default false,
+  created_at  timestamptz not null default clock_timestamp()
+);
+alter table public.ws_inline_comments drop constraint if exists ws_inline_comments_target_type_check;
+alter table public.ws_inline_comments add constraint ws_inline_comments_target_type_check
+  check (target_type in ('page','project','hq','goal','task','message'));
+create index if not exists ws_inline_comments_tgt_idx on public.ws_inline_comments (target_type, target_id, created_at) where not deleted;
+create index if not exists ws_inline_comments_anc_idx on public.ws_inline_comments (target_type, target_id, anchor_id) where not deleted;
+
+create table if not exists public.ws_goals (
+  id                uuid primary key default gen_random_uuid(),
+  kind              text not null check (kind in ('company','assigned','personal')),
+  cycle             text not null default '2027' check (length(trim(cycle)) between 1 and 20),
+  title             text not null check (length(trim(title)) between 1 and 200),
+  description       text not null default '' check (length(description) <= 6000),
+  owner_email       text not null,
+  assigned_by       text,
+  parent_goal_id    uuid references public.ws_goals (id) on delete set null,
+  status            text not null default 'on_track' check (status in ('not_started','on_track','at_risk','behind','achieved')),
+  metric_type       text not null default 'percent' check (metric_type in ('percent','number','currency','milestone')),
+  start_value       numeric not null default 0,
+  target_value      numeric not null default 100,
+  current_value     numeric not null default 0,
+  unit              text not null default '%' check (length(unit) <= 24),
+  due_date          date,
+  cadence           text not null default 'monthly' check (cadence in ('weekly','biweekly','monthly','quarterly','none')),
+  milestones        jsonb not null default '[]'::jsonb,
+  last_checkin_at   timestamptz,
+  next_checkin_date date,
+  archived          boolean not null default false,
+  created_by        text not null,
+  created_at        timestamptz not null default clock_timestamp(),
+  updated_by        text,
+  updated_at        timestamptz not null default clock_timestamp()
+);
+create index if not exists ws_goals_cycle_idx on public.ws_goals (cycle, kind, created_at desc) where not archived;
+create index if not exists ws_goals_owner_idx on public.ws_goals (owner_email, kind) where not archived;
+create index if not exists ws_goals_parent_idx on public.ws_goals (parent_goal_id) where not archived and parent_goal_id is not null;
+
+create table if not exists public.ws_goal_checkins (
+  id         uuid primary key default gen_random_uuid(),
+  goal_id    uuid not null references public.ws_goals (id) on delete cascade,
+  author     text not null,
+  status     text not null check (status in ('not_started','on_track','at_risk','behind','achieved')),
+  prev_value numeric not null default 0,
+  new_value  numeric not null default 0,
+  note       text not null default '' check (length(note) <= 4000),
+  mentions   text[] not null default '{}',
+  deleted    boolean not null default false,
+  created_at timestamptz not null default clock_timestamp()
+);
+create index if not exists ws_goal_checkins_goal_idx on public.ws_goal_checkins (goal_id, created_at desc) where not deleted;
+
+-- Unseen @mention alerts across the entire Workspace: live notification immediately,
+-- and automatic branded email fallback if still unseen after 5 minutes.
+create table if not exists public.ws_mention_alerts (
+  id          uuid primary key default gen_random_uuid(),
+  recipient   text not null,
+  sender      text not null,
+  target_type text not null default 'general' check (target_type in ('chat','message','task','page','project','hq','goal','general')),
+  target_id   text not null default '',
+  group_id    uuid references public.ws_groups (id) on delete set null,
+  title       text not null default '' check (length(title) <= 200),
+  quote       text not null default '' check (length(quote) <= 240),
+  body        text not null default '' check (length(body) <= 500),
+  created_at  timestamptz not null default clock_timestamp(),
+  seen_at     timestamptz,
+  emailed_at  timestamptz
+);
+create index if not exists ws_mention_alerts_wait_idx on public.ws_mention_alerts (created_at) where seen_at is null and emailed_at is null;
+create index if not exists ws_mention_alerts_rec_idx on public.ws_mention_alerts (recipient, target_type, target_id) where seen_at is null;
+
+-- Scheduled Hollers (Google Meet-style calls scheduled ahead of time or instant links)
+create table if not exists public.ws_scheduled_hollers (
+  id                uuid primary key default gen_random_uuid(),
+  code              text not null unique,
+  group_id          uuid references public.ws_groups (id) on delete set null,
+  title             text not null check (length(trim(title)) between 1 and 140),
+  notes             text not null default '' check (length(notes) <= 2000),
+  starts_at         timestamptz not null,
+  duration_mins     int not null default 30 check (duration_mins between 5 and 480),
+  invitees          text[] not null default '{}',
+  open_to_team      boolean not null default true,
+  calendar_event_id text,
+  created_by        text not null,
+  created_at        timestamptz not null default clock_timestamp(),
+  cancelled         boolean not null default false
+);
+create index if not exists ws_scheduled_hollers_start_idx on public.ws_scheduled_hollers (starts_at) where not cancelled;
+
+-- External app integrations & personal live .ics calendar subscription tokens
+create table if not exists public.ws_integrations (
+  id             uuid primary key default gen_random_uuid(),
+  email          text not null,
+  provider       text not null check (provider in ('google_calendar','google_drive','gmail','ical_feed','zapier','slack','make','meeting_notes','figma','webhook')),
+  status         text not null default 'connected' check (status in ('connected','disconnected','error')),
+  account_label  text not null default '',
+  scopes         text[] not null default '{}',
+  config         jsonb not null default '{}'::jsonb,
+  tokens         jsonb not null default '{}'::jsonb,
+  calendar_token text unique,
+  connected_at   timestamptz not null default now(),
+  updated_at     timestamptz not null default now(),
+  unique (email, provider)
+);
+create index if not exists ws_integrations_email_idx on public.ws_integrations (email);
 create table if not exists public.ws_hq_announcements (
   id         uuid primary key default gen_random_uuid(),
   kind       text not null default 'announcement' check (kind in ('announcement','urgent')),
@@ -376,7 +560,8 @@ do $$ declare t text; begin
   foreach t in array array['ws_people','ws_groups','ws_members','ws_messages','ws_reactions','ws_seen','ws_done','ws_alerts',
                            'ws_reach','ws_log','ws_leave','ws_history_access','ws_holler','ws_holler_rings','ws_push','ws_secrets',
                            'ws_tasks','ws_task_due_log','ws_task_comments','ws_task_rules','ws_reminders','ws_deliverables',
-                           'ws_pages','ws_page_comments','ws_hq_announcements','ws_hq_settings','ws_access_requests',
+                           'ws_pages','ws_page_comments','ws_inline_comments','ws_spaces','ws_goals','ws_goal_checkins',
+                           'ws_mention_alerts','ws_scheduled_hollers','ws_integrations','ws_hq_announcements','ws_hq_settings','ws_access_requests',
                            'ws_automations','ws_automation_runs'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from anon, authenticated', t);
@@ -445,23 +630,113 @@ $$;
 create or replace function public.ws_admins() returns text[] language sql stable security definer set search_path = public as $$
   select coalesce(array_agg(email), '{}') from public.team_access where is_admin
 $$;
-create or replace function public.ws_all_spaces() returns text[] language sql immutable as $$
-  select array['projects','all_tasks','playbook','meetings','news','hr_legal','ideas','trends','resources','shared']
+
+-- Queue unseen @mention alerts for 5-minute automatic email fallback
+create or replace function public.ws_queue_mentions(
+  p_to text[],
+  p_by text,
+  p_type text,
+  p_target text default '',
+  p_group uuid default null,
+  p_title text default '',
+  p_quote text default '',
+  p_body text default ''
+) returns void
+language plpgsql security definer set search_path = public as $$
+declare rec text;
+  v_tt text := coalesce(nullif(trim(p_type), ''), 'general');
+begin
+  if v_tt not in ('chat','message','task','page','project','hq','goal','general') then v_tt := 'general'; end if;
+  foreach rec in array coalesce(p_to, '{}') loop
+    if rec is not null and rec <> p_by and exists (select 1 from ws_team t where t.email = rec) then
+      insert into ws_mention_alerts (recipient, sender, target_type, target_id, group_id, title, quote, body)
+      values (
+        rec, p_by, v_tt, left(trim(coalesce(p_target, '')), 120), p_group,
+        left(trim(coalesce(p_title, '')), 200),
+        left(trim(coalesce(p_quote, '')), 240),
+        left(trim(coalesce(p_body, '')), 500)
+      );
+    end if;
+  end loop;
+end $$;
+
+-- Called when a user picks someone from the universal @ popup (Docs, HQ, Notes, Tasks, Goals)
+create or replace function public.ws_mention_ping(
+  p_to text,
+  p_type text default 'general',
+  p_target text default '',
+  p_title text default '',
+  p_text text default ''
+) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+  v_to text := lower(trim(coalesce(p_to, '')));
+  v_tt text := coalesce(nullif(trim(p_type), ''), 'general');
+  v_tid text := left(trim(coalesce(p_target, '')), 120);
+  v_title text := left(trim(coalesce(p_title, '')), 200);
+  v_text text := left(trim(coalesce(p_text, '')), 400);
+  v_group uuid := null;
+  al ws_mention_alerts;
+begin
+  if v_to = '' or v_to = me or not exists (select 1 from ws_team t where t.email = v_to) then
+    return null;
+  end if;
+  if v_tt not in ('chat','message','task','page','project','hq','goal','general') then v_tt := 'general'; end if;
+  -- Respect privacy/access on restricted targets before pinging
+  if v_tt in ('page','project','hq','goal','task','message') and v_tid <> '' then
+    if not ws_inline_ok(v_tt, v_tid, v_to) then return null; end if;
+    if v_tt = 'page' then
+      select coalesce(nullif(v_title, ''), title, 'Document'), group_id into v_title, v_group from ws_pages where id = v_tid::uuid;
+    elsif v_tt = 'project' then
+      select coalesce(nullif(v_title, ''), name, 'Project'), id into v_title, v_group from ws_groups where id = v_tid::uuid;
+    elsif v_tt = 'goal' then
+      select coalesce(nullif(v_title, ''), title, 'Goal') into v_title from ws_goals where id = v_tid::uuid;
+    elsif v_tt = 'task' then
+      select coalesce(nullif(v_title, ''), title, 'Task') into v_title from ws_tasks where id = v_tid::uuid;
+    elsif v_tt = 'hq' then
+      v_title := coalesce(nullif(v_title, ''), 'Vernacular HQ');
+    end if;
+  end if;
+  if v_title = '' then v_title := 'Vernacular Workspace'; end if;
+  if v_text = '' then v_text := ws_first(me) || ' tagged you in ' || v_title; end if;
+
+  insert into ws_mention_alerts (recipient, sender, target_type, target_id, group_id, title, body)
+  values (v_to, me, v_tt, v_tid, v_group, v_title, v_text)
+  returning * into al;
+
+  perform ws_tell(array[v_to], 'mention_ping', jsonb_build_object(
+    'id', al.id, 'type', al.target_type, 'target', al.target_id, 'g', al.group_id,
+    'title', al.title, 'by', me, 'text', left(al.body, 160)));
+
+  return jsonb_build_object('id', al.id, 'to', al.recipient, 'type', al.target_type, 'target', al.target_id, 'at', al.created_at);
+end $$;
+
+-- Mark unseen @mention notifications as seen so no email is sent if already viewed in Workspace
+create or replace function public.ws_mention_seen(
+  p_id uuid default null,
+  p_type text default null,
+  p_target text default null
+) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if p_id is not null then
+    update ws_mention_alerts set seen_at = now() where id = p_id and recipient = me and seen_at is null;
+  elsif p_type is not null then
+    update ws_mention_alerts set seen_at = now()
+    where recipient = me and seen_at is null and target_type = p_type
+      and (p_target is null or p_target = '' or target_id = p_target);
+  else
+    update ws_mention_alerts set seen_at = now() where recipient = me and seen_at is null;
+  end if;
+end $$;
+create or replace function public.ws_all_spaces() returns text[] language sql stable security definer set search_path = public as $$
+  select coalesce(array_agg(id order by position, created_at), '{}') from ws_spaces
 $$;
-create or replace function public.ws_space_label(p_space text) returns text language sql immutable as $$
-  select case p_space
-    when 'workspace' then 'Vernacular Workspace'
-    when 'projects'  then 'Projects'
-    when 'all_tasks' then 'All Tasks'
-    when 'playbook'  then 'Playbook'
-    when 'meetings'  then 'Meeting Notes'
-    when 'news'      then 'Daily News'
-    when 'hr_legal'  then 'HR & Legal'
-    when 'ideas'     then 'Stupid Ideas'
-    when 'trends'    then 'Trend Spotting'
-    when 'resources' then 'Resources'
-    when 'shared'    then 'Shared Docs & Notes'
-    else p_space
+create or replace function public.ws_space_label(p_space text) returns text language sql stable security definer set search_path = public as $$
+  select case
+    when p_space = 'workspace' then 'Vernacular Workspace'
+    else coalesce((select label from ws_spaces where id = p_space), p_space)
   end
 $$;
 create or replace function public.ws_has_space(p_space text, p_email text default null) returns boolean
@@ -525,7 +800,9 @@ create or replace function public.ws_group_json(g public.ws_groups, p_me text) r
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', g.id, 'kind', g.kind, 'auto', g.auto, 'name', g.name, 'client', g.client, 'services', to_jsonb(g.services),
     'about', g.about, 'by', g.created_by, 'at', g.created_at,
-    'stage', g.stage, 'lead', g.project_lead, 'mgr', g.manager_assigned, 'start', g.timeline_start, 'end', g.timeline_end, 'tpl', g.template,
+    'stage', g.stage, 'lead', g.project_lead, 'mgr', g.manager_assigned,
+    'mgrs', to_jsonb(case when cardinality(g.managers_assigned) > 0 then g.managers_assigned when g.manager_assigned is not null then array[g.manager_assigned] else '{}'::text[] end),
+    'start', g.timeline_start, 'end', g.timeline_end, 'tpl', g.template,
     'checks', g.studio_checklist, 'info', g.studio_info, 'agendas', g.studio_agendas,
     'open_tasks', case when g.kind = 'project' then (select count(*)::int from ws_tasks t where t.group_id = g.id and t.parent_id is null and not t.archived and t.status <> 'done') else 0 end,
     'deliv_open', case when g.kind = 'project' then (select count(*)::int from ws_deliverables d where d.group_id = g.id and not d.archived and not d.live) else 0 end,
@@ -614,10 +891,14 @@ begin
   return jsonb_build_object('me', me, 'manager', mgr, 'admin', admin,
     'all_tasks', ws_has_space('all_tasks', me),
     'spaces', to_jsonb(ws_user_spaces(me)),
+    'space_catalog', (select coalesce(jsonb_agg(jsonb_build_object(
+      'id', sp.id, 'label', sp.label, 'desc', sp.description, 'accent', sp.accent, 'icon', sp.icon,
+      'kind', sp.kind, 'scope', sp.doc_scope, 'core', sp.core, 'pos', sp.position
+    ) order by sp.position, sp.created_at), '[]') from ws_spaces sp),
     'history', admin or exists (select 1 from ws_history_access where email = me),
     'now', now(),
     'people', (select jsonb_agg(ws_person_json(p) order by p.name) from ws_people p),
-    'groups', (select coalesce(jsonb_agg(ws_group_json(g, me) order by g.created_at desc), '[]') from ws_groups g join ws_members m on m.group_id = g.id and m.email = me),
+    'groups', (select coalesce(jsonb_agg(ws_group_json(g, me) order by g.created_at desc), '[]') from ws_groups g join ws_members m on m.group_id = g.id and m.email = me where g.kind <> 'holler'),
     'hollers', ws_holler_json(),
     'reach', (select coalesce(jsonb_agg(ws_reach_json(r)), '[]') from ws_reach r
               where r.asked_at > now() - interval '20 hours' and (r.asked_at at time zone 'Africa/Lagos')::date = ws_today()
@@ -634,6 +915,12 @@ begin
                 'spaces', case when ta.is_admin then to_jsonb(ws_all_spaces()) when ta.can_all_tasks and not ('all_tasks' = any (ta.ws_spaces)) then to_jsonb(array_append(ta.ws_spaces, 'all_tasks')) else to_jsonb(ta.ws_spaces) end
               ) order by ta.is_admin desc, coalesce(p.name, ta.email)), '[]')
               from public.team_access ta left join ws_people p on p.email = ta.email) else '[]'::jsonb end,
+    'msg_reminders', (select coalesce(jsonb_agg(jsonb_build_object(
+                'id', r.id, 'g', r.group_id, 'm', r.message_id, 'p', msg.parent_id,
+                'to', r.recipient, 'by', r.created_by, 'at', r.remind_at, 'label', r.label, 'note', r.note
+              ) order by r.remind_at), '[]')
+              from ws_reminders r join ws_messages msg on msg.id = r.message_id and not msg.deleted
+              where r.kind = 'message' and r.sent_at is null and (r.recipient = me or r.created_by = me) and ws_in(r.group_id, me)),
     'push', (select value from ws_secrets where key = 'vapid_public'));
 end $$;
 
@@ -716,6 +1003,13 @@ begin
 
   j := ws_message_json(m);
   perform ws_tell(mem, 'message', j);
+  if cardinality(m.mentions) > 0 then
+    perform ws_queue_mentions(
+      m.mentions, me, 'chat', m.id::text, m.group_id,
+      case when g.kind = 'dm' then 'Direct message' else coalesce(g.name, 'Chat') end,
+      '', left(ws_words(m.body), 400)
+    );
+  end if;
   if exists (select 1 from ws_alerts where message_id = m.id) then perform ws_job(jsonb_build_object('job', 'message', 'id', m.id)); end if;
   return j;
 end $$;
@@ -754,7 +1048,91 @@ begin
   update ws_messages set deleted = true, body = '', files = '[]', plain = '' where id = p_id and author = me and kind = 'message' returning * into m;
   if not found then raise exception 'You can only delete your own messages'; end if;
   delete from ws_alerts where message_id = p_id; delete from ws_reach where message_id = p_id; delete from ws_reactions where message_id = p_id;
+  delete from ws_reminders where message_id = p_id and sent_at is null;
   perform ws_tell(ws_members_of(m.group_id), 'message', ws_message_json(m));
+end $$;
+
+-- ── Chat message reminders (Remind me alone, or Remind us) ──────────────────────────────────
+create or replace function public.ws_message_remind(p_message uuid, p_remind_at timestamptz, p_recipients text[] default null, p_label text default '', p_note text default '') returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); m ws_messages; mem text[]; rto text[]; rec text; r ws_reminders; out jsonb := '[]'::jsonb; v_note text; v_lbl text;
+begin
+  select * into m from ws_messages where id = p_message and kind = 'message' and not deleted;
+  if not found or not ws_in(m.group_id) then raise exception 'That message is not here any more'; end if;
+  if p_remind_at is null then raise exception 'Choose when to be reminded'; end if;
+  mem := ws_members_of(m.group_id);
+  if p_recipients is null or cardinality(p_recipients) = 0 then
+    rto := array[me];
+  else
+    select coalesce(array_agg(distinct e), '{}') into rto from unnest(p_recipients) e where e = any (mem);
+    if cardinality(rto) = 0 then rto := array[me]; end if;
+  end if;
+  v_lbl := left(coalesce(nullif(trim(p_label), ''), 'Message reminder'), 120);
+  v_note := left(coalesce(nullif(trim(p_note), ''), nullif(trim(ws_words(m.body)), ''), case when jsonb_array_length(m.files) > 0 then 'Shared file' else 'Chat message' end), 400);
+  foreach rec in array rto loop
+    insert into ws_reminders (group_id, message_id, kind, recipient, created_by, remind_at, label, note)
+    values (m.group_id, m.id, 'message', rec, me, p_remind_at, v_lbl, v_note)
+    returning * into r;
+    out := out || jsonb_build_array(jsonb_build_object(
+      'id', r.id, 'g', r.group_id, 'm', r.message_id, 'p', m.parent_id,
+      'to', r.recipient, 'by', r.created_by, 'at', r.remind_at, 'label', r.label, 'note', r.note));
+  end loop;
+  perform ws_tell((select coalesce(array_agg(distinct e), '{}') from unnest(rto || array[me]) e),
+    'message_reminders', jsonb_build_object('g', m.group_id, 'm', m.id));
+  return out;
+end $$;
+
+create or replace function public.ws_remind_create(
+  p_remind_at timestamptz,
+  p_recipients text[] default null,
+  p_label text default '',
+  p_note text default '',
+  p_target_type text default 'general',
+  p_target_id text default ''
+) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); rto text[]; rec text; r ws_reminders; out jsonb := '[]'::jsonb;
+  v_lbl text := left(coalesce(nullif(trim(p_label), ''), 'Workspace reminder'), 120);
+  v_note text := left(coalesce(nullif(trim(p_note), ''), 'Scheduled reminder'), 400);
+  v_tt text := coalesce(nullif(trim(p_target_type), ''), 'general');
+  v_tid text := left(trim(coalesce(p_target_id, '')), 120);
+begin
+  if p_remind_at is null then raise exception 'Choose when to be reminded'; end if;
+  if v_tt not in ('general','hq','page','project','goal','task','message','holler') then v_tt := 'general'; end if;
+  if p_recipients is null or cardinality(p_recipients) = 0 then
+    rto := array[me];
+  else
+    select coalesce(array_agg(distinct e), '{}') into rto
+    from unnest(p_recipients) e
+    where exists (select 1 from ws_team t where t.email = e);
+    if cardinality(rto) = 0 then rto := array[me]; end if;
+  end if;
+  foreach rec in array rto loop
+    insert into ws_reminders (kind, recipient, created_by, remind_at, label, note, target_type, target_id)
+    values ('note', rec, me, p_remind_at, v_lbl, v_note, v_tt, nullif(v_tid, ''))
+    returning * into r;
+    out := out || jsonb_build_array(jsonb_build_object(
+      'id', r.id, 'kind', 'note', 'to', r.recipient, 'by', r.created_by,
+      'at', r.remind_at, 'label', r.label, 'note', r.note,
+      'target_type', r.target_type, 'target_id', r.target_id));
+  end loop;
+  return out;
+end $$;
+
+create or replace function public.ws_message_reminders_list(p_group uuid default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if p_group is not null and not ws_in(p_group) then raise exception 'You are not in this group'; end if;
+  return (select coalesce(jsonb_agg(jsonb_build_object(
+    'id', r.id, 'g', r.group_id, 'm', r.message_id, 'p', msg.parent_id,
+    'to', r.recipient, 'by', r.created_by, 'at', r.remind_at, 'label', r.label, 'note', r.note
+  ) order by r.remind_at), '[]')
+  from ws_reminders r join ws_messages msg on msg.id = r.message_id and not msg.deleted
+  where r.kind = 'message' and r.sent_at is null
+    and (p_group is null or r.group_id = p_group)
+    and (r.recipient = me or r.created_by = me)
+    and ws_in(r.group_id, me));
 end $$;
 
 create or replace function public.ws_react(p_id uuid, p_emoji text) returns void
@@ -779,7 +1157,8 @@ language plpgsql security definer set search_path = public as $$
 declare me text := ws_me(); m ws_messages;
 begin
   if not ws_in(p_group) then return; end if;
-  update ws_members set last_read = clock_timestamp(), opened = true where group_id = p_group and email = me;
+  update ws_members set last_read = clock_timestamp(), opened = true, last_digest_at = null where group_id = p_group and email = me;
+  update ws_mention_alerts set seen_at = now() where recipient = me and group_id = p_group and target_type in ('chat','message') and seen_at is null;
   for m in select x.* from ws_messages x where x.group_id = p_group and x.urgent and x.author <> me and not x.deleted
            and not exists (select 1 from ws_seen s where s.message_id = x.id and s.email = me) loop
     insert into ws_seen (message_id, email) values (m.id, me) on conflict do nothing;
@@ -805,7 +1184,7 @@ $$;
 create or replace function public.ws_group_save(p_id uuid, p jsonb) returns uuid
 language plpgsql security definer set search_path = public as $$
 declare me text := ws_me(); g ws_groups; who text[]; was text[]; plus text[]; minus text[]; nm text := trim(p ->> 'name'); k text; sv text[];
-  v_stage text; v_lead text; v_mgr text; v_start date; v_end date; v_tpl text;
+  v_stage text; v_lead text; v_mgr text; v_mgrs text[]; v_start date; v_end date; v_tpl text;
 begin
   if not is_line_manager() then raise exception 'Only line managers can create or change groups'; end if;
   select coalesce(array_agg(distinct e), '{}') into who from jsonb_array_elements_text(coalesce(p -> 'who', '[]')) e where e <> me and exists (select 1 from ws_team t where t.email = e);
@@ -816,8 +1195,14 @@ begin
   if v_stage not in ('idea','planning','in_progress','pending','completed','archived') then raise exception 'Choose a valid project stage'; end if;
   v_lead := nullif(trim(coalesce(p ->> 'lead', '')), '');
   if v_lead is not null and not exists (select 1 from ws_team t where t.email = v_lead) then v_lead := null; end if;
-  v_mgr := nullif(trim(coalesce(p ->> 'mgr', '')), '');
-  if v_mgr is not null and not exists (select 1 from ws_team t where t.email = v_mgr) then v_mgr := null; end if;
+  if p ? 'mgrs' and jsonb_typeof(p -> 'mgrs') = 'array' then
+    select coalesce(array_agg(distinct e), '{}') into v_mgrs from jsonb_array_elements_text(p -> 'mgrs') e where exists (select 1 from ws_team t where t.email = e);
+    v_mgr := v_mgrs[1];
+  else
+    v_mgr := nullif(trim(coalesce(p ->> 'mgr', '')), '');
+    if v_mgr is not null and not exists (select 1 from ws_team t where t.email = v_mgr) then v_mgr := null; end if;
+    v_mgrs := case when v_mgr is not null then array[v_mgr] else '{}'::text[] end;
+  end if;
   v_start := nullif(trim(coalesce(p ->> 'start', '')), '')::date;
   v_end := nullif(trim(coalesce(p ->> 'end', '')), '')::date;
   v_tpl := nullif(trim(coalesce(p ->> 'tpl', '')), '');
@@ -827,11 +1212,12 @@ begin
     if k = 'project' and sv = '{}' then raise exception 'Choose at least one service'; end if;
     if who = '{}' then raise exception 'Add at least one person'; end if;
     if coalesce(trim(p ->> 'role'), '') = '' then raise exception 'Choose your role'; end if;
-    insert into ws_groups (kind, name, client, services, about, stage, project_lead, manager_assigned, timeline_start, timeline_end, template, created_by)
+    insert into ws_groups (kind, name, client, services, about, stage, project_lead, manager_assigned, managers_assigned, timeline_start, timeline_end, template, created_by)
     values (k, nm, case when k = 'project' then trim(coalesce(p ->> 'client', '')) else '' end, case when k = 'project' then sv else '{}' end, trim(coalesce(p ->> 'about', '')),
       case when k = 'project' then v_stage else 'in_progress' end,
       case when k = 'project' then coalesce(v_lead, me) end,
       case when k = 'project' then coalesce(v_mgr, me) end,
+      case when k = 'project' then case when cardinality(v_mgrs) > 0 then v_mgrs else array[coalesce(v_mgr, me)] end else '{}'::text[] end,
       case when k = 'project' then v_start end,
       case when k = 'project' then v_end end,
       case when k = 'project' then v_tpl end, me) returning * into g;
@@ -881,7 +1267,8 @@ begin
       services = case when kind = 'project' then sv else '{}' end,
       stage = case when kind = 'project' and p ? 'stage' then v_stage else stage end,
       project_lead = case when kind = 'project' and p ? 'lead' then v_lead else project_lead end,
-      manager_assigned = case when kind = 'project' and p ? 'mgr' then v_mgr else manager_assigned end,
+      manager_assigned = case when kind = 'project' and (p ? 'mgr' or p ? 'mgrs') then v_mgr else manager_assigned end,
+      managers_assigned = case when kind = 'project' and (p ? 'mgr' or p ? 'mgrs') then v_mgrs else managers_assigned end,
       timeline_start = case when kind = 'project' and p ? 'start' then v_start else timeline_start end,
       timeline_end = case when kind = 'project' and p ? 'end' then v_end else timeline_end end
     where id = p_id;
@@ -1207,6 +1594,323 @@ begin
   perform ws_job(jsonb_build_object('job', 'ring', 'group', p_group, 'to', jsonb_build_array(p_email), 'by', me));
 end $$;
 
+-- ── Scheduled Hollers (Google Meet-style calls ahead of time & instant links) ──
+create or replace function public.ws_scheduled_holler_json(h public.ws_scheduled_hollers) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'id', h.id,
+    'code', h.code,
+    'g', h.group_id,
+    'title', h.title,
+    'notes', h.notes,
+    'starts_at', h.starts_at,
+    'duration_mins', h.duration_mins,
+    'invitees', to_jsonb(coalesce(h.invitees, '{}')),
+    'open_to_team', h.open_to_team,
+    'calendar_event_id', h.calendar_event_id,
+    'by', h.created_by,
+    'at', h.created_at,
+    'cancelled', h.cancelled,
+    'live', case when h.group_id is null then 0 else (select count(*)::int from ws_holler x where x.group_id = h.group_id and x.beat_at > now() - interval '70 seconds') end
+  )
+$$;
+
+create or replace function public.ws_hollers_scheduled_list() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  return (
+    select coalesce(jsonb_agg(ws_scheduled_holler_json(h) order by h.starts_at asc), '[]')
+    from ws_scheduled_hollers h
+    where not h.cancelled
+      and (h.starts_at > now() - interval '6 hours' or h.created_at > now() - interval '24 hours')
+      and (h.created_by = me or me = any(coalesce(h.invitees, '{}')) or h.open_to_team or (h.group_id is not null and ws_in(h.group_id, me)) or is_team_admin())
+  );
+end $$;
+
+create or replace function public.ws_holler_schedule_save(p_id uuid default null, p jsonb default '{}'::jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+  r ws_scheduled_hollers;
+  old ws_scheduled_hollers;
+  v_title text;
+  v_notes text;
+  v_starts timestamptz;
+  v_dur int;
+  v_open boolean;
+  v_inv text[];
+  v_gid uuid;
+  v_code text;
+  v_rec text;
+  v_rem_at timestamptz;
+  v_targets text[];
+  v_j jsonb;
+begin
+  if p_id is null then
+    v_title := left(trim(coalesce(p ->> 'title', '')), 140);
+    if v_title = '' then v_title := 'Vernacular Holler'; end if;
+    v_notes := left(coalesce(p ->> 'notes', ''), 2000);
+    v_starts := coalesce(nullif(trim(coalesce(p ->> 'starts_at', '')), '')::timestamptz, now());
+    v_dur := greatest(5, least(480, coalesce(nullif(p ->> 'duration_mins', '')::int, 30)));
+    v_open := coalesce((p ->> 'open_to_team')::boolean, true);
+
+    if jsonb_typeof(p -> 'invitees') = 'array' then
+      select coalesce(array_agg(distinct e), '{}') into v_inv
+      from jsonb_array_elements_text(p -> 'invitees') e
+      where exists (select 1 from ws_team t where t.email = e);
+    else
+      v_inv := '{}'::text[];
+    end if;
+
+    v_gid := nullif(trim(coalesce(p ->> 'g', '')), '')::uuid;
+    if v_gid is not null then
+      if not ws_in(v_gid, me) then raise exception 'You are not in this group'; end if;
+    else
+      insert into ws_groups (kind, name, created_by) values ('holler', left(v_title, 60), me) returning id into v_gid;
+      insert into ws_members (group_id, email, added_by, opened) values (v_gid, me, me, true) on conflict do nothing;
+      foreach v_rec in array coalesce(v_inv, '{}') loop
+        insert into ws_members (group_id, email, added_by, opened) values (v_gid, v_rec, me, false) on conflict do nothing;
+      end loop;
+    end if;
+
+    v_code := 'vern-' || left(replace(gen_random_uuid()::text, '-', ''), 6);
+    while exists (select 1 from ws_scheduled_hollers where code = v_code) loop
+      v_code := 'vern-' || left(replace(gen_random_uuid()::text, '-', ''), 6);
+    end loop;
+
+    insert into ws_scheduled_hollers (code, group_id, title, notes, starts_at, duration_mins, invitees, open_to_team, created_by)
+    values (v_code, v_gid, v_title, v_notes, v_starts, v_dur, coalesce(v_inv, '{}'), v_open, me)
+    returning * into r;
+
+    -- Schedule 10-minute-before Workspace + Email reminder if call is > 12 mins out
+    if r.starts_at > now() + interval '12 minutes' then
+      v_rem_at := r.starts_at - interval '10 minutes';
+      select coalesce(array_agg(distinct e), '{}') into v_targets
+        from unnest(array[me] || coalesce(r.invitees, '{}')) e
+        where exists (select 1 from ws_team t where t.email = e);
+      foreach v_rec in array coalesce(v_targets, '{}') loop
+        insert into ws_reminders (kind, recipient, created_by, remind_at, label, note, target_type, target_id)
+        values ('note', v_rec, me, v_rem_at, 'Holler starting in 10 min', r.title, 'holler', r.code);
+      end loop;
+    end if;
+
+    v_j := ws_scheduled_holler_json(r);
+    if r.open_to_team then
+      v_targets := ws_everyone();
+    else
+      select coalesce(array_agg(distinct e), '{}') into v_targets
+        from unnest(array[me] || coalesce(r.invitees, '{}') || ws_admins()) e
+        where exists (select 1 from ws_team t where t.email = e);
+    end if;
+    perform ws_tell(v_targets, 'scheduled_holler', v_j);
+
+    select coalesce(array_agg(distinct e), '{}') into v_targets
+      from unnest(coalesce(r.invitees, '{}')) e
+      where e <> me and exists (select 1 from ws_team t where t.email = e);
+    if cardinality(v_targets) > 0 then
+      perform ws_tell(v_targets, 'holler_invite', jsonb_build_object(
+        'id', r.id, 'code', r.code, 'title', r.title, 'starts_at', r.starts_at, 'by', me));
+    end if;
+    return v_j;
+  end if;
+
+  select * into old from ws_scheduled_hollers where id = p_id and not cancelled;
+  if not found then raise exception 'Scheduled Holler not found'; end if;
+  if old.created_by <> me and not is_team_admin() then raise exception 'Only the host or an admin can edit this Holler'; end if;
+
+  v_title := case when p ? 'title' then left(trim(coalesce(p ->> 'title', old.title)), 140) else old.title end;
+  if v_title = '' then v_title := old.title; end if;
+  v_notes := case when p ? 'notes' then left(coalesce(p ->> 'notes', ''), 2000) else old.notes end;
+  v_starts := case when p ? 'starts_at' and nullif(trim(coalesce(p ->> 'starts_at', '')), '') is not null then (p ->> 'starts_at')::timestamptz else old.starts_at end;
+  v_dur := case when p ? 'duration_mins' then greatest(5, least(480, coalesce(nullif(p ->> 'duration_mins', '')::int, old.duration_mins))) else old.duration_mins end;
+  v_open := case when p ? 'open_to_team' then coalesce((p ->> 'open_to_team')::boolean, old.open_to_team) else old.open_to_team end;
+  v_inv := old.invitees;
+  if p ? 'invitees' and jsonb_typeof(p -> 'invitees') = 'array' then
+    select coalesce(array_agg(distinct e), '{}') into v_inv
+    from jsonb_array_elements_text(p -> 'invitees') e
+    where exists (select 1 from ws_team t where t.email = e);
+  end if;
+
+  update ws_scheduled_hollers set
+    title = v_title, notes = v_notes, starts_at = v_starts, duration_mins = v_dur,
+    invitees = coalesce(v_inv, '{}'), open_to_team = v_open
+  where id = p_id returning * into r;
+
+  v_j := ws_scheduled_holler_json(r);
+  perform ws_tell(ws_everyone(), 'scheduled_holler', v_j);
+  return v_j;
+end $$;
+
+create or replace function public.ws_holler_schedule_cancel(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); h ws_scheduled_hollers;
+begin
+  select * into h from ws_scheduled_hollers where id = p_id and not cancelled;
+  if not found then raise exception 'Scheduled Holler not found'; end if;
+  if h.created_by <> me and not is_team_admin() then raise exception 'Only the host or an admin can cancel this Holler'; end if;
+  update ws_scheduled_hollers set cancelled = true where id = p_id;
+  delete from ws_reminders where target_type = 'holler' and target_id = h.code and sent_at is null;
+  perform ws_tell(ws_everyone(), 'scheduled_holler', jsonb_build_object('id', p_id, 'cancelled', true));
+end $$;
+
+create or replace function public.ws_holler_schedule_join(p_code text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+  h ws_scheduled_hollers;
+  g ws_groups;
+  v_code text := lower(trim(coalesce(p_code, '')));
+begin
+  select * into h from ws_scheduled_hollers where code = v_code and not cancelled;
+  if not found then raise exception 'That Holler link was cancelled or does not exist'; end if;
+  if not (h.open_to_team or h.created_by = me or me = any(coalesce(h.invitees, '{}')) or is_team_admin()) then
+    raise exception 'You are not invited to this Holler';
+  end if;
+  if h.group_id is null then
+    insert into ws_groups (kind, name, created_by) values ('holler', left(h.title, 60), h.created_by) returning * into g;
+    update ws_scheduled_hollers set group_id = g.id where id = h.id returning * into h;
+  else
+    select * into g from ws_groups where id = h.group_id;
+    if not found then
+      insert into ws_groups (kind, name, created_by) values ('holler', left(h.title, 60), h.created_by) returning * into g;
+      update ws_scheduled_hollers set group_id = g.id where id = h.id returning * into h;
+    end if;
+  end if;
+  insert into ws_members (group_id, email, added_by, opened) values (g.id, me, h.created_by, true) on conflict do nothing;
+  return jsonb_build_object('holler', ws_scheduled_holler_json(h), 'group', ws_group_json(g, me));
+end $$;
+
+create or replace function public.ws_holler_schedule_cal_link(p_id uuid, p_event_id text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); h ws_scheduled_hollers;
+begin
+  select * into h from ws_scheduled_hollers where id = p_id and not cancelled;
+  if not found then raise exception 'Scheduled Holler not found'; end if;
+  if h.created_by <> me and not is_team_admin() then raise exception 'Only the host or an admin can link a calendar event'; end if;
+  update ws_scheduled_hollers set calendar_event_id = nullif(trim(coalesce(p_event_id, '')), '') where id = p_id returning * into h;
+  return ws_scheduled_holler_json(h);
+end $$;
+
+-- ── Integrations & Live Calendar Feed (.ics) + Google OAuth Token Helpers ──
+create or replace function public.ws_integrations_list() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); v_tok text;
+begin
+  insert into ws_integrations (email, provider, status, account_label, calendar_token)
+  values (me, 'ical_feed', 'connected', 'Personal calendar feed', replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''))
+  on conflict (email, provider) do nothing;
+  select calendar_token into v_tok from ws_integrations where email = me and provider = 'ical_feed';
+  if v_tok is null or v_tok = '' then
+    v_tok := replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+    update ws_integrations set calendar_token = v_tok where email = me and provider = 'ical_feed';
+  end if;
+  return jsonb_build_object(
+    'ical_token', v_tok,
+    'mine', (select coalesce(jsonb_agg(jsonb_build_object(
+      'id', i.id, 'provider', i.provider, 'status', i.status,
+      'account_label', i.account_label, 'scopes', to_jsonb(i.scopes),
+      'config', i.config, 'connected_at', i.connected_at, 'updated_at', i.updated_at
+    ) order by i.provider), '[]') from ws_integrations i where i.email = me),
+    'workspace', (select coalesce(jsonb_agg(jsonb_build_object(
+      'id', i.id, 'provider', i.provider, 'status', i.status,
+      'account_label', i.account_label, 'config', i.config,
+      'connected_at', i.connected_at, 'updated_at', i.updated_at
+    ) order by i.provider), '[]') from ws_integrations i where i.email = 'workspace')
+  );
+end $$;
+
+create or replace function public.ws_integration_save(
+  p_provider text,
+  p_config jsonb default '{}'::jsonb,
+  p_label text default '',
+  p_status text default 'connected',
+  p_workspace boolean default false
+) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me();
+  v_owner text;
+  v_status text := case when p_status in ('connected','disconnected','error') then p_status else 'connected' end;
+  r ws_integrations;
+begin
+  if p_workspace and not is_team_admin() then raise exception 'Only admins can configure workspace integrations'; end if;
+  if p_provider not in ('google_calendar','google_drive','gmail','ical_feed','zapier','slack','make','meeting_notes','figma','webhook') then
+    raise exception 'Unknown integration provider';
+  end if;
+  v_owner := case when p_workspace then 'workspace' else me end;
+  insert into ws_integrations (email, provider, status, account_label, config, updated_at)
+  values (v_owner, p_provider, v_status, left(trim(coalesce(p_label, '')), 120), coalesce(p_config, '{}'::jsonb), now())
+  on conflict (email, provider) do update set
+    status = excluded.status,
+    account_label = case when excluded.account_label <> '' then excluded.account_label else ws_integrations.account_label end,
+    config = coalesce(ws_integrations.config, '{}'::jsonb) || coalesce(excluded.config, '{}'::jsonb),
+    updated_at = now()
+  returning * into r;
+  return jsonb_build_object(
+    'id', r.id, 'provider', r.provider, 'status', r.status,
+    'account_label', r.account_label, 'config', r.config,
+    'connected_at', r.connected_at, 'updated_at', r.updated_at, 'workspace', p_workspace);
+end $$;
+
+create or replace function public.ws_integration_disconnect(p_provider text, p_workspace boolean default false) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); v_owner text;
+begin
+  if p_workspace and not is_team_admin() then raise exception 'Only admins can disconnect workspace integrations'; end if;
+  v_owner := case when p_workspace then 'workspace' else me end;
+  update ws_integrations set status = 'disconnected', tokens = '{}'::jsonb, updated_at = now()
+  where email = v_owner and provider = p_provider;
+end $$;
+
+create or replace function public.ws_job_ics_feed(p_token text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare v_email text; v_name text;
+begin
+  select i.email into v_email from ws_integrations i
+  join ws_team t on t.email = i.email
+  where i.provider = 'ical_feed' and i.calendar_token = p_token and i.status = 'connected' limit 1;
+  if v_email is null then return null; end if;
+  select name into v_name from ws_people where email = v_email;
+  return jsonb_build_object(
+    'email', v_email,
+    'name', coalesce(v_name, split_part(v_email, '@', 1)),
+    'hollers', (select coalesce(jsonb_agg(jsonb_build_object(
+      'id', h.id, 'code', h.code, 'title', h.title, 'notes', h.notes,
+      'starts_at', h.starts_at, 'duration_mins', h.duration_mins
+    ) order by h.starts_at asc), '[]')
+      from ws_scheduled_hollers h
+      where not h.cancelled and h.starts_at > now() - interval '7 days'
+        and (h.created_by = v_email or v_email = any(coalesce(h.invitees, '{}')) or h.open_to_team)),
+    'tasks', (select coalesce(jsonb_agg(jsonb_build_object(
+      'id', t.id, 'title', t.title, 'desc', t.description,
+      'due', t.due_date, 'due_time', t.due_time, 'status', t.status
+    ) order by t.due_date asc), '[]')
+      from ws_tasks t
+      where not t.archived and t.status <> 'done' and t.due_date is not null
+        and (v_email = any(t.responsible) or v_email = any(t.informed) or t.created_by = v_email))
+  );
+end $$;
+
+create or replace function public.ws_job_oauth_save(
+  p_email text, p_provider text, p_label text, p_scopes text[], p_tokens jsonb
+) returns void
+language plpgsql security definer set search_path = public as $$
+declare e text := lower(trim(coalesce(p_email, '')));
+begin
+  insert into ws_integrations (email, provider, status, account_label, scopes, tokens, updated_at)
+  values (e, p_provider, 'connected', left(trim(coalesce(p_label, '')), 120), coalesce(p_scopes, '{}'), coalesce(p_tokens, '{}'::jsonb), now())
+  on conflict (email, provider) do update set
+    status = 'connected',
+    account_label = excluded.account_label,
+    scopes = excluded.scopes,
+    tokens = coalesce(ws_integrations.tokens, '{}'::jsonb) || coalesce(excluded.tokens, '{}'::jsonb),
+    updated_at = now();
+end $$;
+
+create or replace function public.ws_job_oauth_get(p_email text, p_provider text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_build_object('id', id, 'status', status, 'account_label', account_label, 'scopes', to_jsonb(scopes), 'config', config, 'tokens', tokens)
+  from ws_integrations where email = lower(trim(coalesce(p_email, ''))) and provider = p_provider and status = 'connected' limit 1
+$$;
+
 -- ── Alerts on a phone or computer ───────────────────────────────────────────────────────────
 create or replace function public.ws_push_save(p jsonb) returns void
 language plpgsql security definer set search_path = public as $$
@@ -1306,6 +2010,7 @@ language sql stable security definer set search_path = public as $$
     'id', t.id, 'g', t.group_id, 'p', t.parent_id, 'src', t.source_msg, 'mtg', t.meeting_id,
     'title', t.title, 'desc', t.description, 'status', t.status, 'priority', t.priority,
     'due', t.due_date, 'due_time', t.due_time, 'remind', t.remind, 'remind_at', ws_compute_remind_at(t.due_date, t.due_time, t.remind),
+    'cal_id', t.calendar_event_id,
     'done_at', t.completed_at, 'who', to_jsonb(t.responsible), 'inf', to_jsonb(t.informed),
     'tags', to_jsonb(t.desk_tags), 'ext_why', t.extension_reason, 'pos', t.position,
     'by', t.created_by, 'at', t.created_at, 'upd', t.updated_at, 'upd_by', t.updated_by,
@@ -1320,6 +2025,16 @@ language sql stable security definer set search_path = public as $$
     'days_to_done', case when t.completed_at is not null then greatest(0, ((t.completed_at at time zone 'Africa/Lagos')::date - (t.created_at at time zone 'Africa/Lagos')::date)) end,
     'on_time', case when t.due_date is not null and t.status = 'done' and t.completed_at is not null then ((t.completed_at at time zone 'Africa/Lagos')::date <= t.due_date) end)
 $$;
+create or replace function public.ws_task_cal_link(p_id uuid, p_event_id text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); tk ws_tasks;
+begin
+  select * into tk from ws_tasks where id = p_id and not archived;
+  if not found or not ws_task_ok(tk, me) then raise exception 'Task not found'; end if;
+  update ws_tasks set calendar_event_id = nullif(trim(coalesce(p_event_id, '')), '') where id = p_id returning * into tk;
+  return ws_task_json(tk);
+end $$;
+
 create or replace function public.ws_tasks_list(p_group uuid default null) returns jsonb
 language plpgsql stable security definer set search_path = public as $$
 declare me text := ws_me();
@@ -1348,7 +2063,7 @@ language plpgsql security definer set search_path = public as $$
 declare me text := ws_me(); t ws_tasks; had ws_tasks;
   v_title text; v_desc text; v_status text; v_pri text; v_due date; v_due_time text; v_remind text; v_group uuid; v_parent uuid; v_src uuid; v_mtg uuid;
   v_who text[]; v_inf text[]; v_tags text[]; v_why text; v_pos double precision;
-  added text[]; j jsonb;
+  added text[]; added_inf text[]; j jsonb;
 begin
   if p_id is not null then
     select * into had from ws_tasks where id = p_id and not archived;
@@ -1401,6 +2116,7 @@ begin
     values (v_group, v_parent, v_src, v_mtg, v_title, v_desc, v_status, v_pri, v_due, v_due_time, v_remind, case when v_status = 'done' then now() end, v_who, v_inf, v_tags, v_why, v_pos, ws_plain(v_title || ' ' || v_desc), me, me)
     returning * into t;
     added := array(select e from unnest(v_who) e where e <> me);
+    added_inf := array(select e from unnest(v_inf) e where e <> me and not (e = any (v_who)));
   else
     -- log deadline extensions automatically
     if had.due_date is not null and v_due is not null and v_due > had.due_date then
@@ -1414,6 +2130,7 @@ begin
       position = v_pos, plain = ws_plain(v_title || ' ' || v_desc), updated_at = clock_timestamp(), updated_by = me
     where id = p_id returning * into t;
     added := array(select e from unnest(v_who) e where e <> me and not (e = any (had.responsible)));
+    added_inf := array(select e from unnest(v_inf) e where e <> me and not (e = any (had.informed)) and not (e = any (v_who)));
   end if;
 
   perform ws_sync_task_reminders(t);
@@ -1424,6 +2141,9 @@ begin
   if cardinality(added) > 0 then
     perform ws_tell(added, 'task_ping', jsonb_build_object('id', t.id, 'title', t.title, 'by', me, 'kind', 'assigned'));
     perform ws_job(jsonb_build_object('job', 'task', 'id', t.id, 'title', t.title, 'to', to_jsonb(added), 'by', me, 'kind', 'assigned'));
+  end if;
+  if cardinality(added_inf) > 0 then
+    perform ws_tell(added_inf, 'task_ping', jsonb_build_object('id', t.id, 'title', t.title, 'by', me, 'kind', 'informed'));
   end if;
   -- fire expressive task automations (with recursion depth guard inside ws_auto_fire)
   if p_id is null then
@@ -1463,12 +2183,17 @@ begin
   if p_body = '' then raise exception 'Write something first'; end if;
   select coalesce(array_agg(distinct x[1]), '{}') into m from regexp_matches(p_body, '@\[([^\]\s]+)\]', 'g') x where exists (select 1 from ws_team z where z.email = x[1]) and x[1] <> me;
   insert into ws_task_comments (task_id, author, body, mentions) values (p_task, me, p_body, m) returning * into c;
-  -- schedule any inline @date reminders attached to this comment
+  -- schedule any inline @date reminders attached to this comment (supports explicit recipients for Remind me vs Remind us)
   if jsonb_typeof(coalesce(p_reminders, '[]'::jsonb)) = 'array' and jsonb_array_length(coalesce(p_reminders, '[]'::jsonb)) > 0 then
-    select coalesce(array_agg(distinct e), '{}') into rto from unnest(array[me] || m) e where exists (select 1 from ws_team z where z.email = e);
     for rem in select * from jsonb_array_elements(p_reminders) loop
       ra := nullif(trim(coalesce(rem ->> 'remind_at', '')), '')::timestamptz;
       if ra is not null then
+        if rem ? 'recipients' and jsonb_typeof(rem -> 'recipients') = 'array' and jsonb_array_length(rem -> 'recipients') > 0 then
+          select coalesce(array_agg(distinct e), '{}') into rto from jsonb_array_elements_text(rem -> 'recipients') e where exists (select 1 from ws_team z where z.email = e);
+        else
+          select coalesce(array_agg(distinct e), '{}') into rto from unnest(array[me] || m) e where exists (select 1 from ws_team z where z.email = e);
+        end if;
+        if cardinality(rto) = 0 then rto := array[me]; end if;
         foreach rec in array rto loop
           insert into ws_reminders (task_id, comment_id, kind, recipient, created_by, remind_at, label, note)
           values (p_task, c.id, 'comment', rec, me, ra, left(coalesce(rem ->> 'label', 'Comment reminder'), 120), left(ws_words(p_body), 400));
@@ -1490,10 +2215,16 @@ begin
 end $$;
 create or replace function public.ws_reminder_delete(p_id uuid) returns void
 language plpgsql security definer set search_path = public as $$
-declare me text := ws_me();
+declare me text := ws_me(); r ws_reminders;
 begin
-  delete from ws_reminders where id = p_id and (recipient = me or created_by = me or ws_can_all_tasks(me));
+  delete from ws_reminders
+  where id = p_id and (recipient = me or created_by = me or (task_id is not null and ws_can_all_tasks(me)))
+  returning * into r;
   if not found then raise exception 'Reminder not found'; end if;
+  if r.message_id is not null then
+    perform ws_tell((select coalesce(array_agg(distinct e), '{}') from unnest(array[r.recipient, r.created_by]) e),
+      'message_reminders', jsonb_build_object('g', r.group_id, 'm', r.message_id));
+  end if;
 end $$;
 create or replace function public.ws_task_comment_delete(p_id uuid) returns void
 language plpgsql security definer set search_path = public as $$
@@ -1559,22 +2290,31 @@ end $$;
 -- ── Phase 2: Project inline metadata & Deliverables tracker ─────────────────────────────────
 create or replace function public.ws_project_meta(p_id uuid, p jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare me text := ws_me(); g ws_groups; v_stage text; v_lead text; v_mgr text; v_start date; v_end date;
+declare me text := ws_me(); g ws_groups; v_stage text; v_lead text; v_mgr text; v_mgrs text[]; v_start date; v_end date;
 begin
   select * into g from ws_groups where id = p_id and kind = 'project';
   if not found or (not ws_in(p_id) and not ws_can_all_tasks(me)) then raise exception 'Project not found'; end if;
-  if not is_line_manager() and not is_team_admin() and g.project_lead is distinct from me then
+  if not is_line_manager() and not is_team_admin() and g.project_lead is distinct from me and not (me = any (g.managers_assigned)) then
     raise exception 'Only line managers or the project lead can update project details';
   end if;
   v_stage := case when p ? 'stage' then coalesce(nullif(trim(coalesce(p ->> 'stage', '')), ''), 'in_progress') else g.stage end;
   if v_stage not in ('idea','planning','in_progress','pending','completed','archived') then raise exception 'Choose a valid project stage'; end if;
   v_lead := case when p ? 'lead' then nullif(trim(coalesce(p ->> 'lead', '')), '') else g.project_lead end;
   if v_lead is not null and not exists (select 1 from ws_team t where t.email = v_lead) then v_lead := null; end if;
-  v_mgr := case when p ? 'mgr' then nullif(trim(coalesce(p ->> 'mgr', '')), '') else g.manager_assigned end;
-  if v_mgr is not null and not exists (select 1 from ws_team t where t.email = v_mgr) then v_mgr := null; end if;
+  if p ? 'mgrs' and jsonb_typeof(p -> 'mgrs') = 'array' then
+    select coalesce(array_agg(distinct e), '{}') into v_mgrs from jsonb_array_elements_text(p -> 'mgrs') e where exists (select 1 from ws_team t where t.email = e);
+    v_mgr := v_mgrs[1];
+  elsif p ? 'mgr' then
+    v_mgr := nullif(trim(coalesce(p ->> 'mgr', '')), '');
+    if v_mgr is not null and not exists (select 1 from ws_team t where t.email = v_mgr) then v_mgr := null; end if;
+    v_mgrs := case when v_mgr is not null then array[v_mgr] else '{}'::text[] end;
+  else
+    v_mgr := g.manager_assigned;
+    v_mgrs := g.managers_assigned;
+  end if;
   v_start := case when p ? 'start' then nullif(trim(coalesce(p ->> 'start', '')), '')::date else g.timeline_start end;
   v_end := case when p ? 'end' then nullif(trim(coalesce(p ->> 'end', '')), '')::date else g.timeline_end end;
-  update ws_groups set stage = v_stage, project_lead = v_lead, manager_assigned = v_mgr, timeline_start = v_start, timeline_end = v_end
+  update ws_groups set stage = v_stage, project_lead = v_lead, manager_assigned = v_mgr, managers_assigned = v_mgrs, timeline_start = v_start, timeline_end = v_end
   where id = p_id returning * into g;
   perform ws_tell(ws_members_of(p_id), 'boot', '{}');
   return ws_group_json(g, me);
@@ -1666,18 +2406,10 @@ end $$;
 
 -- ── Phase 3: Collaborative Page-in-a-Page Docs, Playbook, Meeting Notes & Vernacular HQ ────
 create or replace function public.ws_scope_space(p_scope text) returns text
-language sql immutable as $$
-  select case p_scope
-    when 'playbook'  then 'playbook'
-    when 'meeting'   then 'meetings'
-    when 'news'      then 'news'
-    when 'hr_legal'  then 'hr_legal'
-    when 'ideas'     then 'ideas'
-    when 'trends'    then 'trends'
-    when 'resources' then 'resources'
-    when 'shared'    then 'shared'
-    when 'private'   then 'shared'
-    else null
+language sql stable security definer set search_path = public as $$
+  select case
+    when p_scope = 'private' then 'shared'
+    else (select id from ws_spaces where doc_scope = p_scope limit 1)
   end
 $$;
 create or replace function public.ws_page_ok(p public.ws_pages, p_email text default null) returns boolean
@@ -1823,14 +2555,16 @@ begin
     if not found or not ws_page_ok(had, me) then raise exception 'That page is not here any more'; end if;
   end if;
   v_scope := coalesce(nullif(trim(coalesce(p ->> 'scope', '')), ''), had.scope, 'playbook');
-  if v_scope not in ('hq','playbook','project','meeting','news','hr_legal','ideas','trends','resources','shared','private') then raise exception 'Choose a valid page scope'; end if;
+  if v_scope not in ('hq','project','meeting','private') and not exists (select 1 from ws_spaces where doc_scope = v_scope) then
+    raise exception 'Choose a valid page scope';
+  end if;
   if ws_scope_space(v_scope) is not null and not ws_has_space(ws_scope_space(v_scope), me) then
     if not (v_scope = 'meeting' and nullif(p ->> 'g', '') is not null and ws_in((p ->> 'g')::uuid, me)) then
       raise exception 'You do not have access to this space. Request access from Vernacular HQ.';
     end if;
   end if;
   v_kind := coalesce(nullif(trim(coalesce(p ->> 'kind', '')), ''), had.kind, 'page');
-  if v_kind not in ('page','database') then raise exception 'Invalid page kind'; end if;
+  if v_kind not in ('page','database','file','link') then raise exception 'Invalid page kind'; end if;
   v_parent := case when p ? 'p' then nullif(p ->> 'p', '')::uuid else had.parent_id end;
   if v_parent is not null then
     if v_parent = p_id then raise exception 'A page cannot be inside itself'; end if;
@@ -1842,7 +2576,14 @@ begin
   v_group := case when p ? 'g' then nullif(p ->> 'g', '')::uuid else had.group_id end;
   if v_group is not null and not exists (select 1 from ws_groups where id = v_group and kind = 'project') then raise exception 'Project not found'; end if;
   if v_group is not null and not ws_in(v_group, me) and not ws_can_all_tasks(me) then raise exception 'You are not in that project'; end if;
-  v_title := coalesce(nullif(trim(coalesce(p ->> 'title', had.title, '')), ''), case when v_kind = 'database' then 'Untitled database' else 'Untitled' end);
+  v_title := coalesce(
+    nullif(trim(coalesce(p ->> 'title', had.title, '')), ''),
+    case
+      when v_kind = 'database' then 'Untitled database'
+      when v_kind = 'file' then coalesce(nullif(trim(coalesce(p -> 'props' -> 'file' ->> 'name', '')), ''), 'Uploaded file')
+      when v_kind = 'link' then coalesce(nullif(trim(coalesce(p -> 'props' -> 'link' ->> 'name', '')), ''), 'Attached link')
+      else 'Untitled'
+    end);
   if length(v_title) > 200 then v_title := left(v_title, 200); end if;
   v_icon := left(coalesce(p ->> 'icon', had.icon, ''), 24);
   v_html := coalesce(p ->> 'html', had.content_html, '');
@@ -1868,6 +2609,14 @@ begin
     ]'::jsonb
     else '[]'::jsonb end;
   v_props := case when p ? 'props' and jsonb_typeof(p -> 'props') = 'object' then coalesce(had.db_props, '{}'::jsonb) || (p -> 'props') else coalesce(had.db_props, '{}'::jsonb) end;
+  if v_kind = 'file' then
+    if coalesce(trim(v_props -> 'file' ->> 'path'), '') = '' then raise exception 'Upload a file first'; end if;
+    if v_group is not null and not ((v_props -> 'file' ->> 'path') like v_group::text || '/%') then
+      raise exception 'That file does not belong to this project';
+    end if;
+  elsif v_kind = 'link' then
+    if coalesce(trim(v_props -> 'link' ->> 'url'), '') !~ '^https?://' then raise exception 'Paste a valid link starting with https://'; end if;
+  end if;
   v_plain := ws_plain(v_title || ' ' || regexp_replace(v_html, '<[^>]+>', ' ', 'g') || ' ' || coalesce(v_props::text, ''));
   if p_id is null then
     insert into ws_pages (parent_id, group_id, scope, kind, title, icon, content_html, ydoc_b64, plain, meeting_date, attendees, pinned, position, db_schema, db_views, db_props, created_by, updated_by)
@@ -1926,6 +2675,716 @@ begin
   if not found then raise exception 'You can only delete your own comments'; end if;
   select * into r from ws_pages where id = c.page_id;
   if found then perform ws_tell(ws_page_watchers(r), 'page_comment', jsonb_build_object('id', p_id, 'page', c.page_id, 'gone', true)); end if;
+end $$;
+
+-- ── Goal Tracker (Vernacular 2027 Company Goals, Assigned Goals & Strictly Private Personal Goals) ──
+create or replace function public.ws_goal_is_admin(p_email text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from ws_team t where t.email = p_email and t.is_admin)
+$$;
+
+create or replace function public.ws_goal_is_manager(p_email text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from ws_team t where t.email = p_email and (t.is_line_manager or t.is_admin))
+$$;
+
+create or replace function public.ws_goal_can_view(g public.ws_goals, p_email text default null) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare e text := coalesce(p_email, public.current_email());
+begin
+  if g.archived then return false; end if;
+  -- Personal goals are 100% strictly private to the individual (even CEO/Admin cannot see them)
+  if g.kind = 'personal' then return g.owner_email = e; end if;
+  -- Vernacular company-wide goals are visible to everyone on the workspace
+  if g.kind = 'company' then return exists (select 1 from ws_team t where t.email = e); end if;
+  -- Assigned goals are visible to the assignee, the assigner (upline), and CEO/Admin
+  return g.owner_email = e or g.assigned_by = e or ws_goal_is_admin(e);
+end $$;
+
+create or replace function public.ws_goal_can_edit_target(g public.ws_goals, p_email text default null) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare e text := coalesce(p_email, public.current_email());
+begin
+  if g.archived then return false; end if;
+  if g.kind = 'personal' then return g.owner_email = e; end if;
+  if g.kind = 'company' then return ws_goal_is_admin(e); end if;
+  -- Assigned goal targets (title, target numbers, due date, cadence, milestones) are locked to upline/assigner & CEO/Admin
+  return g.assigned_by = e or ws_goal_is_admin(e);
+end $$;
+
+create or replace function public.ws_goal_can_update_progress(g public.ws_goals, p_email text default null) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare e text := coalesce(p_email, public.current_email());
+begin
+  if g.archived then return false; end if;
+  if g.kind = 'personal' then return g.owner_email = e; end if;
+  if g.kind = 'company' then return ws_goal_is_admin(e); end if;
+  -- Teammate can update progress, tick milestones, and post check-ins; assigner & CEO/Admin can too
+  return g.owner_email = e or g.assigned_by = e or ws_goal_is_admin(e);
+end $$;
+
+create or replace function public.ws_goal_watchers(g public.ws_goals) returns text[]
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if g.kind = 'personal' then return array[g.owner_email]; end if;
+  if g.kind = 'company' then return ws_everyone(); end if;
+  return (select coalesce(array_agg(distinct e), '{}')
+    from unnest(array[g.owner_email, g.assigned_by] || ws_admins()) e
+    where e is not null and exists (select 1 from ws_team t where t.email = e));
+end $$;
+
+create or replace function public.ws_goal_next_checkin(p_cadence text, p_from date default null) returns date
+language plpgsql immutable as $$
+declare base date := coalesce(p_from, current_date);
+begin
+  if p_cadence = 'weekly' then return base + 7;
+  elsif p_cadence = 'biweekly' then return base + 14;
+  elsif p_cadence = 'monthly' then return (base + interval '1 month')::date;
+  elsif p_cadence = 'quarterly' then return (base + interval '3 months')::date;
+  end if;
+  return null;
+end $$;
+
+create or replace function public.ws_goal_json(g public.ws_goals, p_email text default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare e text := coalesce(p_email, public.current_email());
+  v_chk_cnt int := 0;
+  v_last jsonb := null;
+  v_aligned_cnt int := 0;
+begin
+  select count(*)::int into v_chk_cnt from ws_goal_checkins where goal_id = g.id and not deleted;
+  select jsonb_build_object('id', c.id, 'u', c.author, 'status', c.status, 'prev', c.prev_value, 'val', c.new_value, 'note', c.note, 'at', c.created_at)
+    into v_last
+    from ws_goal_checkins c
+    where c.goal_id = g.id and not c.deleted
+    order by c.created_at desc limit 1;
+  if g.kind = 'company' then
+    select count(*)::int into v_aligned_cnt from ws_goals ag where ag.parent_goal_id = g.id and not ag.archived and ws_goal_can_view(ag, e);
+  end if;
+  return jsonb_build_object(
+    'id', g.id,
+    'kind', g.kind,
+    'cycle', g.cycle,
+    'title', g.title,
+    'desc', g.description,
+    'owner', g.owner_email,
+    'assigned_by', g.assigned_by,
+    'parent', g.parent_goal_id,
+    'status', g.status,
+    'metric_type', g.metric_type,
+    'start', g.start_value,
+    'target', g.target_value,
+    'current', g.current_value,
+    'unit', g.unit,
+    'due', g.due_date,
+    'cadence', g.cadence,
+    'milestones', coalesce(g.milestones, '[]'::jsonb),
+    'last_checkin', g.last_checkin_at,
+    'next_checkin', g.next_checkin_date,
+    'checkins_count', v_chk_cnt,
+    'latest_checkin', v_last,
+    'aligned_count', v_aligned_cnt,
+    'can_edit_target', ws_goal_can_edit_target(g, e),
+    'can_update_progress', ws_goal_can_update_progress(g, e),
+    'by', g.created_by,
+    'at', g.created_at,
+    'upd', g.updated_at
+  );
+end $$;
+
+create or replace function public.ws_goal_checkin_json(c public.ws_goal_checkins) returns jsonb
+language sql immutable as $$
+  select jsonb_build_object(
+    'id', c.id, 'goal', c.goal_id, 'u', c.author, 'status', c.status,
+    'prev', c.prev_value, 'val', c.new_value, 'note', c.note, 'at', c.created_at)
+$$;
+
+create or replace function public.ws_goals_list(p_cycle text default null) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  return (
+    select coalesce(jsonb_agg(ws_goal_json(g, me) order by
+      case g.kind when 'company' then 0 when 'assigned' then 1 else 2 end,
+      case g.status when 'behind' then 0 when 'at_risk' then 1 when 'on_track' then 2 when 'not_started' then 3 else 4 end,
+      g.due_date asc nulls last,
+      g.created_at desc), '[]')
+    from ws_goals g
+    where not g.archived
+      and (p_cycle is null or p_cycle = '' or p_cycle = 'all' or g.cycle = p_cycle)
+      and ws_goal_can_view(g, me)
+  );
+end $$;
+
+create or replace function public.ws_goal_get(p_id uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me(); g ws_goals;
+begin
+  select * into g from ws_goals where id = p_id and not archived;
+  if not found or not ws_goal_can_view(g, me) then raise exception 'Goal not found'; end if;
+  return jsonb_build_object(
+    'goal', ws_goal_json(g, me),
+    'checkins', (select coalesce(jsonb_agg(ws_goal_checkin_json(c) order by c.created_at desc), '[]')
+      from ws_goal_checkins c where c.goal_id = g.id and not c.deleted),
+    'aligned', case when g.kind = 'company' then (
+      select coalesce(jsonb_agg(ws_goal_json(ag, me) order by ag.due_date asc nulls last, ag.created_at desc), '[]')
+      from ws_goals ag where ag.parent_goal_id = g.id and not ag.archived and ws_goal_can_view(ag, me)
+    ) else '[]'::jsonb end
+  );
+end $$;
+
+create or replace function public.ws_goal_save(p_id uuid default null, p jsonb default '{}'::jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  me text := ws_me();
+  old ws_goals;
+  r ws_goals;
+  v_kind text;
+  v_cycle text;
+  v_title text;
+  v_desc text;
+  v_owner text;
+  v_assigned_by text;
+  v_parent uuid;
+  v_status text;
+  v_metric text;
+  v_start numeric;
+  v_target numeric;
+  v_current numeric;
+  v_unit text;
+  v_due date;
+  v_cadence text;
+  v_ms jsonb;
+  v_ms_clean jsonb := '[]'::jsonb;
+  v_next_chk date;
+  v_can_target boolean;
+  v_can_prog boolean;
+  el jsonb;
+  old_el jsonb;
+  v_ms_id text;
+  v_ms_title text;
+  v_ms_done boolean;
+  v_done_cnt int := 0;
+  v_tot_cnt int := 0;
+  v_watchers text[];
+  v_w text;
+begin
+  if p_id is null then
+    v_kind := coalesce(nullif(trim(p ->> 'kind'), ''), 'personal');
+    if v_kind not in ('company','assigned','personal') then raise exception 'Invalid goal kind'; end if;
+    if v_kind = 'company' and not ws_goal_is_admin(me) then
+      raise exception 'Only the CEO or workspace admins can set Vernacular company goals';
+    end if;
+    if v_kind = 'assigned' and not ws_goal_is_manager(me) then
+      raise exception 'Only the CEO, admins, or line managers can assign goals';
+    end if;
+
+    v_cycle := left(coalesce(nullif(trim(p ->> 'cycle'), ''), '2027'), 20);
+    v_title := left(trim(coalesce(p ->> 'title', '')), 200);
+    if v_title = '' then raise exception 'Goal title is required'; end if;
+    v_desc := left(coalesce(p ->> 'desc', ''), 6000);
+
+    if v_kind = 'personal' then
+      v_owner := me;
+      v_assigned_by := null;
+    elsif v_kind = 'company' then
+      v_owner := coalesce(nullif(lower(trim(p ->> 'owner')), ''), me);
+      if not exists (select 1 from ws_team t where t.email = v_owner) then v_owner := me; end if;
+      v_assigned_by := me;
+    else
+      v_owner := lower(trim(coalesce(p ->> 'owner', '')));
+      if v_owner = '' or not exists (select 1 from ws_team t where t.email = v_owner) then
+        raise exception 'Pick an active teammate to assign this goal to';
+      end if;
+      v_assigned_by := me;
+    end if;
+
+    v_parent := nullif(trim(coalesce(p ->> 'parent', '')), '')::uuid;
+    if v_parent is not null then
+      if v_kind = 'company' then
+        v_parent := null;
+      elsif not exists (select 1 from ws_goals pg where pg.id = v_parent and pg.kind = 'company' and not pg.archived) then
+        raise exception 'Linked company goal not found';
+      end if;
+    end if;
+
+    v_status := coalesce(nullif(trim(p ->> 'status'), ''), 'on_track');
+    if v_status not in ('not_started','on_track','at_risk','behind','achieved') then v_status := 'on_track'; end if;
+
+    v_metric := coalesce(nullif(trim(p ->> 'metric_type'), ''), 'percent');
+    if v_metric not in ('percent','number','currency','milestone') then v_metric := 'percent'; end if;
+
+    v_start := coalesce(nullif(p ->> 'start', '')::numeric, 0);
+    v_target := coalesce(nullif(p ->> 'target', '')::numeric, case when v_metric = 'percent' then 100 else 100 end);
+    v_current := coalesce(nullif(p ->> 'current', '')::numeric, v_start);
+    v_unit := left(coalesce(nullif(trim(p ->> 'unit'), ''), case when v_metric = 'percent' then '%' when v_metric = 'currency' then '₦' else '' end), 24);
+    v_due := nullif(trim(coalesce(p ->> 'due', '')), '')::date;
+    v_cadence := coalesce(nullif(trim(p ->> 'cadence'), ''), 'monthly');
+    if v_cadence not in ('weekly','biweekly','monthly','quarterly','none') then v_cadence := 'monthly'; end if;
+
+    if jsonb_typeof(p -> 'milestones') = 'array' then
+      for el in select value from jsonb_array_elements(p -> 'milestones') limit 30 loop
+        v_ms_title := left(trim(coalesce(el ->> 'title', '')), 160);
+        if v_ms_title <> '' then
+          v_ms_id := coalesce(nullif(trim(el ->> 'id'), ''), 'ms_' || left(replace(gen_random_uuid()::text, '-', ''), 10));
+          v_ms_done := coalesce((el ->> 'done')::boolean, false);
+          v_ms_clean := v_ms_clean || jsonb_build_array(jsonb_build_object(
+            'id', v_ms_id, 'title', v_ms_title, 'done', v_ms_done,
+            'done_at', case when v_ms_done then now() else null end,
+            'done_by', case when v_ms_done then me else null end
+          ));
+          v_tot_cnt := v_tot_cnt + 1;
+          if v_ms_done then v_done_cnt := v_done_cnt + 1; end if;
+        end if;
+      end loop;
+    end if;
+    if v_metric = 'milestone' and v_tot_cnt > 0 then
+      v_start := 0; v_target := v_tot_cnt; v_current := v_done_cnt; v_unit := 'milestones';
+    end if;
+
+    v_next_chk := ws_goal_next_checkin(v_cadence, ws_today());
+
+    insert into ws_goals (
+      kind, cycle, title, description, owner_email, assigned_by, parent_goal_id,
+      status, metric_type, start_value, target_value, current_value, unit,
+      due_date, cadence, milestones, next_checkin_date, created_by, updated_by
+    ) values (
+      v_kind, v_cycle, v_title, v_desc, v_owner, v_assigned_by, v_parent,
+      v_status, v_metric, v_start, v_target, v_current, v_unit,
+      v_due, v_cadence, v_ms_clean, v_next_chk, me, me
+    ) returning * into r;
+
+    v_watchers := ws_goal_watchers(r);
+    foreach v_w in array coalesce(v_watchers, '{}') loop
+      perform ws_tell(array[v_w], 'goal', ws_goal_json(r, v_w));
+    end loop;
+
+    if r.kind = 'assigned' and r.owner_email <> me then
+      perform ws_tell(array[r.owner_email], 'goal_ping', jsonb_build_object(
+        'id', r.id, 'kind', 'assigned', 'title', r.title, 'by', me, 'cadence', r.cadence, 'due', r.due_date));
+    end if;
+    return ws_goal_json(r, me);
+  end if;
+
+  -- Updating an existing goal
+  select * into old from ws_goals where id = p_id and not archived;
+  if not found or not ws_goal_can_view(old, me) then raise exception 'Goal not found'; end if;
+
+  v_can_target := ws_goal_can_edit_target(old, me);
+  v_can_prog := ws_goal_can_update_progress(old, me);
+  if not v_can_prog and not v_can_target then raise exception 'You do not have permission to edit this goal'; end if;
+
+  -- Enforce locked target fields for non-target-editors (e.g. teammate on an assigned goal)
+  if not v_can_target then
+    if (p ? 'title' and trim(coalesce(p ->> 'title', '')) <> old.title)
+       or (p ? 'desc' and coalesce(p ->> 'desc', '') <> old.description)
+       or (p ? 'target' and coalesce(nullif(p ->> 'target', '')::numeric, old.target_value) <> old.target_value)
+       or (p ? 'start' and coalesce(nullif(p ->> 'start', '')::numeric, old.start_value) <> old.start_value)
+       or (p ? 'metric_type' and coalesce(p ->> 'metric_type', old.metric_type) <> old.metric_type)
+       or (p ? 'unit' and coalesce(p ->> 'unit', old.unit) <> old.unit)
+       or (p ? 'due' and coalesce(nullif(trim(p ->> 'due'), '')::date, date '1900-01-01') <> coalesce(old.due_date, date '1900-01-01'))
+       or (p ? 'cadence' and coalesce(p ->> 'cadence', old.cadence) <> old.cadence)
+       or (p ? 'cycle' and coalesce(p ->> 'cycle', old.cycle) <> old.cycle)
+       or (p ? 'owner' and lower(trim(coalesce(p ->> 'owner', old.owner_email))) <> old.owner_email)
+       or (p ? 'parent' and coalesce(nullif(trim(p ->> 'parent'), '')::uuid, '00000000-0000-0000-0000-000000000000'::uuid) <> coalesce(old.parent_goal_id, '00000000-0000-0000-0000-000000000000'::uuid)) then
+      raise exception 'Target details are locked — only your upline or CEO can edit the goal title, target, or due date';
+    end if;
+  end if;
+
+  v_title := case when v_can_target and p ? 'title' then left(trim(coalesce(p ->> 'title', '')), 200) else old.title end;
+  if v_title = '' then raise exception 'Goal title is required'; end if;
+  v_desc := case when v_can_target and p ? 'desc' then left(coalesce(p ->> 'desc', ''), 6000) else old.description end;
+  v_cycle := case when v_can_target and p ? 'cycle' then left(coalesce(nullif(trim(p ->> 'cycle'), ''), old.cycle), 20) else old.cycle end;
+  v_owner := old.owner_email;
+  if v_can_target and old.kind <> 'personal' and p ? 'owner' then
+    v_owner := lower(trim(coalesce(p ->> 'owner', old.owner_email)));
+    if not exists (select 1 from ws_team t where t.email = v_owner) then raise exception 'Teammate not found'; end if;
+  end if;
+  v_parent := old.parent_goal_id;
+  if v_can_target and old.kind <> 'company' and p ? 'parent' then
+    v_parent := nullif(trim(coalesce(p ->> 'parent', '')), '')::uuid;
+    if v_parent is not null and not exists (select 1 from ws_goals pg where pg.id = v_parent and pg.kind = 'company' and not pg.archived) then
+      raise exception 'Linked company goal not found';
+    end if;
+  end if;
+
+  v_metric := case when v_can_target and p ? 'metric_type' then coalesce(nullif(trim(p ->> 'metric_type'), ''), old.metric_type) else old.metric_type end;
+  if v_metric not in ('percent','number','currency','milestone') then v_metric := old.metric_type; end if;
+  v_start := case when v_can_target and p ? 'start' then coalesce(nullif(p ->> 'start', '')::numeric, old.start_value) else old.start_value end;
+  v_target := case when v_can_target and p ? 'target' then coalesce(nullif(p ->> 'target', '')::numeric, old.target_value) else old.target_value end;
+  v_unit := case when v_can_target and p ? 'unit' then left(coalesce(p ->> 'unit', ''), 24) else old.unit end;
+  v_due := case when v_can_target and p ? 'due' then nullif(trim(coalesce(p ->> 'due', '')), '')::date else old.due_date end;
+  v_cadence := case when v_can_target and p ? 'cadence' then coalesce(nullif(trim(p ->> 'cadence'), ''), old.cadence) else old.cadence end;
+  if v_cadence not in ('weekly','biweekly','monthly','quarterly','none') then v_cadence := old.cadence; end if;
+  v_next_chk := case when v_cadence <> old.cadence then ws_goal_next_checkin(v_cadence, coalesce((old.last_checkin_at at time zone 'Africa/Lagos')::date, ws_today())) else old.next_checkin_date end;
+
+  v_status := case when p ? 'status' then coalesce(nullif(trim(p ->> 'status'), ''), old.status) else old.status end;
+  if v_status not in ('not_started','on_track','at_risk','behind','achieved') then v_status := old.status; end if;
+  v_current := case when p ? 'current' then coalesce(nullif(p ->> 'current', '')::numeric, old.current_value) else old.current_value end;
+
+  v_ms := old.milestones;
+  if p ? 'milestones' and jsonb_typeof(p -> 'milestones') = 'array' then
+    v_ms_clean := '[]'::jsonb;
+    v_tot_cnt := 0; v_done_cnt := 0;
+    if v_can_target then
+      for el in select value from jsonb_array_elements(p -> 'milestones') limit 30 loop
+        v_ms_title := left(trim(coalesce(el ->> 'title', '')), 160);
+        if v_ms_title <> '' then
+          v_ms_id := coalesce(nullif(trim(el ->> 'id'), ''), 'ms_' || left(replace(gen_random_uuid()::text, '-', ''), 10));
+          v_ms_done := coalesce((el ->> 'done')::boolean, false);
+          select x into old_el from jsonb_array_elements(coalesce(old.milestones, '[]'::jsonb)) x where x ->> 'id' = v_ms_id limit 1;
+          v_ms_clean := v_ms_clean || jsonb_build_array(jsonb_build_object(
+            'id', v_ms_id, 'title', v_ms_title, 'done', v_ms_done,
+            'done_at', case when v_ms_done then coalesce(old_el -> 'done_at', to_jsonb(now())) else null end,
+            'done_by', case when v_ms_done then coalesce(old_el ->> 'done_by', me) else null end
+          ));
+          v_tot_cnt := v_tot_cnt + 1;
+          if v_ms_done then v_done_cnt := v_done_cnt + 1; end if;
+        end if;
+      end loop;
+    else
+      -- Non-target-editor (assignee): can ONLY tick/untick existing milestones (cannot add, delete, or rename)
+      if jsonb_array_length(p -> 'milestones') <> jsonb_array_length(coalesce(old.milestones, '[]'::jsonb)) then
+        raise exception 'Only your upline or CEO can add or remove milestones — you can tick them off as you complete them';
+      end if;
+      for old_el in select value from jsonb_array_elements(coalesce(old.milestones, '[]'::jsonb)) loop
+        v_ms_id := old_el ->> 'id';
+        select x into el from jsonb_array_elements(p -> 'milestones') x where x ->> 'id' = v_ms_id limit 1;
+        if el is null or trim(coalesce(el ->> 'title', old_el ->> 'title')) <> (old_el ->> 'title') then
+          raise exception 'Only your upline or CEO can rename milestones — you can tick them off as you complete them';
+        end if;
+        v_ms_done := coalesce((el ->> 'done')::boolean, false);
+        v_ms_clean := v_ms_clean || jsonb_build_array(jsonb_build_object(
+          'id', v_ms_id, 'title', old_el ->> 'title', 'done', v_ms_done,
+          'done_at', case when v_ms_done then coalesce(old_el -> 'done_at', to_jsonb(now())) else null end,
+          'done_by', case when v_ms_done then coalesce(old_el ->> 'done_by', me) else null end
+        ));
+        v_tot_cnt := v_tot_cnt + 1;
+        if v_ms_done then v_done_cnt := v_done_cnt + 1; end if;
+      end loop;
+    end if;
+    v_ms := v_ms_clean;
+    if v_metric = 'milestone' and v_tot_cnt > 0 then
+      v_start := 0; v_target := v_tot_cnt; v_current := v_done_cnt; v_unit := 'milestones';
+    end if;
+  end if;
+
+  update ws_goals set
+    cycle = v_cycle,
+    title = v_title,
+    description = v_desc,
+    owner_email = v_owner,
+    parent_goal_id = v_parent,
+    status = v_status,
+    metric_type = v_metric,
+    start_value = v_start,
+    target_value = v_target,
+    current_value = v_current,
+    unit = v_unit,
+    due_date = v_due,
+    cadence = v_cadence,
+    milestones = v_ms,
+    next_checkin_date = v_next_chk,
+    updated_by = me,
+    updated_at = clock_timestamp()
+  where id = p_id
+  returning * into r;
+
+  v_watchers := ws_goal_watchers(r);
+  foreach v_w in array coalesce(v_watchers, '{}') loop
+    perform ws_tell(array[v_w], 'goal', ws_goal_json(r, v_w));
+  end loop;
+  -- If owner changed on an assigned goal, notify old owner so it drops from their view
+  if old.owner_email <> r.owner_email and not (old.owner_email = any(coalesce(v_watchers, '{}'))) then
+    perform ws_tell(array[old.owner_email], 'goal', jsonb_build_object('id', r.id, 'archived', true));
+  end if;
+  return ws_goal_json(r, me);
+end $$;
+
+create or replace function public.ws_goal_checkin(
+  p_goal uuid,
+  p_status text default null,
+  p_value numeric default null,
+  p_note text default ''
+) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  me text := ws_me();
+  g ws_goals;
+  r ws_goals;
+  c ws_goal_checkins;
+  v_status text;
+  v_val numeric;
+  v_note text := left(trim(both E' \n\t' from coalesce(p_note, '')), 4000);
+  v_m text[];
+  v_watchers text[];
+  v_w text;
+  v_notify text[];
+  cj jsonb;
+begin
+  select * into g from ws_goals where id = p_goal and not archived;
+  if not found or not ws_goal_can_update_progress(g, me) then raise exception 'Goal not found'; end if;
+
+  v_status := coalesce(nullif(trim(coalesce(p_status, '')), ''), g.status);
+  if v_status not in ('not_started','on_track','at_risk','behind','achieved') then v_status := g.status; end if;
+  v_val := coalesce(p_value, g.current_value);
+  if v_note = '' and v_val = g.current_value and v_status = g.status then
+    raise exception 'Add a check-in note or update your progress first';
+  end if;
+
+  select coalesce(array_agg(distinct x[1]), '{}') into v_m
+  from regexp_matches(v_note, '@\[([^\]\s]+)\]', 'g') x
+  where exists (select 1 from ws_team z where z.email = x[1]) and x[1] <> me and ws_goal_can_view(g, x[1]);
+
+  insert into ws_goal_checkins (goal_id, author, status, prev_value, new_value, note, mentions)
+  values (g.id, me, v_status, g.current_value, v_val, v_note, v_m)
+  returning * into c;
+
+  update ws_goals set
+    status = v_status,
+    current_value = v_val,
+    last_checkin_at = c.created_at,
+    next_checkin_date = ws_goal_next_checkin(g.cadence, ws_today()),
+    updated_by = me,
+    updated_at = clock_timestamp()
+  where id = g.id
+  returning * into r;
+
+  cj := ws_goal_checkin_json(c);
+  v_watchers := ws_goal_watchers(r);
+  foreach v_w in array coalesce(v_watchers, '{}') loop
+    perform ws_tell(array[v_w], 'goal', ws_goal_json(r, v_w));
+    perform ws_tell(array[v_w], 'goal_checkin', cj);
+  end loop;
+
+  if r.kind <> 'personal' then
+    select coalesce(array_agg(distinct e), '{}') into v_notify
+    from unnest(
+      v_m || case
+        when r.kind = 'assigned' and me = r.owner_email then array[r.assigned_by]
+        when r.kind = 'assigned' and me <> r.owner_email then array[r.owner_email]
+        else '{}'::text[]
+      end
+    ) e
+    where e is not null and e <> me and exists (select 1 from ws_team t where t.email = e) and ws_goal_can_view(r, e);
+
+    if cardinality(v_notify) > 0 then
+      perform ws_tell(v_notify, 'goal_ping', jsonb_build_object(
+        'id', r.id, 'kind', 'checkin', 'title', r.title, 'by', me, 'status', v_status,
+        'text', coalesce(nullif(left(ws_words(v_note), 160), ''), 'Posted a progress check-in')));
+      perform ws_queue_mentions(
+        v_notify, me, 'goal', r.id::text, null, r.title, '',
+        coalesce(nullif(left(ws_words(v_note), 400), ''), 'Posted a progress check-in')
+      );
+    end if;
+  end if;
+
+  return jsonb_build_object('goal', ws_goal_json(r, me), 'checkin', cj);
+end $$;
+
+create or replace function public.ws_goal_checkin_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); c ws_goal_checkins; g ws_goals;
+begin
+  select * into c from ws_goal_checkins where id = p_id and not deleted;
+  if not found then raise exception 'Check-in not found'; end if;
+  select * into g from ws_goals where id = c.goal_id and not archived;
+  if not found or not ws_goal_can_view(g, me) then raise exception 'Goal not found'; end if;
+  if c.author <> me and not ws_goal_can_edit_target(g, me) then
+    raise exception 'You can only delete your own check-ins';
+  end if;
+  update ws_goal_checkins set deleted = true where id = p_id;
+  perform ws_tell(ws_goal_watchers(g), 'goal_checkin', jsonb_build_object('id', p_id, 'goal', g.id, 'gone', true));
+end $$;
+
+create or replace function public.ws_goal_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); g ws_goals;
+begin
+  select * into g from ws_goals where id = p_id and not archived;
+  if not found or not ws_goal_can_edit_target(g, me) then
+    raise exception 'Only the person who set this goal (or an admin) can delete it';
+  end if;
+  update ws_goals set archived = true, updated_by = me, updated_at = clock_timestamp() where id = p_id;
+  perform ws_tell(ws_goal_watchers(g), 'goal', jsonb_build_object('id', p_id, 'archived', true));
+end $$;
+
+-- ── Universal Notion-style Highlight & Section Inline Comments (Anywhere: Docs, Projects, Checklists, HQ, Goals, Tasks & Chat) ──
+create or replace function public.ws_inline_ok(p_type text, p_target text, p_email text default null) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare e text := coalesce(p_email, public.current_email()); p ws_pages; gl ws_goals; tk ws_tasks; mg ws_messages;
+begin
+  if not ws_ok() then return false; end if;
+  if p_type = 'hq' then return p_target = 'hq'; end if;
+  if p_target !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then return false; end if;
+  if p_type = 'project' then
+    return exists (select 1 from ws_groups g where g.id = p_target::uuid and g.kind = 'project')
+      and (ws_in(p_target::uuid, e) or ws_can_all_tasks(e));
+  elsif p_type = 'page' then
+    select * into p from ws_pages where id = p_target::uuid and not archived;
+    return found and ws_page_ok(p, e);
+  elsif p_type = 'goal' then
+    select * into gl from ws_goals where id = p_target::uuid and not archived;
+    return found and ws_goal_can_view(gl, e);
+  elsif p_type = 'task' then
+    select * into tk from ws_tasks where id = p_target::uuid and not archived;
+    return found and ws_task_ok(tk, e);
+  elsif p_type = 'message' then
+    select * into mg from ws_messages where id = p_target::uuid and not deleted;
+    return found and ws_in(mg.group_id, e);
+  end if;
+  return false;
+end $$;
+
+create or replace function public.ws_inline_watchers(p_type text, p_target text) returns text[]
+language plpgsql stable security definer set search_path = public as $$
+declare p ws_pages; gl ws_goals; tk ws_tasks; mg ws_messages;
+begin
+  if p_type = 'hq' then return ws_everyone(); end if;
+  if p_type = 'project' then
+    return (select coalesce(array_agg(distinct e), '{}') from unnest(ws_members_of(p_target::uuid) || ws_all_tasks_users()) e where exists (select 1 from ws_team x where x.email = e));
+  elsif p_type = 'page' then
+    select * into p from ws_pages where id = p_target::uuid;
+    if found then return ws_page_watchers(p); end if;
+  elsif p_type = 'goal' then
+    select * into gl from ws_goals where id = p_target::uuid;
+    if found then return ws_goal_watchers(gl); end if;
+  elsif p_type = 'task' then
+    select * into tk from ws_tasks where id = p_target::uuid;
+    if found then return ws_task_watchers(tk); end if;
+  elsif p_type = 'message' then
+    select * into mg from ws_messages where id = p_target::uuid;
+    if found then return ws_members_of(mg.group_id); end if;
+  end if;
+  return '{}';
+end $$;
+
+create or replace function public.ws_inline_comments_group(p_group uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if not ws_in(p_group, me) then raise exception 'You are not in this group'; end if;
+  return (select coalesce(jsonb_agg(ws_inline_comment_json(c) order by c.created_at), '[]')
+    from ws_inline_comments c
+    join ws_messages m on m.id::text = c.target_id and m.group_id = p_group and not m.deleted
+    where c.target_type = 'message' and not c.deleted);
+end $$;
+
+create or replace function public.ws_inline_comment_json(c public.ws_inline_comments) returns jsonb
+language sql immutable as $$
+  select jsonb_build_object(
+    'id', c.id, 'type', c.target_type, 'target', c.target_id,
+    'anchor', c.anchor_id, 'kind', c.anchor_kind, 'quote', c.quote,
+    'p', c.parent_id, 'u', c.author, 'x', c.body,
+    'resolved', c.resolved_at, 'resolved_by', c.resolved_by, 'at', c.created_at)
+$$;
+
+create or replace function public.ws_inline_comments_list(p_type text, p_target text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare me text := ws_me();
+begin
+  if not ws_inline_ok(p_type, p_target, me) then raise exception 'You do not have access to comments here'; end if;
+  return (select coalesce(jsonb_agg(ws_inline_comment_json(c) order by c.created_at), '[]')
+    from ws_inline_comments c
+    where c.target_type = p_type and c.target_id = p_target and not c.deleted);
+end $$;
+
+create or replace function public.ws_inline_comment_add(
+  p_type text,
+  p_target text,
+  p_body text,
+  p_anchor text default '',
+  p_kind text default 'text',
+  p_quote text default '',
+  p_parent uuid default null
+) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); par ws_inline_comments; c ws_inline_comments; m text[]; notify text[];
+  v_anchor text := left(trim(coalesce(p_anchor, '')), 120);
+  v_kind text := coalesce(nullif(trim(coalesce(p_kind, '')), ''), 'text');
+  v_quote text := left(trim(coalesce(p_quote, '')), 400);
+  v_title text := 'Vernacular HQ';
+  v_page_g uuid := null;
+  j jsonb;
+begin
+  if not ws_inline_ok(p_type, p_target, me) then raise exception 'You do not have access to comment here'; end if;
+  p_body := trim(both E' \n\t' from coalesce(p_body, ''));
+  if p_body = '' then raise exception 'Write something first'; end if;
+  if v_kind not in ('text','checklist','section') then v_kind := 'text'; end if;
+  if p_parent is not null then
+    select * into par from ws_inline_comments where id = p_parent and target_type = p_type and target_id = p_target and parent_id is null and not deleted;
+    if not found then raise exception 'Comment thread not found'; end if;
+    v_anchor := par.anchor_id;
+    v_kind := par.anchor_kind;
+    v_quote := par.quote;
+  elsif v_anchor = '' then
+    v_anchor := 'hl_' || left(replace(gen_random_uuid()::text, '-', ''), 10);
+  end if;
+  select coalesce(array_agg(distinct x[1]), '{}') into m from regexp_matches(p_body, '@\[([^\]\s]+)\]', 'g') x where exists (select 1 from ws_team z where z.email = x[1]) and x[1] <> me;
+  insert into ws_inline_comments (target_type, target_id, anchor_id, anchor_kind, quote, parent_id, author, body, mentions)
+  values (p_type, p_target, v_anchor, v_kind, v_quote, p_parent, me, p_body, m)
+  returning * into c;
+  j := ws_inline_comment_json(c);
+  perform ws_tell(ws_inline_watchers(p_type, p_target), 'inline_comment', j);
+
+  if p_type = 'project' then
+    select coalesce(name, 'Project') into v_title from ws_groups where id = p_target::uuid;
+  elsif p_type = 'page' then
+    select coalesce(title, 'Document'), group_id into v_title, v_page_g from ws_pages where id = p_target::uuid;
+  elsif p_type = 'goal' then
+    select coalesce(title, 'Goal') into v_title from ws_goals where id = p_target::uuid;
+  elsif p_type = 'task' then
+    select coalesce(title, 'Task') into v_title from ws_tasks where id = p_target::uuid;
+  elsif p_type = 'message' then
+    select case when g.kind = 'dm' then 'Direct message' else coalesce(g.name, 'Chat') end, m.group_id
+      into v_title, v_page_g
+      from ws_messages m left join ws_groups g on g.id = m.group_id where m.id = p_target::uuid;
+  end if;
+
+  -- Notify everyone @mentioned, plus thread participants on a reply (only if they have view access)
+  select coalesce(array_agg(distinct e), '{}') into notify
+  from unnest(
+    m || case when p_parent is not null then (
+      select coalesce(array_agg(distinct author), '{}') from ws_inline_comments where (id = p_parent or parent_id = p_parent) and not deleted
+    ) else '{}'::text[] end
+  ) e
+  where e <> me and exists (select 1 from ws_team z where z.email = e) and ws_inline_ok(p_type, p_target, e);
+
+  if cardinality(notify) > 0 then
+    perform ws_tell(notify, 'inline_ping', jsonb_build_object(
+      'id', c.id, 'type', p_type, 'target', p_target, 'g', v_page_g,
+      'anchor', v_anchor, 'quote', left(v_quote, 120), 'title', v_title,
+      'by', me, 'text', left(ws_words(p_body), 160)));
+    perform ws_queue_mentions(notify, me, p_type, p_target, v_page_g, v_title, left(v_quote, 200), left(ws_words(p_body), 400));
+  end if;
+  return j;
+end $$;
+
+create or replace function public.ws_inline_comment_resolve(p_id uuid, p_resolved boolean default true) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); c ws_inline_comments; j jsonb;
+begin
+  select * into c from ws_inline_comments where id = p_id and parent_id is null and not deleted;
+  if not found or not ws_inline_ok(c.target_type, c.target_id, me) then raise exception 'Comment thread not found'; end if;
+  update ws_inline_comments
+  set resolved_at = case when p_resolved then now() else null end,
+      resolved_by = case when p_resolved then me else null end
+  where id = p_id returning * into c;
+  j := ws_inline_comment_json(c);
+  perform ws_tell(ws_inline_watchers(c.target_type, c.target_id), 'inline_comment', j);
+  return j;
+end $$;
+
+create or replace function public.ws_inline_comment_delete(p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); c ws_inline_comments;
+begin
+  select * into c from ws_inline_comments where id = p_id and not deleted;
+  if not found or not ws_inline_ok(c.target_type, c.target_id, me) then raise exception 'Comment not found'; end if;
+  if c.author <> me and not is_team_admin() then raise exception 'You can only delete your own comments'; end if;
+  update ws_inline_comments set deleted = true where id = p_id or parent_id = p_id;
+  perform ws_tell(ws_inline_watchers(c.target_type, c.target_id), 'inline_comment',
+    jsonb_build_object('id', p_id, 'type', c.target_type, 'target', c.target_id, 'gone', true));
 end $$;
 create or replace function public.ws_hq_get() returns jsonb
 language plpgsql stable security definer set search_path = public as $$
@@ -2070,6 +3529,51 @@ begin
   perform ws_tell(ws_admins(), 'boot', '{}');
   return jsonb_build_object('email', e, 'spaces', to_jsonb(clean));
 end $$;
+create or replace function public.ws_space_create(p_label text, p_desc text default '', p_accent text default '#F75115', p_icon text default 'file-text') returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); v_label text := left(trim(coalesce(p_label, '')), 80);
+  v_desc text := left(trim(coalesce(p_desc, '')), 240);
+  v_accent text := coalesce(nullif(trim(coalesce(p_accent, '')), ''), '#F75115');
+  v_icon text := coalesce(nullif(trim(coalesce(p_icon, '')), ''), 'file-text');
+  v_base text; v_id text; v_i int := 2; v_pos int; sp ws_spaces;
+begin
+  if not is_team_admin() then raise exception 'Only admins can create studio spaces'; end if;
+  if v_label = '' then raise exception 'Give the studio space a name'; end if;
+  v_base := trim(both '_' from regexp_replace(lower(v_label), '[^a-z0-9]+', '_', 'g'));
+  if length(v_base) < 2 then v_base := 'space_' || left(replace(gen_random_uuid()::text, '-', ''), 6); end if;
+  if v_base in ('hq','project','projects','all_tasks','private','workspace','meeting','hr_legal') then v_base := v_base || '_space'; end if;
+  v_base := left(v_base, 34);
+  v_id := v_base;
+  while exists (select 1 from ws_spaces where id = v_id or doc_scope = v_id) loop
+    v_id := left(v_base, 34) || '_' || v_i::text;
+    v_i := v_i + 1;
+  end loop;
+  if v_accent !~ '^#[0-9a-fA-F]{3,8}$' then v_accent := '#F75115'; end if;
+  select coalesce(max(position), 100) + 10 into v_pos from ws_spaces;
+  insert into ws_spaces (id, label, description, accent, icon, kind, doc_scope, core, position, created_by)
+  values (v_id, v_label, v_desc, v_accent, left(v_icon, 40), 'docs', v_id, false, v_pos, me)
+  returning * into sp;
+  perform ws_tell(ws_everyone(), 'boot', '{}');
+  return jsonb_build_object(
+    'id', sp.id, 'label', sp.label, 'desc', sp.description, 'accent', sp.accent, 'icon', sp.icon,
+    'kind', sp.kind, 'scope', sp.doc_scope, 'core', sp.core, 'pos', sp.position);
+end $$;
+create or replace function public.ws_space_delete(p_id text) returns void
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); sp ws_spaces;
+begin
+  if not is_team_admin() then raise exception 'Only admins can delete studio spaces'; end if;
+  select * into sp from ws_spaces where id = p_id;
+  if not found then raise exception 'Studio space not found'; end if;
+  if sp.core then raise exception 'Core workspace spaces cannot be deleted'; end if;
+  if sp.doc_scope is not null then
+    update ws_pages set archived = true, updated_at = now(), updated_by = me where scope = sp.doc_scope and not archived;
+  end if;
+  update public.team_access set ws_spaces = array_remove(ws_spaces, p_id) where p_id = any (ws_spaces);
+  delete from ws_access_requests where target_type = 'space' and target_key = p_id;
+  delete from ws_spaces where id = p_id;
+  perform ws_tell(ws_everyone(), 'boot', '{}');
+end $$;
 create or replace function public.ws_hq_announce(p_id uuid, p jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare me text := ws_me(); a ws_hq_announcements; v_kind text := coalesce(nullif(p ->> 'kind', ''), 'announcement'); v_title text := trim(coalesce(p ->> 'title', ''));
@@ -2100,14 +3604,23 @@ language sql stable security definer set search_path = public as $$
     'emails', (select coalesce(jsonb_agg(jsonb_build_object('email', p.email, 'name', p.name)), '[]') from ws_people p join ws_team t on t.email = p.email where p.email = any (p_to)),
     'to', (select coalesce(jsonb_agg(jsonb_build_object('endpoint', d.endpoint, 'keys', d.keys)), '[]') from ws_push d where d.email = any (p_to)))
 $$;
+drop view if exists public.ws_reminder_mail_waiting;
 create or replace view public.ws_reminder_mail_waiting as
-  select r.id, r.task_id, r.kind, r.recipient, r.created_by, r.remind_at, r.label, r.note,
-         tk.title as task_title, tk.due_date, tk.due_time, g.name as project_name
+  select r.id, r.task_id, r.group_id, r.message_id, r.kind, r.recipient, r.created_by, r.remind_at, r.label, r.note,
+         tk.title as task_title, tk.due_date, tk.due_time, g.name as project_name,
+         mg.name as msg_group_name, mg.kind as msg_group_kind, msg.parent_id as msg_parent
   from public.ws_reminders r
-  join public.ws_tasks tk on tk.id = r.task_id and not tk.archived and tk.status <> 'done'
   join public.ws_team tm on tm.email = r.recipient
+  left join public.ws_tasks tk on tk.id = r.task_id
   left join public.ws_groups g on g.id = tk.group_id
-  where r.sent_at is not null and r.emailed_at is null and r.sent_at > now() - interval '24 hours';
+  left join public.ws_messages msg on msg.id = r.message_id
+  left join public.ws_groups mg on mg.id = r.group_id
+  where r.sent_at is not null and r.emailed_at is null and r.sent_at > now() - interval '24 hours'
+    and (
+      (r.task_id is not null and tk.id is not null and not tk.archived and tk.status <> 'done')
+      or (r.message_id is not null and msg.id is not null and not msg.deleted and mg.id is not null)
+      or r.kind = 'note'
+    );
 revoke all on public.ws_reminder_mail_waiting from anon, authenticated;
 create or replace function public.ws_job_reminder_mail() returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -2115,19 +3628,72 @@ declare out jsonb;
 begin
   with took as (
     update ws_reminders r set emailed_at = now() from ws_reminder_mail_waiting w where w.id = r.id and r.emailed_at is null
-    returning r.id, r.task_id, r.kind, r.recipient, r.created_by, r.remind_at, r.label, r.note)
+    returning r.id, r.task_id, r.group_id, r.message_id, r.kind, r.recipient, r.created_by, r.remind_at, r.label, r.note, r.target_type, r.target_id)
   select coalesce(jsonb_agg(jsonb_build_object(
-    'id', t.id, 'task', t.task_id, 'kind', t.kind, 'to', t.recipient, 'name', ws_first(t.recipient),
+    'id', t.id, 'task', t.task_id, 'g', t.group_id, 'm', t.message_id, 'p', msg.parent_id,
+    'target_type', t.target_type, 'target_id', t.target_id,
+    'kind', t.kind, 'to', t.recipient, 'name', ws_first(t.recipient),
     'from', (select name from ws_people where email = t.created_by),
-    'title', tk.title, 'due', tk.due_date, 'due_time', tk.due_time, 'project', coalesce(g.name, 'Personal'),
+    'title', case
+      when t.kind = 'message' then coalesce(nullif(t.note, ''), left(ws_words(msg.body), 160), 'Chat message')
+      when t.kind = 'note' then coalesce(nullif(t.note, ''), nullif(t.label, ''), 'Workspace reminder')
+      else tk.title end,
+    'due', tk.due_date, 'due_time', tk.due_time,
+    'project', coalesce(g.name, 'Personal'),
+    'group', case when mg.kind = 'dm' then 'Direct message' else mg.name end,
+    'group_kind', mg.kind,
     'label', t.label, 'note', t.note, 'at', t.remind_at,
     'devices', (select coalesce(jsonb_agg(jsonb_build_object('endpoint', d.endpoint, 'keys', d.keys)), '[]') from ws_push d where d.email = t.recipient)
   ) order by t.remind_at), '[]') into out
-  from took t join ws_tasks tk on tk.id = t.task_id left join ws_groups g on g.id = tk.group_id;
+  from took t
+  left join ws_tasks tk on tk.id = t.task_id
+  left join ws_groups g on g.id = tk.group_id
+  left join ws_messages msg on msg.id = t.message_id
+  left join ws_groups mg on mg.id = t.group_id;
   return out;
 end $$;
 create or replace function public.ws_job_reminder_mail_failed(p_ids uuid[]) returns void language sql security definer set search_path = public as $$
   update ws_reminders set emailed_at = null where id = any (p_ids)
+$$;
+
+-- Unseen @mentions across the entire Workspace waiting >= 5 minutes for email fallback
+drop view if exists public.ws_mention_mail_waiting;
+create or replace view public.ws_mention_mail_waiting as
+  select a.id, a.recipient, a.sender, a.target_type, a.target_id, a.group_id, a.title, a.quote, a.body, a.created_at
+  from public.ws_mention_alerts a
+  join public.ws_team tm on tm.email = a.recipient
+  left join public.ws_members mb on mb.group_id = a.group_id and mb.email = a.recipient
+  where a.seen_at is null
+    and a.emailed_at is null
+    and a.created_at <= now() - interval '5 minutes'
+    and a.created_at > now() - interval '24 hours'
+    and not (a.target_type in ('chat','message') and mb.last_read is not null and mb.last_read >= a.created_at);
+revoke all on public.ws_mention_mail_waiting from anon, authenticated;
+
+create or replace function public.ws_job_mention_mail() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare out jsonb;
+begin
+  with took as (
+    update ws_mention_alerts a set emailed_at = now()
+    from ws_mention_mail_waiting w
+    where w.id = a.id and a.emailed_at is null and a.seen_at is null
+    returning a.id, a.recipient, a.sender, a.target_type, a.target_id, a.group_id, a.title, a.quote, a.body, a.created_at
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'id', t.id, 'to', t.recipient, 'name', ws_first(t.recipient),
+    'from', coalesce((select name from ws_people where email = t.sender), split_part(t.sender, '@', 1)),
+    'type', t.target_type, 'target', t.target_id, 'g', t.group_id,
+    'title', t.title, 'quote', t.quote, 'text', t.body, 'at', t.created_at,
+    'devices', (select coalesce(jsonb_agg(jsonb_build_object('endpoint', d.endpoint, 'keys', d.keys)), '[]') from ws_push d where d.email = t.recipient)
+  ) order by t.created_at), '[]') into out
+  from took t;
+  return out;
+end $$;
+
+create or replace function public.ws_job_mention_mail_failed(p_ids uuid[]) returns void
+language sql security definer set search_path = public as $$
+  update ws_mention_alerts set emailed_at = null where id = any (p_ids)
 $$;
 
 -- ── For the website's server only ───────────────────────────────────────────────────────────
@@ -2148,15 +3714,73 @@ language sql stable security definer set search_path = public as $$
     'to', (select coalesce(jsonb_agg(jsonb_build_object('endpoint', d.endpoint, 'keys', d.keys)), '[]') from ws_push d where d.email = any (p_to)))
   from ws_groups g where g.id = p_group
 $$;
--- who is out and has had something waiting for more than 30 minutes
+-- who is out and has had a DM, urgent, @all or @tag waiting for more than 30 minutes
+-- (normal untagged group chats use ws_group_digest_waiting instead, so nobody is spammed per message)
 create or replace view public.ws_mail_waiting as
   select a.email, a.message_id from public.ws_alerts a
   join public.ws_people p on p.email = a.email and p.status = 'off'
   join public.ws_team t on t.email = a.email
   join public.ws_messages m on m.id = a.message_id and not m.deleted
+  join public.ws_groups g on g.id = m.group_id
   join public.ws_members b on b.group_id = m.group_id and b.email = a.email
-  where a.emailed_at is null and a.created_at < now() - interval '30 minutes' and a.created_at > now() - interval '3 days' and b.last_read < m.created_at;
+  where a.emailed_at is null and a.created_at < now() - interval '30 minutes' and a.created_at > now() - interval '3 days' and b.last_read < m.created_at
+    and (g.kind = 'dm' or m.urgent or m.everyone or a.email = any (m.mentions));
 revoke all on public.ws_mail_waiting from anon, authenticated;
+
+-- busy-group catch-up digest: 5+ unread untagged messages aged >= 2 hours in a group/project chat
+create or replace view public.ws_group_digest_waiting as
+  select b.group_id, b.email, g.name as group_name, count(*)::int as msg_count, min(m.created_at) as oldest_at
+  from public.ws_members b
+  join public.ws_team t on t.email = b.email
+  join public.ws_groups g on g.id = b.group_id and g.kind in ('team','project') and g.closed_at is null
+  join public.ws_messages m on m.group_id = b.group_id
+    and m.kind = 'message'
+    and not m.deleted
+    and m.author <> b.email
+    and m.created_at > b.last_read
+    and m.created_at > now() - interval '3 days'
+  where (b.last_digest_at is null or b.last_digest_at < b.last_read or b.last_digest_at <= now() - interval '6 hours')
+  group by b.group_id, b.email, g.name
+  having count(*) >= 5 and min(m.created_at) <= now() - interval '2 hours';
+revoke all on public.ws_group_digest_waiting from anon, authenticated;
+
+create or replace function public.ws_job_group_digest() returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare out jsonb;
+begin
+  with took as (
+    update public.ws_members b set last_digest_at = now()
+    from public.ws_group_digest_waiting w
+    where w.group_id = b.group_id and w.email = b.email
+    returning b.group_id, b.email, w.group_name, w.msg_count, b.last_read
+  )
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'to', tk.email,
+    'name', ws_first(tk.email),
+    'g', tk.group_id,
+    'group', tk.group_name,
+    'count', tk.msg_count,
+    'senders', (select coalesce(jsonb_agg(distinct coalesce(p.name, split_part(m.author, '@', 1))), '[]')
+                from ws_messages m left join ws_people p on p.email = m.author
+                where m.group_id = tk.group_id and m.kind = 'message' and not m.deleted and m.author <> tk.email and m.created_at > tk.last_read),
+    'preview', (select coalesce(jsonb_agg(jsonb_build_object('from', q.fn, 'text', q.txt, 'at', q.at) order by q.at desc), '[]')
+                from (select coalesce(p.name, split_part(m.author, '@', 1)) as fn, left(ws_words(m.body), 160) as txt, m.created_at as at
+                      from ws_messages m left join ws_people p on p.email = m.author
+                      where m.group_id = tk.group_id and m.kind = 'message' and not m.deleted and m.author <> tk.email and m.created_at > tk.last_read
+                      order by m.created_at desc limit 3) q)
+  ) order by tk.msg_count desc), '[]') into out
+  from took tk;
+  return out;
+end $$;
+
+create or replace function public.ws_job_group_digest_failed(p_items jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare el jsonb;
+begin
+  for el in select value from jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) loop
+    update ws_members set last_digest_at = null where group_id = (el ->> 'g')::uuid and email = (el ->> 'to');
+  end loop;
+end $$;
 -- hands over what to email, and marks it as sent so nobody is emailed twice
 create or replace function public.ws_job_mail() returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -2784,19 +4408,47 @@ begin
       end if;
     end if;
   end loop;
-  -- fire scheduled due-date & @comment reminders (Workspace realtime + Push + Email)
-  for rem in select rm.*, tk.title as task_title
-      from ws_reminders rm join ws_tasks tk on tk.id = rm.task_id
-      where rm.sent_at is null and rm.remind_at <= now() and not tk.archived and tk.status <> 'done' loop
+  -- fire scheduled due-date, @comment & chat message reminders (Workspace realtime + Push + Email)
+  for rem in select rm.*,
+        tk.title as task_title,
+        msg.parent_id as msg_parent,
+        msg.body as msg_body,
+        mg.name as grp_name,
+        mg.kind as grp_kind
+      from ws_reminders rm
+      left join ws_tasks tk on tk.id = rm.task_id
+      left join ws_messages msg on msg.id = rm.message_id
+      left join ws_groups mg on mg.id = rm.group_id
+      where rm.sent_at is null and rm.remind_at <= now()
+        and (
+          (rm.task_id is not null and tk.id is not null and not tk.archived and tk.status <> 'done')
+          or (rm.message_id is not null and msg.id is not null and not msg.deleted and mg.id is not null)
+          or rm.kind = 'note'
+        ) loop
     update ws_reminders set sent_at = now() where id = rem.id;
-    perform ws_tell(array[rem.recipient], 'reminder_ping', jsonb_build_object(
-      'id', rem.id, 'task', rem.task_id, 'title', rem.task_title, 'kind', rem.kind,
-      'label', rem.label, 'note', rem.note, 'by', rem.created_by, 'at', rem.remind_at));
+    if rem.kind = 'message' then
+      perform ws_tell(array[rem.recipient], 'reminder_ping', jsonb_build_object(
+        'id', rem.id, 'g', rem.group_id, 'm', rem.message_id, 'p', rem.msg_parent,
+        'group', case when rem.grp_kind = 'dm' then 'Direct message' else rem.grp_name end,
+        'title', coalesce(nullif(rem.note, ''), left(ws_words(rem.msg_body), 160), 'Chat message'),
+        'kind', 'message', 'label', rem.label, 'note', rem.note, 'by', rem.created_by, 'at', rem.remind_at));
+    elsif rem.kind = 'note' then
+      perform ws_tell(array[rem.recipient], 'reminder_ping', jsonb_build_object(
+        'id', rem.id, 'kind', 'note', 'target_type', rem.target_type, 'target_id', rem.target_id,
+        'title', coalesce(nullif(rem.note, ''), nullif(rem.label, ''), 'Workspace reminder'),
+        'label', rem.label, 'note', rem.note, 'by', rem.created_by, 'at', rem.remind_at));
+    else
+      perform ws_tell(array[rem.recipient], 'reminder_ping', jsonb_build_object(
+        'id', rem.id, 'task', rem.task_id, 'title', rem.task_title, 'kind', rem.kind,
+        'label', rem.label, 'note', rem.note, 'by', rem.created_by, 'at', rem.remind_at));
+    end if;
   end loop;
   if exists (select 1 from ws_reminder_mail_waiting) then perform ws_job('{"job":"reminder_mail"}'); end if;
+  if exists (select 1 from ws_mention_mail_waiting) then perform ws_job('{"job":"mention_mail"}'); end if;
   delete from ws_holler_rings where emailed_at is null and created_at < now() - interval '30 minutes';
   if exists (select 1 from ws_holler_mail_waiting) then perform ws_job('{"job":"holler_mail"}'); end if;
   if exists (select 1 from ws_mail_waiting) then perform ws_job('{"job":"mail"}'); end if;
+  if exists (select 1 from ws_group_digest_waiting) then perform ws_job('{"job":"group_digest"}'); end if;
   if not exists (select 1 from ws_secrets where key = 'vapid_public') then perform ws_job('{"job":"setup"}'); end if;
 end $$;
 
@@ -2806,16 +4458,22 @@ do $$ declare f record; begin
     execute format('revoke all on function %s from public, anon, authenticated', f.s);
     execute format('grant execute on function %s to service_role', f.s);
     if f.proname in ('ws_boot', 'ws_photos', 'ws_beat', 'ws_messages_in', 'ws_send', 'ws_edit', 'ws_unsend', 'ws_react', 'ws_read', 'ws_got', 'ws_group_save', 'ws_role', 'ws_close', 'ws_dm',
+                     'ws_message_remind', 'ws_message_reminders_list', 'ws_remind_create', 'ws_mention_ping', 'ws_mention_seen',
                      'ws_profile', 'ws_status', 'ws_go_on_leave', 'ws_history', 'ws_history_allow', 'ws_activity', 'ws_mark_done', 'ws_search', 'ws_files', 'ws_answer',
                      'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_push_save', 'ws_push_drop',
-                     'ws_tasks_list', 'ws_task_detail', 'ws_task_save', 'ws_task_delete', 'ws_task_comment', 'ws_task_comment_delete',
+                     'ws_hollers_scheduled_list', 'ws_holler_schedule_save', 'ws_holler_schedule_cancel', 'ws_holler_schedule_join', 'ws_holler_schedule_cal_link',
+                     'ws_integrations_list', 'ws_integration_save', 'ws_integration_disconnect',
+                     'ws_tasks_list', 'ws_task_detail', 'ws_task_save', 'ws_task_delete', 'ws_task_comment', 'ws_task_comment_delete', 'ws_task_cal_link',
                      'ws_reminder_delete', 'ws_task_rules_list', 'ws_task_rule_save', 'ws_task_rule_delete',
                      'ws_automations_list', 'ws_automation_save', 'ws_automation_delete', 'ws_automation_runs_list', 'ws_automation_test',
                      'ws_project_meta', 'ws_project_page_save', 'ws_deliverables_list', 'ws_deliverable_save', 'ws_deliverable_delete',
                      'ws_pages_list', 'ws_page_get', 'ws_page_save', 'ws_page_delete', 'ws_page_comment', 'ws_page_comment_delete',
+                     'ws_inline_comments_list', 'ws_inline_comments_group', 'ws_inline_comment_add', 'ws_inline_comment_resolve', 'ws_inline_comment_delete',
                      'ws_db_get', 'ws_db_row_save',
                      'ws_hq_get', 'ws_hq_announce', 'ws_hq_announce_delete', 'ws_hq_profile_save',
                      'ws_access_my_status', 'ws_access_request', 'ws_access_resolve', 'ws_space_access_set', 'ws_space_access_bulk',
+                     'ws_space_create', 'ws_space_delete',
+                     'ws_goals_list', 'ws_goal_get', 'ws_goal_save', 'ws_goal_checkin', 'ws_goal_checkin_delete', 'ws_goal_delete',
                      'ws_page_in_text', 'ws_in', 'ws_in_text', 'ws_ok') then
       execute format('grant execute on function %s to authenticated', f.s);
     end if;

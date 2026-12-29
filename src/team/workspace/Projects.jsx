@@ -2,15 +2,16 @@
 // + Tabbed Project Hub Bar (Chat · Tasks · Deliverables · Files) + Project-Scoped Tasks View.
 import { useContext, useEffect, useMemo, useState } from 'react';
 import { Popover } from '@base-ui/react/popover';
-import { Av, Faces, Icon, cx, iso, some, useStore } from './kit.jsx';
+import { Av, Faces, HighlightedText, Icon, cx, iso, some, useStore } from './kit.jsx';
 import { Nav } from './nav.js';
 import {
-  DateRemindPanel, FieldsPopover, PRIORITIES, ViewControlPopover, shortDate,
+  DateRemindPanel, FieldsPopover, PRIORITIES, PeoplePopover, ViewControlPopover, shortDate,
 } from './TaskCells.jsx';
 import { EmptyTasks, GlidingTabs, NewTaskDialog, TaskBoard, TaskGrid } from './Tasks.jsx';
 import { StatusMark, formatDue } from './TaskCells.jsx';
 import DeliverablesTracker from './Deliverables.jsx';
 import { ProjectPagesTab } from './Docs.jsx';
+import { HighlightCommentLayer, InlineCommentPopover, InlineCommentsDrawer, groupThreads } from './InlineComments.jsx';
 
 const DEFAULT_STUDIO_CHECKS = [
   { id: 'c1', text: 'Client brief, objectives & KPIs locked', done: false },
@@ -158,6 +159,8 @@ function TimelinePopover({ start, end, canEdit, onChange }) {
   );
 }
 
+const mgrsOf = (g) => (Array.isArray(g?.mgrs) && g.mgrs.length ? g.mgrs : (g?.mgr ? [g.mgr] : []));
+
 // ── Unified Projects Directory Screen (v = 'projects') ──
 export function ProjectsDirectory() {
   const s = useStore(), nav = useContext(Nav);
@@ -195,14 +198,16 @@ export function ProjectsDirectory() {
     });
   }, [view, openProjects, closedProjects, stage, leadFilter, q]);
 
-  const canEdit = (g) => s.manager || s.admin || g.lead === s.me;
+  const canEdit = (g) => s.manager || s.admin || g.lead === s.me || mgrsOf(g).includes(s.me);
 
   const groupedBoard = (field) => {
     const map = new Map();
     for (const g of shown) {
-      const k = g[field] || '_un';
-      if (!map.has(k)) map.set(k, { key: k, person: g[field] ? s.person(g[field]) : null, items: [] });
-      map.get(k).items.push(g);
+      const keys = field === 'mgr' ? (mgrsOf(g).length ? mgrsOf(g) : ['_un']) : [g[field] || '_un'];
+      for (const k of keys) {
+        if (!map.has(k)) map.set(k, { key: k, person: k !== '_un' ? s.person(k) : null, items: [] });
+        map.get(k).items.push(g);
+      }
     }
     return [...map.values()];
   };
@@ -282,7 +287,7 @@ export function ProjectsDirectory() {
                 <div className="vt-th">Project</div>
                 <div className="vt-th">Stage</div>
                 <div className="vt-th">Lead</div>
-                <div className="vt-th">Manager</div>
+                <div className="vt-th">Managers</div>
                 <div className="vt-th">Timeline</div>
                 <div className="vt-th">Tasks</div>
                 <div className="vt-th">Deliverables</div>
@@ -307,7 +312,7 @@ export function ProjectsDirectory() {
                         <SinglePersonPopover value={g.lead} canEdit={ed} label="Project lead" onChange={(lead) => s.updateProjectMeta(g.id, { lead })} />
                       </div>
                       <div className="vt-c" role="cell">
-                        <SinglePersonPopover value={g.mgr} canEdit={ed} label="Manager" onChange={(mgr) => s.updateProjectMeta(g.id, { mgr })} />
+                        <PeoplePopover value={mgrsOf(g)} canEdit={ed} align="start" label="Managers assigned" emptyText="Assign" onChange={(mgrs) => s.updateProjectMeta(g.id, { mgrs, mgr: mgrs[0] || null })} />
                       </div>
                       <div className="vt-c" role="cell">
                         <TimelinePopover start={g.start} end={g.end} canEdit={ed} onChange={(patch) => s.updateProjectMeta(g.id, patch)} />
@@ -354,19 +359,21 @@ export function ProjectPage({ g, tab: initTab, pageId, openTaskId, onOpenTask })
   const [infoDraft, setInfoDraft] = useState(g.info || '');
   const [agendasDraft, setAgendasDraft] = useState(g.agendas || '');
   const [creating, setCreating] = useState(false);
+  const [comDrawer, setComDrawer] = useState(false);
 
   useEffect(() => {
     if (s.tasks === null) s.loadTasks();
     if (s.deliverables === null) s.loadDeliverables();
     if (s.pages === null) s.loadPages();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    s.loadInlineComments('project', g.id);
+  }, [g.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setInfoDraft(g.info || '');
     setAgendasDraft(g.agendas || '');
   }, [g.id, g.info, g.agendas]);
 
-  const canEditMeta = (s.manager || s.admin || g.lead === s.me) && !g.closed;
+  const canEditMeta = (s.manager || s.admin || g.lead === s.me || mgrsOf(g).includes(s.me)) && !g.closed;
   const checks = Array.isArray(g.checks) && g.checks.length > 0 ? g.checks : DEFAULT_STUDIO_CHECKS;
   const doneChecks = checks.filter((c) => c.done).length;
 
@@ -437,6 +444,14 @@ export function ProjectPage({ g, tab: initTab, pageId, openTaskId, onOpenTask })
           {g.closed && <span className="vt-dtag">CLOSED</span>}
         </div>
         <div className="vp-top-acts">
+          {(() => {
+            const openCom = groupThreads(s.getInlineComments('project', g.id)).filter((t) => !t.resolved).length;
+            return (
+              <button type="button" className={cx('vt-ctl', openCom > 0 && 'pick')} onClick={() => setComDrawer(true)}>
+                <Icon n="chat-teardrop-text" /><span>Comments{openCom > 0 ? ` · ${openCom}` : ''}</span>
+              </button>
+            );
+          })()}
           <button type="button" className={cx('vt-ctl', showDetails && 'on')} onClick={() => setShowDetails((x) => !x)}>
             <span>{showDetails ? 'Hide details' : 'View details'}</span>
           </button>
@@ -451,8 +466,8 @@ export function ProjectPage({ g, tab: initTab, pageId, openTaskId, onOpenTask })
         </div>
       </div>
 
-      {/* Editorial Project Header + Collapsible Notion-style Details Panel */}
-      <div className="vpr-hero">
+      {/* Editorial Project Header + Collapsible Notion-style Details Panel (highlight any text to comment) */}
+      <HighlightCommentLayer type="project" target={g.id} anchorPrefix="about" className="vpr-hero">
         <div className="vpr-hero-in">
           <div className="vpr-hero-main">
             <div className="vpr-kicker">
@@ -461,9 +476,18 @@ export function ProjectPage({ g, tab: initTab, pageId, openTaskId, onOpenTask })
               {g.client && <span className="vpr-client">{g.client}</span>}
               {g.services?.length > 0 && <span className="vpr-dot">·</span>}
               {g.services?.length > 0 && <span className="vpr-svcs">{g.services.join(', ')}</span>}
+              <InlineCommentPopover type="project" target={g.id} anchor="about" kind="section" quote={g.about || g.name} label="Project about" align="start" alwaysShow />
             </div>
             <h2>{g.name}</h2>
-            {g.about && <p className="vpr-about">{g.about}</p>}
+            {g.about && (
+              <p className="vpr-about">
+                <HighlightedText
+                  text={g.about}
+                  threads={groupThreads(s.getInlineComments('project', g.id))}
+                  onSelect={() => setComDrawer(true)}
+                />
+              </p>
+            )}
           </div>
           <div className="vpr-hero-stats">
             <div className="vpr-stat">
@@ -486,8 +510,8 @@ export function ProjectPage({ g, tab: initTab, pageId, openTaskId, onOpenTask })
             <dl className="vpr-props">
               <dt>Project Lead</dt>
               <dd><SinglePersonPopover value={g.lead} canEdit={canEditMeta} label="Project lead" onChange={(lead) => s.updateProjectMeta(g.id, { lead })} /></dd>
-              <dt>Manager</dt>
-              <dd><SinglePersonPopover value={g.mgr} canEdit={canEditMeta} label="Manager" onChange={(mgr) => s.updateProjectMeta(g.id, { mgr })} /></dd>
+              <dt>Managers assigned</dt>
+              <dd><PeoplePopover value={mgrsOf(g)} canEdit={canEditMeta} align="start" label="Managers assigned" emptyText="Assign managers" onChange={(mgrs) => s.updateProjectMeta(g.id, { mgrs, mgr: mgrs[0] || null })} /></dd>
               <dt>Timeline</dt>
               <dd><TimelinePopover start={g.start} end={g.end} canEdit={canEditMeta} onChange={(patch) => s.updateProjectMeta(g.id, patch)} /></dd>
               <dt>Active team</dt>
@@ -498,7 +522,7 @@ export function ProjectPage({ g, tab: initTab, pageId, openTaskId, onOpenTask })
             </dl>
           </div>
         )}
-      </div>
+      </HighlightCommentLayer>
 
       {/* Project Page Tabs */}
       <div className="vt-vbar" style={{ paddingLeft: 28, paddingRight: 28 }}>
@@ -533,6 +557,14 @@ export function ProjectPage({ g, tab: initTab, pageId, openTaskId, onOpenTask })
                           {c.done && <Icon n="check" />}
                         </button>
                         <span>{c.text}</span>
+                        <InlineCommentPopover
+                          type="project"
+                          target={g.id}
+                          anchor={`check:${c.id}`}
+                          kind="checklist"
+                          quote={c.text}
+                          label="Checklist item"
+                        />
                         {!g.closed && (
                           <button type="button" className="vt-com-del" aria-label="Remove item" onClick={() => removeCheck(c.id)}>
                             <Icon n="x" />
@@ -554,13 +586,16 @@ export function ProjectPage({ g, tab: initTab, pageId, openTaskId, onOpenTask })
 
             {/* Toggle 2: Studio Info & Agendas */}
             <section className="vpr-tog">
-              <button type="button" className="vpr-tog-h" aria-expanded={openBrief} onClick={() => setOpenBrief((x) => !x)}>
-                <Icon n="caret-right" className={cx('vpr-chev', openBrief && 'open')} />
-                <strong>Studio Info &amp; Agendas</strong>
-                <span className="vpr-tog-meta">{g.info || g.agendas ? 'Notes added' : 'Click to add brief & weekly agendas'}</span>
-              </button>
+              <div className="vpr-tog-bar">
+                <button type="button" className="vpr-tog-h" aria-expanded={openBrief} onClick={() => setOpenBrief((x) => !x)}>
+                  <Icon n="caret-right" className={cx('vpr-chev', openBrief && 'open')} />
+                  <strong>Studio Info &amp; Agendas</strong>
+                  <span className="vpr-tog-meta">{g.info || g.agendas ? 'Notes added' : 'Click to add brief & weekly agendas'}</span>
+                </button>
+                <InlineCommentPopover type="project" target={g.id} anchor="brief" kind="section" quote="Studio Info & Agendas" label="Studio Info & Agendas" alwaysShow />
+              </div>
               {openBrief && (
-                <div className="vpr-tog-body vpr-notes-grid">
+                <HighlightCommentLayer type="project" target={g.id} anchorPrefix="brief" className="vpr-tog-body vpr-notes-grid">
                   <label>
                     <span>Studio info &amp; campaign brief</span>
                     <textarea className="vt-notes" rows={4} disabled={!!g.closed} placeholder="Key campaign objectives, client expectations, and studio guidelines…" value={infoDraft} onChange={(e) => setInfoDraft(e.target.value)} onBlur={saveNotes} />
@@ -569,7 +604,7 @@ export function ProjectPage({ g, tab: initTab, pageId, openTaskId, onOpenTask })
                     <span>Weekly agendas &amp; milestones</span>
                     <textarea className="vt-notes" rows={4} disabled={!!g.closed} placeholder="Agenda items for client calls, shoot dates, and key milestones…" value={agendasDraft} onChange={(e) => setAgendasDraft(e.target.value)} onBlur={saveNotes} />
                   </label>
-                </div>
+                </HighlightCommentLayer>
               )}
             </section>
 
@@ -635,6 +670,7 @@ export function ProjectPage({ g, tab: initTab, pageId, openTaskId, onOpenTask })
       )}
 
       {creating && <NewTaskDialog initial={{ g: g.id, who: [s.me] }} onClose={() => setCreating(false)} onCreated={(t) => onOpenTask(t.id)} />}
+      {comDrawer && <InlineCommentsDrawer type="project" target={g.id} title={`${g.name} · Comments`} onClose={() => setComDrawer(false)} />}
     </div>
   );
 }

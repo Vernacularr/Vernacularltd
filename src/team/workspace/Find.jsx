@@ -52,7 +52,6 @@ export function Jump({ onClose }) {
   const go = (r) => { onClose(); nav.go(r); };
   const quickActions = [
     { k: 'act:in', label: 'Set status to In', sub: 'Status', do: () => { onClose(); s.status('in', false); s.say('Marked as In'); } },
-    { k: 'act:site', label: 'Set status to On site', sub: 'Status', do: () => { onClose(); s.status('in', true); s.say('Marked as On site'); } },
     { k: 'act:busy', label: 'Set status to In a meeting', sub: 'Status', do: () => { onClose(); s.status('busy', false); s.say('Marked as In a meeting'); } },
     { k: 'act:brk', label: 'Set status to On a break', sub: 'Status', do: () => { onClose(); s.status('brk', false); s.say('Marked as On a break'); } },
     { k: 'act:todo', label: 'Open Activity', sub: 'Workspace', do: () => go({ v: 'act' }) },

@@ -3,6 +3,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { Big, Dialog, Icon, ROLES, Steps, cx, dot, statusText, useStore } from './kit.jsx';
 import { Nav } from './nav.js';
 import { Err, useProblems } from './Group.jsx';
+import { useWsTheme } from './theme.js';
 
 const STAGE = 280;
 const OUT = 640;
@@ -169,6 +170,7 @@ function PhotoEditor({ src, onApply, onClose }) {
 
 export default function Me() {
   const s = useStore(), nav = useContext(Nav), p = s.mine;
+  const { pref: themePref, system: sysTheme, setPref: setTheme } = useWsTheme();
   const groups = s.shared(s.me).filter((g) => !g.auto && !s.joining(g));
   const was = () => ({ name: p.name, job: p.job, phone: p.phone, about: p.about, photo: s.photo(p) || '', roles: Object.fromEntries(groups.map((g) => [g.id, s.role(g, s.me)])) });
   const [f, set] = useState(was), [busy, setBusy] = useState(false), [pic, setPic] = useState('');
@@ -203,6 +205,43 @@ export default function Me() {
         <form id="pf" className="nf" noValidate ref={form} onSubmit={save}>
           <section className="start card"><Big p={p} name={f.name || '?'} photo={f.photo || null} /><div className="ct"><h2 className={cx(!f.name.trim() && 'empty')}>{f.name.trim() || 'Your name'}</h2><p>{f.job.trim() || 'Your job title'}<span className="now"><span className={cx('sq', dot(p))} />{statusText(p)}</span></p></div><Steps /></section>
           <div className="cols"><div>
+            <fieldset className="ws-app-set">
+              <legend>Appearance</legend>
+              <p className="hint">Choose how Vernacular Workspace looks on this device, or match your system automatically.</p>
+              <div className="ws-theme-grid" role="radiogroup" aria-label="Workspace theme">
+                {[
+                  { id: 'light', label: 'Light', desc: 'Warm paper & crisp white' },
+                  { id: 'dark', label: 'Dark', desc: 'Studio obsidian dark' },
+                  { id: 'system', label: 'System', desc: `Matches device (${sysTheme === 'dark' ? 'Dark' : 'Light'})` },
+                ].map((opt) => {
+                  const on = themePref === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      className={cx('ws-theme-card', `is-${opt.id}`, on && 'on')}
+                      onClick={() => setTheme(opt.id)}
+                    >
+                      <span className="ws-theme-prev" aria-hidden="true">
+                        <span className="wtp-rail" />
+                        <span className="wtp-body">
+                          <span className="wtp-bar" />
+                          <span className="wtp-line w1" />
+                          <span className="wtp-line w2" />
+                        </span>
+                      </span>
+                      <span className="ws-theme-meta">
+                        <strong>{opt.label}</strong>
+                        <small>{opt.desc}</small>
+                      </span>
+                      {on && <span className="ws-theme-ck" aria-hidden="true"><Icon n="check" /></span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </fieldset>
             <fieldset><legend>Photo</legend><div className="ph"><label className="btn up"><input type="file" accept="image/*" onChange={(e) => { choose(e.target.files[0]); e.target.value = ''; }} />{f.photo ? 'Change photo' : 'Choose a photo'}</label>{f.photo && <button type="button" className="btn" onClick={() => setEditSrc(rawUrl.current || f.photo)}>Adjust</button>}{f.photo && <button type="button" className="btn" onClick={() => put('photo', '')}>Remove</button>}<span>Crop, zoom and rotate before saving.</span></div><Err>{pic}</Err></fieldset>
             <div className="two even">{field('name', 'Name', 50)}{field('job', 'Job title', 50, { placeholder: 'Designer' })}{field('phone', 'Phone or WhatsApp', 20, { inputMode: 'tel' })}{field('about', 'Come to me for', 60)}</div>
           </div>

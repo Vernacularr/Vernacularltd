@@ -359,18 +359,33 @@ const hqUpd = await as(chris, 'ws_hq_profile_save', { p: { tagline: 'Culture fir
 ok('admin can update HQ intro & contact details', hqUpd.tagline === 'Culture first.' && hqUpd.contact_phone === '+234 800 000 0000', hqUpd);
 const bAdaSpaces = await boot(ada);
 ok('regular teammate still has zero extra spaces until granted', bAdaSpaces.spaces.length === 0, bAdaSpaces.spaces);
-const hrPg = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'hr_legal', title: 'Employee Handbook 2026', html: '<p>Confidential</p>' } });
-ok('hr_legal page hidden from teammates without hr_legal access', !(await as(ada, 'ws_pages_list', { p_scope: 'hr_legal' })).some((x) => x.id === hrPg.id));
-await no('teammate without hr_legal cannot open or write hr_legal page', as(ada, 'ws_page_get', { p_id: hrPg.id }), /not here/);
-await no('teammate without hr_legal cannot create hr_legal page', as(ada, 'ws_page_save', { p_id: null, p: { scope: 'hr_legal', title: 'Test' } }), /do not have access/);
-const req1 = await as(ada, 'ws_access_request', { p_type: 'space', p_key: 'hr_legal', p_note: 'Need onboarding contract template' });
-ok('teammate can request access to restricted space and admins see it', req1.status === 'pending' && (await boot(chris)).access_requests.some((r) => r.id === req1.id && r.who === ada && r.key === 'hr_legal'), req1);
+const hrPg = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'hr', title: 'Employee Handbook 2026', html: '<p>Confidential</p>' } });
+const legalPg = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'legal', title: 'Master Services Agreement', html: '<p>Legal</p>' } });
+ok('HR and Legal are completely separate spaces', hrPg.scope === 'hr' && legalPg.scope === 'legal' && (await boot(chris)).space_catalog.some((x) => x.id === 'hr') && (await boot(chris)).space_catalog.some((x) => x.id === 'legal') && !(await boot(chris)).space_catalog.some((x) => x.id === 'hr_legal'));
+ok('hr page hidden from teammates without hr access', !(await as(ada, 'ws_pages_list', { p_scope: 'hr' })).some((x) => x.id === hrPg.id));
+await no('teammate without hr cannot open or write hr page', as(ada, 'ws_page_get', { p_id: hrPg.id }), /not here/);
+await no('teammate without hr cannot create hr page', as(ada, 'ws_page_save', { p_id: null, p: { scope: 'hr', title: 'Test' } }), /do not have access/);
+const req1 = await as(ada, 'ws_access_request', { p_type: 'space', p_key: 'hr', p_note: 'Need onboarding contract template' });
+ok('teammate can request access to restricted space and admins see it', req1.status === 'pending' && (await boot(chris)).access_requests.some((r) => r.id === req1.id && r.who === ada && r.key === 'hr'), req1);
 await no('non-admin cannot approve access request', as(ada, 'ws_access_resolve', { p_id: req1.id, p_approve: true }), /Only admins/);
 const res1 = await as(chris, 'ws_access_resolve', { p_id: req1.id, p_approve: true });
-ok('admin approval immediately grants space access & unlocks pages', res1.approved === true && (await boot(ada)).spaces.includes('hr_legal') && (await as(ada, 'ws_pages_list', { p_scope: 'hr_legal' })).some((x) => x.id === hrPg.id), res1);
-await as(chris, 'ws_space_access_set', { p_email: ada, p_space: 'hr_legal', p_allow: false });
-ok('admin can revoke space access live via ws_space_access_set', !(await boot(ada)).spaces.includes('hr_legal') && !(await as(ada, 'ws_pages_list', { p_scope: 'hr_legal' })).some((x) => x.id === hrPg.id));
+ok('admin approval immediately grants HR access without unlocking Legal', res1.approved === true && (await boot(ada)).spaces.includes('hr') && !(await boot(ada)).spaces.includes('legal') && (await as(ada, 'ws_pages_list', { p_scope: 'hr' })).some((x) => x.id === hrPg.id) && !(await as(ada, 'ws_pages_list', { p_scope: 'legal' })).some((x) => x.id === legalPg.id), res1);
+await as(chris, 'ws_space_access_set', { p_email: ada, p_space: 'hr', p_allow: false });
+ok('admin can revoke space access live via ws_space_access_set', !(await boot(ada)).spaces.includes('hr') && !(await as(ada, 'ws_pages_list', { p_scope: 'hr' })).some((x) => x.id === hrPg.id));
 await as(chris, 'ws_page_delete', { p_id: hrPg.id });
+await as(chris, 'ws_page_delete', { p_id: legalPg.id });
+await no('non-admin cannot create studio spaces', as(ada, 'ws_space_create', { p_label: 'Secret Lab' }), /Only admins/);
+const newSp = await as(chris, 'ws_space_create', { p_label: 'Finance Ops', p_desc: 'Budgets & vendor playbooks', p_accent: '#07A11C' });
+ok('admin can create a new custom studio space', newSp.id === 'finance_ops' && (await boot(chris)).space_catalog.some((x) => x.id === 'finance_ops'));
+const finPg = await as(chris, 'ws_page_save', { p_id: null, p: { scope: newSp.scope, title: 'Q1 Budget Guide' } });
+ok('admin can create docs inside the newly created custom space', finPg.scope === 'finance_ops');
+await no('non-admin without access cannot read docs in the new custom space', as(ada, 'ws_page_get', { p_id: finPg.id }), /not here/);
+await as(chris, 'ws_space_access_set', { p_email: ada, p_space: newSp.id, p_allow: true });
+ok('admin can grant access to the custom space and teammate sees its docs', (await as(ada, 'ws_pages_list', { p_scope: newSp.scope })).some((x) => x.id === finPg.id));
+await no('core studio spaces cannot be deleted', as(chris, 'ws_space_delete', { p_id: 'projects' }), /Core workspace spaces/);
+await no('non-admin cannot delete studio spaces', as(ada, 'ws_space_delete', { p_id: newSp.id }), /Only admins/);
+await as(chris, 'ws_space_delete', { p_id: newSp.id });
+ok('admin can delete a custom studio space cleanly', !(await boot(chris)).space_catalog.some((x) => x.id === newSp.id) && !(await boot(ada)).spaces.includes(newSp.id));
 
 // ── Custom Databases (Inline & Full-Page) + Row-as-Page Engine
 const dbHost = await as(chris, 'ws_page_save', { p_id: null, p: { scope: 'playbook', title: 'Q4 Campaign Hub', html: '<p>Hub</p>' } });
@@ -479,6 +494,116 @@ await as(chris, 'ws_task_delete', { p_id: tLow.id });
 await as(chris, 'ws_task_delete', { p_id: tHigh.id });
 await as(chris, 'ws_task_delete', { p_id: tPar.id });
 
+// ── Chat message reminders (Remind me alone & Remind us)
+const rMsg = await say(chris, rev, 'Let us review the Revvo launch deck tomorrow morning');
+const rAlone = await as(chris, 'ws_message_remind', {
+  p_message: rMsg.id,
+  p_remind_at: new Date(Date.now() + 3600e3).toISOString(),
+  p_label: 'In 1 hour',
+});
+ok('message remind defaults to Just me (1 row for caller)', Array.isArray(rAlone) && rAlone.length === 1 && rAlone[0].to === chris);
+ok('boot includes upcoming message reminders', (await boot(chris)).msg_reminders.some((r) => r.id === rAlone[0].id));
+ok('other teammates do NOT see a Just-me reminder', !(await boot(samuel)).msg_reminders.some((r) => r.id === rAlone[0].id));
+const rUs = await as(chris, 'ws_message_remind', {
+  p_message: rMsg.id,
+  p_remind_at: new Date(Date.now() - 60e3).toISOString(),
+  p_recipients: [chris, samuel],
+  p_label: 'Team follow-up',
+  p_note: 'Check Revvo launch deck together',
+});
+ok('Remind us creates reminders for both selected teammates', Array.isArray(rUs) && rUs.length === 2 && rUs.some((r) => r.to === chris) && rUs.some((r) => r.to === samuel));
+ok('teammate included in Remind us sees the scheduled reminder', (await as(samuel, 'ws_message_reminders_list', { p_group: rev })).some((r) => r.m === rMsg.id && r.to === samuel));
+await no('someone outside the group cannot set a reminder on its message', as(ife, 'ws_message_remind', { p_message: rMsg.id, p_remind_at: new Date(Date.now() + 3600e3).toISOString() }), /not here any more/);
+const msgRemMark = (await q('select max(id) i from realtime.messages'))[0].i;
+await q('select public.ws_tick()');
+const msgRemPings = await q("select topic, payload from realtime.messages where id > $1 and event = 'reminder_ping'", [msgRemMark]);
+ok('ws_tick fires realtime reminder_ping for due chat message reminders to both recipients', msgRemPings.some((p) => p.topic === `ws:${chris}` && p.payload.kind === 'message' && p.payload.m === rMsg.id) && msgRemPings.some((p) => p.topic === `ws:${samuel}` && p.payload.kind === 'message' && p.payload.m === rMsg.id), msgRemPings);
+const msgRemMailJobs = await q('select public.ws_job_reminder_mail() as out');
+ok('ws_job_reminder_mail queues email/push delivery for fired chat message reminders', Array.isArray(msgRemMailJobs[0].out) && msgRemMailJobs[0].out.some((x) => x.kind === 'message' && x.m === rMsg.id && x.to === samuel));
+await as(chris, 'ws_reminder_delete', { p_id: rAlone[0].id });
+ok('cancelling a message reminder removes it cleanly', !(await as(chris, 'ws_message_reminders_list', { p_group: rev })).some((r) => r.id === rAlone[0].id));
+
+// ── Multi-format Project Docs (Page, Database, Uploaded File, Attached Link)
+const pFileDoc = await as(chris, 'ws_page_save', {
+  p_id: null,
+  p: {
+    g: rev,
+    scope: 'project',
+    kind: 'file',
+    title: 'Revvo Launch Brief.pdf',
+    props: { file: { path: `${rev}/test-brief/Revvo-Launch-Brief.pdf`, name: 'Revvo Launch Brief.pdf', kind: 'pdf', size: 245000 } },
+  },
+});
+ok('project supports uploaded file docs with kind=file', pFileDoc.kind === 'file' && pFileDoc.props?.file?.kind === 'pdf');
+await no('project file doc rejects storage paths from another group', as(chris, 'ws_page_save', {
+  p_id: null,
+  p: { g: rev, scope: 'project', kind: 'file', title: 'Sneaky.pdf', props: { file: { path: `${gen}/x/Sneaky.pdf`, name: 'Sneaky.pdf', kind: 'pdf' } } },
+}), /does not belong to this project/);
+const pLinkDoc = await as(chris, 'ws_page_save', {
+  p_id: null,
+  p: {
+    g: rev,
+    scope: 'project',
+    kind: 'link',
+    title: 'Creator Shoot Sheet',
+    props: { link: { url: 'https://docs.google.com/spreadsheets/d/abc123/edit', name: 'Creator Shoot Sheet', ext: 'Google Sheet', kind: 'sheet', embed: 'https://docs.google.com/spreadsheets/d/abc123/preview' } },
+  },
+});
+ok('project supports attached link docs with kind=link', pLinkDoc.kind === 'link' && pLinkDoc.props?.link?.ext === 'Google Sheet');
+await no('link doc requires a valid http(s) URL', as(chris, 'ws_page_save', {
+  p_id: null,
+  p: { g: rev, scope: 'project', kind: 'link', title: 'Bad link', props: { link: { url: 'javascript:alert(1)', name: 'Bad' } } },
+}), /valid link/);
+await as(chris, 'ws_page_delete', { p_id: pFileDoc.id });
+await as(chris, 'ws_page_delete', { p_id: pLinkDoc.id });
+
+// ── Office sync: every task or subtask tagged Responsible OR Informed syncs immediately
+const offMark = (await q('select max(id) i from realtime.messages'))[0].i;
+const infProjTask = await as(chris, 'ws_task_save', { p_id: null, p: { title: 'Review Revvo cutdown', g: rev, who: [chris], inf: [samuel] } });
+ok('informed teammate immediately sees project task in their Office list', (await as(samuel, 'ws_tasks_list', {})).some((t) => t.id === infProjTask.id && t.inf.includes(samuel)));
+const infPings = await q("select topic, event, payload from realtime.messages where id > $1 and topic = $2", [offMark, `ws:${samuel}`]);
+ok('informed teammate receives realtime task sync and task_ping', infPings.some((m) => m.event === 'task' && m.payload.id === infProjTask.id) && infPings.some((m) => m.event === 'task_ping' && m.payload.kind === 'informed' && m.payload.id === infProjTask.id));
+const otherParent = await as(chris, 'ws_task_save', { p_id: null, p: { title: 'Parent owned by Chris', g: rev, who: [chris] } });
+const samSub = await as(chris, 'ws_task_save', { p_id: null, p: { title: 'Samuel subtask part', p: otherParent.id, g: rev, who: [samuel] } });
+ok('subtask tagged to teammate immediately syncs into their Office list even when parent is owned by someone else', (await as(samuel, 'ws_tasks_list', {})).some((t) => t.id === samSub.id && t.p === otherParent.id));
+await as(chris, 'ws_task_delete', { p_id: infProjTask.id });
+await as(chris, 'ws_task_delete', { p_id: otherParent.id });
+
+// ── Universal Notion-style inline comments (Docs highlight, Project checklists/about, Vernacular HQ)
+const hlMark = (await q('select max(id) i from realtime.messages'))[0].i;
+const chkCom = await as(chris, 'ws_inline_comment_add', {
+  p_type: 'project',
+  p_target: rev,
+  p_body: `@[${samuel}] Why is this checklist item still pending?`,
+  p_anchor: 'check:c1',
+  p_kind: 'checklist',
+  p_quote: 'Confirm client brief & creative direction',
+});
+ok('checklist inline comment saves with quote and anchor', chkCom.kind === 'checklist' && chkCom.anchor === 'check:c1' && chkCom.quote.includes('client brief'));
+const hlPings = await q("select topic, event, payload from realtime.messages where id > $1 and topic = $2", [hlMark, `ws:${samuel}`]);
+ok('mentioning a teammate in an inline comment fires realtime inline_ping', hlPings.some((m) => m.event === 'inline_ping' && m.payload.type === 'project' && m.payload.target === rev));
+const chkRep = await as(samuel, 'ws_inline_comment_add', {
+  p_type: 'project',
+  p_target: rev,
+  p_body: 'Client sends final approval at 2pm!',
+  p_parent: chkCom.id,
+});
+ok('teammate can reply in the same inline comment thread', chkRep.p === chkCom.id && chkRep.anchor === 'check:c1');
+const resolvedChk = await as(chris, 'ws_inline_comment_resolve', { p_id: chkCom.id, p_resolved: true });
+ok('inline comment thread can be resolved cleanly', !!resolvedChk.resolved);
+const hqCom = await as(samuel, 'ws_inline_comment_add', {
+  p_type: 'hq',
+  p_target: 'hq',
+  p_body: `@[${chris}] Love this phrasing on Find it`,
+  p_anchor: 'hq_manifesto',
+  p_kind: 'text',
+  p_quote: 'find the right words and visuals',
+});
+ok('HQ About/Manifesto supports highlight comments for everyone', (await as(chris, 'ws_inline_comments_list', { p_type: 'hq', p_target: 'hq' })).some((c) => c.id === hqCom.id));
+await no('non-member cannot comment on a private project', as(ife, 'ws_inline_comment_add', { p_type: 'project', p_target: rev, p_body: 'Sneaking in' }), /do not have access/);
+await as(chris, 'ws_inline_comment_delete', { p_id: chkCom.id });
+await as(samuel, 'ws_inline_comment_delete', { p_id: hqCom.id });
+
 // ── switched off and on under Team access
 const set = (e, on) => q('update team_access set can_workspace=$2 where email=$1', [e, on]);
 const asPerson = (who, sql, topic) => db.transaction(async (t) => {
@@ -519,6 +644,269 @@ await set(chris, false);
 await no('an admin needs the tick too', boot(chris), /do not have access/);
 await set(chris, true);
 await no('the access list is closed to the browser', asPerson(chris, 'select * from ws_team'), /permission denied/);
+
+// ── Goal Tracker: Vernacular 2027 Company Goals, Assigned Goals (locked targets) & Private Personal Goals
+await no('only CEO/admin can create Vernacular 2027 company goals (teammate blocked)',
+  as(tunde, 'ws_goal_save', { p: { kind: 'company', cycle: '2027', title: 'Unauthorized company goal' } }),
+  /Only the CEO or workspace admins/);
+await no('line manager cannot create top-level company goals',
+  as(ife, 'ws_goal_save', { p: { kind: 'company', cycle: '2027', title: 'Manager company goal' } }),
+  /Only the CEO or workspace admins/);
+const coGoal = await as(chris, 'ws_goal_save', {
+  p: {
+    kind: 'company',
+    cycle: '2027',
+    title: 'Grow Vernacular Studio revenue to ₦250M',
+    desc: 'Annual company-wide growth north star for 2027.',
+    metric_type: 'currency',
+    target: 250000000,
+    unit: '₦',
+    due: '2027-12-31',
+  },
+});
+ok('CEO sets Vernacular 2027 company goal with default monthly cadence',
+  coGoal.kind === 'company' && coGoal.cycle === '2027' && coGoal.cadence === 'monthly' && !!coGoal.next_checkin);
+ok('every teammate can see Vernacular 2027 company goals',
+  (await as(tunde, 'ws_goals_list', { p_cycle: '2027' })).some((g) => g.id === coGoal.id)
+  && (await as(samuel, 'ws_goals_list', { p_cycle: '2027' })).some((g) => g.id === coGoal.id));
+await no('teammate cannot edit Vernacular 2027 company goal',
+  as(tunde, 'ws_goal_save', { p_id: coGoal.id, p: { current: 100000000 } }),
+  /do not have permission/);
+
+await no('regular teammate cannot assign a goal to another teammate',
+  as(tunde, 'ws_goal_save', { p: { kind: 'assigned', owner: samuel, title: 'Unauthorized assign' } }),
+  /Only the CEO, admins, or line managers/);
+const goalPingMark = (await q('select max(id) i from realtime.messages'))[0].i;
+const asgGoal = await as(ife, 'ws_goal_save', {
+  p: {
+    kind: 'assigned',
+    cycle: '2027',
+    owner: tunde,
+    parent: coGoal.id,
+    title: 'Close 10 retained Chorus brand accounts',
+    desc: 'Build repeatable inbound & outbound Chorus retainers.',
+    metric_type: 'number',
+    target: 10,
+    unit: 'accounts',
+    due: '2027-09-30',
+    cadence: 'biweekly',
+    milestones: [{ title: 'Publish 2027 Chorus deck' }, { title: 'Close first 5 retainers' }],
+  },
+});
+ok('line manager assigns goal linked to Vernacular 2027 with custom cadence & milestones',
+  asgGoal.kind === 'assigned' && asgGoal.owner === tunde && asgGoal.assigned_by === ife
+  && asgGoal.parent === coGoal.id && asgGoal.cadence === 'biweekly' && asgGoal.milestones.length === 2);
+ok('assignee gets realtime goal_ping notification on assignment',
+  (await q('select 1 from realtime.messages where id > $1 and topic = $2 and event = $3', [goalPingMark, `ws:${tunde}`, 'goal_ping'])).length >= 1);
+ok('CEO/admin sees manager-assigned goal across the company',
+  (await as(chris, 'ws_goals_list', { p_cycle: '2027' })).some((g) => g.id === asgGoal.id));
+ok('assigner and assignee both see the assigned goal',
+  (await as(ife, 'ws_goals_list', { p_cycle: '2027' })).some((g) => g.id === asgGoal.id)
+  && (await as(tunde, 'ws_goals_list', { p_cycle: '2027' })).some((g) => g.id === asgGoal.id));
+ok('peer cannot see another teammate assigned goal in list or company roll-up',
+  !(await as(samuel, 'ws_goals_list', { p_cycle: '2027' })).some((g) => g.id === asgGoal.id)
+  && !(await as(samuel, 'ws_goal_get', { p_id: coGoal.id })).aligned.some((g) => g.id === asgGoal.id));
+ok('CEO sees aligned team goal under Vernacular 2027 company goal',
+  (await as(chris, 'ws_goal_get', { p_id: coGoal.id })).aligned.some((g) => g.id === asgGoal.id));
+await no('peer cannot open another teammate assigned goal directly',
+  as(samuel, 'ws_goal_get', { p_id: asgGoal.id }), /Goal not found/);
+
+// Teammate can update progress, tick milestones & post check-ins — CANNOT change locked target fields
+await no('assignee cannot change locked goal title',
+  as(tunde, 'ws_goal_save', { p_id: asgGoal.id, p: { title: 'Make it easier' } }), /Target details are locked/);
+await no('assignee cannot change locked target number',
+  as(tunde, 'ws_goal_save', { p_id: asgGoal.id, p: { target: 2 } }), /Target details are locked/);
+await no('assignee cannot change locked due date',
+  as(tunde, 'ws_goal_save', { p_id: asgGoal.id, p: { due: '2028-12-31' } }), /Target details are locked/);
+await no('assignee cannot add or rename milestones on locked goal',
+  as(tunde, 'ws_goal_save', { p_id: asgGoal.id, p: { milestones: [...asgGoal.milestones, { title: 'Extra' }] } }), /Only your upline or CEO/);
+await no('assignee cannot delete assigned goal',
+  as(tunde, 'ws_goal_delete', { p_id: asgGoal.id }), /Only the person who set this goal/);
+
+const tickedMs = asgGoal.milestones.map((m, i) => (i === 0 ? { ...m, done: true } : m));
+const progUpd = await as(tunde, 'ws_goal_save', { p_id: asgGoal.id, p: { current: 3, status: 'on_track', milestones: tickedMs } });
+ok('assignee can update progress and tick existing milestones',
+  Number(progUpd.current) === 3 && progUpd.milestones[0].done === true && progUpd.milestones[1].done === false);
+const chkPingMark = (await q('select max(id) i from realtime.messages'))[0].i;
+const chkRes = await as(tunde, 'ws_goal_checkin', {
+  p_goal: asgGoal.id,
+  p_status: 'on_track',
+  p_value: 4,
+  p_note: `Signed 4th retainer this week @[${ife}]`,
+});
+ok('assignee can post check-in updating progress & logging history',
+  Number(chkRes.goal.current) === 4 && Number(chkRes.checkin.prev) === 3 && Number(chkRes.checkin.val) === 4);
+ok('check-in pings assigner in realtime',
+  (await q('select 1 from realtime.messages where id > $1 and topic = $2 and event = $3', [chkPingMark, `ws:${ife}`, 'goal_ping'])).length >= 1);
+
+// Upline & CEO CAN edit locked target details
+const uplineEdit = await as(ife, 'ws_goal_save', { p_id: asgGoal.id, p: { target: 12, due: '2027-10-31', cadence: 'monthly' } });
+ok('assigner (upline) can update locked target number, due date & cadence',
+  Number(uplineEdit.target) === 12 && uplineEdit.due === '2027-10-31' && uplineEdit.cadence === 'monthly');
+const ceoEdit = await as(chris, 'ws_goal_save', { p_id: asgGoal.id, p: { title: 'Close 12 retained Chorus brand accounts' } });
+ok('CEO/admin can also edit assigned goal target title', ceoEdit.title === 'Close 12 retained Chorus brand accounts');
+
+// Personal goals are 100% strictly private — even CEO/Admin & uplines cannot see or touch them
+const privGoal = await as(tunde, 'ws_goal_save', {
+  p: {
+    kind: 'personal',
+    cycle: '2027',
+    title: 'Save for personal creative residency',
+    desc: 'Strictly private goal.',
+    target: 100,
+    due: '2027-12-01',
+  },
+});
+ok('teammate creates strictly private personal goal with default monthly cadence',
+  privGoal.kind === 'personal' && privGoal.owner === tunde && privGoal.cadence === 'monthly' && privGoal.can_edit_target === true);
+ok('CEO/admin CANNOT see another teammate personal goal',
+  !(await as(chris, 'ws_goals_list', { p_cycle: '2027' })).some((g) => g.id === privGoal.id));
+ok('line manager CANNOT see another teammate personal goal',
+  !(await as(ife, 'ws_goals_list', { p_cycle: '2027' })).some((g) => g.id === privGoal.id));
+await no('CEO/admin CANNOT open teammate personal goal directly',
+  as(chris, 'ws_goal_get', { p_id: privGoal.id }), /Goal not found/);
+await no('CEO/admin CANNOT read inline comments on teammate personal goal',
+  as(chris, 'ws_inline_comments_list', { p_type: 'goal', p_target: privGoal.id }), /do not have access/);
+const privCom = await as(tunde, 'ws_inline_comment_add', {
+  p_type: 'goal', p_target: privGoal.id, p_body: `Private note mentioning @[${chris}]`, p_anchor: 'goal_desc_1', p_kind: 'text', p_quote: 'Strictly private',
+});
+ok('owner can add inline comments on their personal goal', privCom.type === 'goal' && privCom.target === privGoal.id);
+const privEdit = await as(tunde, 'ws_goal_save', { p_id: privGoal.id, p: { title: 'Creative residency 2027', current: 25 } });
+ok('owner has full edit control on their personal goal', privEdit.title === 'Creative residency 2027' && Number(privEdit.current) === 25);
+await as(tunde, 'ws_goal_delete', { p_id: privGoal.id });
+ok('owner can delete their personal goal cleanly', !(await as(tunde, 'ws_goals_list', { p_cycle: '2027' })).some((g) => g.id === privGoal.id));
+
+// ── Universal Highlight-to-Comment on Chat Messages & Tasks + Universal @Remind Anywhere
+const hlMsg = await say(chris, gen, 'Confirm final Lagos shoot locations before Friday 4pm');
+const hlMsgPingMark = (await q('select max(id) i from realtime.messages'))[0].i;
+const msgHl = await as(tunde, 'ws_inline_comment_add', {
+  p_type: 'message',
+  p_target: hlMsg.id,
+  p_body: `Checking Lekki studio availability @[${chris}]`,
+  p_anchor: 'hl_msg_1',
+  p_kind: 'text',
+  p_quote: 'final Lagos shoot locations',
+});
+ok('teammate can highlight and comment on any chat message', msgHl.type === 'message' && msgHl.target === hlMsg.id && msgHl.quote === 'final Lagos shoot locations');
+ok('group inline comments endpoint returns message highlight comments',
+  (await as(chris, 'ws_inline_comments_group', { p_group: gen })).some((c) => c.id === msgHl.id));
+ok('tagging someone inside a chat highlight comment pings them in realtime',
+  (await q('select 1 from realtime.messages where id > $1 and topic = $2 and event = $3', [hlMsgPingMark, `ws:${chris}`, 'inline_ping'])).length >= 1);
+
+const noteRem = await as(tunde, 'ws_remind_create', {
+  p_remind_at: new Date(Date.now() - 5000).toISOString(),
+  p_recipients: [tunde, chris],
+  p_label: 'Follow up on shoot locations',
+  p_note: 'Confirm Lekki studio booking',
+  p_target_type: 'hq',
+  p_target_id: 'hq',
+});
+ok('universal @Remind creates reminder for self and tagged teammates from anywhere',
+  Array.isArray(noteRem) && noteRem.length === 2 && noteRem.every((r) => r.kind === 'note'));
+const noteRemMark = (await q('select max(id) i from realtime.messages'))[0].i;
+await db.exec('select public.ws_tick()');
+ok('ws_tick fires universal note reminders via realtime ping',
+  (await q('select 1 from realtime.messages where id > $1 and topic = $2 and event = $3', [noteRemMark, `ws:${tunde}`, 'reminder_ping'])).length >= 1
+  && (await q('select 1 from realtime.messages where id > $1 and topic = $2 and event = $3', [noteRemMark, `ws:${chris}`, 'reminder_ping'])).length >= 1);
+const noteRemMails = await db.query('select public.ws_job_reminder_mail() as out');
+ok('universal note reminders also queue for email delivery',
+  noteRemMails.rows[0].out.some((m) => m.kind === 'note' && m.note === 'Confirm Lekki studio booking'));
+
+// ── 5-Minute Unseen @Mention Email Fallback (Workspace immediate ping -> Email after 5 min if unseen)
+const mpMark = (await q('select max(id) i from realtime.messages'))[0].i;
+const mp1 = await as(chris, 'ws_mention_ping', {
+  p_to: tunde, p_type: 'hq', p_target: 'hq', p_title: 'Vernacular HQ', p_text: 'Check the Q1 announcement @Tunde Adeyemi',
+});
+ok('clicking someone in @ menu immediately notifies them in Workspace',
+  !!mp1?.id && (await q('select 1 from realtime.messages where id > $1 and topic = $2 and event = $3', [mpMark, `ws:${tunde}`, 'mention_ping'])).length >= 1);
+ok('brand-new @mention is NOT emailed immediately (waits 5 minutes)',
+  !(await q('select 1 from ws_mention_mail_waiting where id = $1', [mp1.id])).length);
+// Mark mp1 seen before 5 minutes -> must NEVER be emailed
+await as(tunde, 'ws_mention_seen', { p_id: mp1.id });
+await q("update ws_mention_alerts set created_at = now() - interval '6 minutes' where id = $1", [mp1.id]);
+ok('seen @mention is NEVER emailed even after 5 minutes',
+  !(await q('select 1 from ws_mention_mail_waiting where id = $1', [mp1.id])).length);
+// Unseen @mention aged > 5 minutes -> queued for email
+const mp2 = await as(chris, 'ws_mention_ping', {
+  p_to: ife, p_type: 'hq', p_target: 'hq', p_title: 'Vernacular HQ', p_text: 'Please approve the studio deck @Ifeoma Nwosu',
+});
+await q("update ws_mention_alerts set created_at = now() - interval '6 minutes' where id = $1", [mp2.id]);
+ok('unseen @mention after 5 minutes enters ws_mention_mail_waiting',
+  (await q('select 1 from ws_mention_mail_waiting where id = $1', [mp2.id])).length === 1);
+const mentionMails = (await q('select public.ws_job_mention_mail() as out'))[0].out;
+ok('ws_job_mention_mail hands over unseen @mention for Resend email and marks emailed',
+  mentionMails.some((m) => m.id === mp2.id && m.to === ife && m.title === 'Vernacular HQ')
+  && (await q('select 1 from ws_mention_mail_waiting where id = $1', [mp2.id])).length === 0);
+
+// ── Scheduled Hollers (ahead of time, meeting links & lobby join)
+const shStart = new Date(Date.now() + 2 * 3600e3).toISOString();
+const sh = await as(chris, 'ws_holler_schedule_save', {
+  p: {
+    title: 'Q1 Campaign Kickoff',
+    notes: 'Review storyboard & creator shortlist.',
+    starts_at: shStart,
+    duration_mins: 45,
+    invitees: [ife, tunde],
+    open_to_team: true,
+  },
+});
+ok('scheduled Holler creates shareable code and backing room hidden from chat sidebar',
+  sh.code?.startsWith('vern-') && sh.title === 'Q1 Campaign Kickoff' && sh.duration_mins === 45
+  && !(await boot(chris)).groups.some((g) => g.id === sh.g));
+ok('scheduled Holler appears in ws_hollers_scheduled_list',
+  (await as(tunde, 'ws_hollers_scheduled_list')).some((h) => h.id === sh.id));
+ok('scheduled Holler queues a 10-minute-before reminder',
+  (await q("select 1 from ws_reminders where kind = 'note' and target_type = 'holler' and target_id = $1 and recipient = $2", [sh.code, ife])).length === 1);
+const shJoin = await as(samuel, 'ws_holler_schedule_join', { p_code: sh.code });
+ok('open-to-team teammate can join scheduled Holler via code and gets room group',
+  shJoin.holler.id === sh.id && shJoin.group.id === sh.g && shJoin.group.kind === 'holler');
+await as(chris, 'ws_holler_schedule_cal_link', { p_id: sh.id, p_event_id: 'gcal_ev_123' });
+ok('host can store Google Calendar event ID on scheduled Holler',
+  (await as(chris, 'ws_hollers_scheduled_list')).find((h) => h.id === sh.id)?.calendar_event_id === 'gcal_ev_123');
+await no('non-host cannot cancel another person scheduled Holler',
+  as(samuel, 'ws_holler_schedule_cancel', { p_id: sh.id }), /Only the host or an admin/);
+await as(chris, 'ws_holler_schedule_cancel', { p_id: sh.id });
+ok('host can cancel scheduled Holler cleanly',
+  !(await as(tunde, 'ws_hollers_scheduled_list')).some((h) => h.id === sh.id));
+
+// ── Integrations & live .ics feed (never leaks tokens to browser)
+const intRes = await as(chris, 'ws_integrations_list');
+ok('integrations list auto-provisions personal ical_token without leaking OAuth tokens',
+  intRes.ical_token?.length >= 20 && !JSON.stringify(intRes).includes('"tokens"'));
+await q("select public.ws_job_oauth_save($1, 'google_calendar', 'chris@vernacularltd.com', array['calendar.events'], '{\"access_token\":\"secret_tok\"}'::jsonb)", [chris]);
+ok('ws_integrations_list NEVER returns OAuth access tokens to the browser',
+  !JSON.stringify(await as(chris, 'ws_integrations_list')).includes('secret_tok'));
+await no('non-admin cannot configure workspace-wide webhooks',
+  as(tunde, 'ws_integration_save', { p_provider: 'zapier', p_config: { url: 'https://hooks.zapier.com/x' }, p_workspace: true }), /Only admins/);
+await as(chris, 'ws_integration_save', { p_provider: 'zapier', p_config: { url: 'https://hooks.zapier.com/x', events: ['task.created'] }, p_label: 'Zapier', p_workspace: true });
+ok('admin saves workspace-wide Zapier webhook',
+  (await as(tunde, 'ws_integrations_list')).workspace.some((w) => w.provider === 'zapier' && w.status === 'connected'));
+const sh2 = await as(chris, 'ws_holler_schedule_save', {
+  p: { title: 'Calendar Sync Check', starts_at: new Date(Date.now() + 3 * 3600e3).toISOString(), duration_mins: 30, invitees: [tunde], open_to_team: true },
+});
+const icsData = (await q('select public.ws_job_ics_feed($1) as f', [intRes.ical_token]))[0].f;
+ok('ws_job_ics_feed returns upcoming Holler for personal calendar subscription',
+  icsData?.email === chris && icsData.hollers.some((h) => h.id === sh2.id));
+
+// ── 3-Tier Group Notifications: untagged group messages NEVER mail individually; 5+ aged >= 2h trigger digest
+const digestGrp = await as(chris, 'ws_group_save', { p_id: null, p: { name: 'Digest Crew', client: 'Internal', services: ['Chorus'], who: [chris, tunde], role: 'Lead' } });
+await q("update ws_members set last_read = now() - interval '4 hours', last_digest_at = null where group_id = $1 and email = $2", [digestGrp, tunde]);
+await q("update ws_people set status = 'off' where email = $1", [tunde]);
+const singleMsg = await say(chris, digestGrp, 'Quick casual update without any tag');
+await q("update ws_alerts set created_at = now() - interval '35 minutes' where message_id = $1", [singleMsg.id]);
+ok('single untagged group message does NOT enter ws_mail_waiting',
+  !(await q('select 1 from ws_mail_waiting where message_id = $1 and email = $2', [singleMsg.id, tunde])).length);
+// Add 4 more untagged messages (5 total) and backdate oldest > 2 hours
+for (let k = 2; k <= 5; k++) {
+  await say(chris, digestGrp, `Group chatter number ${k}`);
+}
+await q("update ws_messages set created_at = now() - interval '2 hours 15 minutes' where group_id = $1", [digestGrp]);
+ok('5+ unread untagged group messages aged >= 2h trigger ws_group_digest_waiting',
+  (await q('select msg_count from ws_group_digest_waiting where group_id = $1 and email = $2', [digestGrp, tunde]))[0]?.msg_count >= 5);
+const digests = (await q('select public.ws_job_group_digest() as out'))[0].out;
+ok('ws_job_group_digest returns group catch-up payload with previews and suppresses repeats',
+  digests.some((d) => d.g === digestGrp && d.to === tunde && d.count >= 5 && d.preview.length === 3)
+  && (await q('select public.ws_job_group_digest() as out'))[0].out.length === 0);
 
 // ── leaving the team
 await q('update team_access set is_line_manager=false where email=$1', [ife]);

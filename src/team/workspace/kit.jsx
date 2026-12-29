@@ -68,7 +68,7 @@ export function statusText(p) {
   if (p.back) return p.back === 'Not today' ? 'Not back today' : `Back by ${p.back}`;
   if (p.status === 'busy') return 'In a meeting';
   if (p.status === 'brk') return 'On a break';
-  if (p.status === 'in') return `${p.site ? 'On site' : 'In'} since ${clock(p.day || p.since)}`;
+  if (p.status === 'in') return `In since ${clock(p.day || p.since)}`;
   return p.day && iso(p.day) === iso() ? 'Finished for today' : 'Not in';
 }
 
@@ -93,7 +93,7 @@ export function Big({ p, name = p.name, photo, className }) {
   return <span className={cx('big', className)} aria-hidden="true" style={{ '--c': c, '--t': t, ...(pic && { backgroundImage: `url(${pic})` }) }}>{pic ? '' : letters(name)}</span>;
 }
 
-// ── message text: tags, links, /team cards, and @all ──
+// ── message text: tags, links, /team cards, @all, and readable clickable comment highlights ──
 const TOKENS = /@\[([^\]\s]+)\]|(^|\s)(@all)\b|(https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]’'])/g;
 const TEAM_AREA = { requests: 'Payment request', invoices: 'Invoice', insights: 'Article', links: 'Links', people: 'Team access', activity: 'Activity' };
 function teamLinkLabel(raw) {
@@ -106,17 +106,84 @@ function teamLinkLabel(raw) {
     return TEAM_AREA[v] || (u.searchParams.get('id') ? 'Enquiry' : 'Team dashboard');
   } catch { return null; }
 }
-export function Rich({ x, links = true }) {
+
+function paintHighlights(segment, highlights, onHighlightClick, keyPrefix = 'hl') {
+  if (!segment || !highlights?.length) return segment;
+  const active = highlights.filter((h) => h && !h.resolved && (h.quote || '').trim().length >= 2);
+  if (!active.length) return segment;
+  const lower = segment.toLowerCase();
+  const spans = [];
+  for (const h of active) {
+    const needle = h.quote.trim().toLowerCase();
+    let idx = lower.indexOf(needle);
+    while (idx >= 0) {
+      const end = idx + needle.length;
+      if (!spans.some((sp) => idx < sp.end && end > sp.start)) {
+        spans.push({ start: idx, end, h });
+      }
+      idx = lower.indexOf(needle, end);
+    }
+  }
+  if (!spans.length) return segment;
+  spans.sort((a, b) => a.start - b.start);
+  const parts = [];
+  let cur = 0;
+  spans.forEach((sp, k) => {
+    if (sp.start > cur) parts.push(segment.slice(cur, sp.start));
+    const piece = segment.slice(sp.start, sp.end);
+    parts.push(
+      <mark
+        key={`${keyPrefix}-${k}`}
+        className="vp-cm-hl"
+        data-cm-anchor={sp.h.anchor || ''}
+        role={onHighlightClick ? 'button' : undefined}
+        tabIndex={onHighlightClick ? 0 : undefined}
+        title="Click to view comment"
+        onClick={onHighlightClick ? (e) => { e.stopPropagation(); onHighlightClick(sp.h); } : undefined}
+        onKeyDown={onHighlightClick ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onHighlightClick(sp.h); } } : undefined}
+      >
+        {piece}
+      </mark>,
+    );
+    cur = sp.end;
+  });
+  if (cur < segment.length) parts.push(segment.slice(cur));
+  return parts;
+}
+
+export function HighlightedText({ text, threads = [], onSelect }) {
+  if (!text) return null;
+  const open = (threads || []).filter((th) => !th.resolved && th.quote);
+  if (!open.length) return text;
+  return paintHighlights(text, open, onSelect, 'ht');
+}
+
+export function Rich({ x, links = true, highlights = [], onHighlightClick }) {
   const s = useStore();
+  const raw = String(x || '');
+  // Normalize any plain @Full Name mentions into @[email] for display so active tags ALWAYS render orange
+  const people = Object.values(s.people).sort((a, b) => b.name.length - a.name.length);
+  const text = raw.includes('@') && !raw.includes('@[')
+    ? people.reduce((t, p) => {
+      if (!p?.name || !p?.e) return t;
+      const escName = p.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return t.replace(new RegExp(`@${escName}(?![\\p{L}\\p{M}])`, 'gu'), () => `@[${p.e}]`);
+    }, raw)
+    : raw;
+
   const out = [];
   let at = 0, i = 0;
-  for (const m of x.matchAll(TOKENS)) {
+  for (const m of text.matchAll(TOKENS)) {
     const from = m.index + (m[2]?.length || 0);
-    if (from > at) out.push(x.slice(at, from));
-    if (m[1]) { const p = s.person(m[1]); out.push(<span key={i} className={cx('tag', m[1] === s.me && 'mine')}>@{p.name}</span>); }
-    else if (m[3]) out.push(<span key={i} className="tag mine">@all</span>);
-    else if (!links) out.push(m[4]);
-    else {
+    if (from > at) out.push(<span key={`t-${i}`}>{paintHighlights(text.slice(at, from), highlights, onHighlightClick, `h-${i}`)}</span>);
+    if (m[1]) {
+      const p = s.person(m[1]);
+      out.push(<span key={i} className={cx('tag', m[1] === s.me && 'mine')}>@{p.name}</span>);
+    } else if (m[3]) {
+      out.push(<span key={i} className="tag mine">@all</span>);
+    } else if (!links) {
+      out.push(m[4]);
+    } else {
       const teamArea = teamLinkLabel(m[4]);
       out.push(teamArea
         ? <a key={i} className="team-chip" href={m[4]} target="_blank" rel="noopener noreferrer"><i aria-hidden="true" /><strong>{teamArea}</strong><span>Open in /team ↗</span></a>
@@ -124,7 +191,7 @@ export function Rich({ x, links = true }) {
     }
     at = m.index + m[0].length; i++;
   }
-  if (at < x.length) out.push(x.slice(at));
+  if (at < text.length) out.push(<span key="t-end">{paintHighlights(text.slice(at), highlights, onHighlightClick, 'h-end')}</span>);
   return out;
 }
 export const linksIn = (x) => x.match(/https?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]’']/g) || [];

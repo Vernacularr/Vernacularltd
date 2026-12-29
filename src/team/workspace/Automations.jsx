@@ -276,16 +276,37 @@ function describeAction(a = {}) {
   return a.type || 'action';
 }
 
-// Clickable Airtable-style Dynamic Token Strip
+// Compact progressive-disclosure Variable Popover (replaces cluttered 9-pill token bar)
 function TokenBar({ tokens, onInsert }) {
+  const [open, setOpen] = useState(false);
   return (
     <div className="va-tokens">
-      <span>Insert token:</span>
-      {tokens.map((tk) => (
-        <button key={tk.id} type="button" className="va-tok" onClick={() => onInsert(tk.id)}>
-          {tk.label}
-        </button>
-      ))}
+      <Popover.Root open={open} onOpenChange={setOpen}>
+        <Popover.Trigger className="va-var-btn">
+          <Icon n="plus" />
+          <span>Insert variable</span>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Positioner sideOffset={4} align="start" className="vt-pop-pos">
+            <Popover.Popup className="vt-pop-card vt-pop-wide" onClick={(e) => e.stopPropagation()}>
+              <div className="vt-pop-head">Dynamic variables</div>
+              <div className="vt-pop-scroll" style={{ maxHeight: 240 }}>
+                {tokens.map((tk) => (
+                  <button
+                    key={tk.id}
+                    type="button"
+                    className="vt-pop-item"
+                    onClick={() => { onInsert(tk.id); setOpen(false); }}
+                  >
+                    <span className="trunc">{tk.label}</span>
+                    <small className="va-var-code">{tk.id}</small>
+                  </button>
+                ))}
+              </div>
+            </Popover.Popup>
+          </Popover.Positioner>
+        </Popover.Portal>
+      </Popover.Root>
     </div>
   );
 }
@@ -443,8 +464,10 @@ export default function AutomationsDrawer({
       <aside className="vt-peek is-auto-peek" role="dialog" aria-label={`${title} automations`} onClick={(e) => e.stopPropagation()}>
         <header className="vt-peek-h">
           <div className="vt-peek-crumb">
-            <span className="va-bolt" aria-hidden="true">⚡</span>
-            <span className="vt-crumb-root trunc">{title} · Automations</span>
+            <span className="va-bolt" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" /></svg>
+            </span>
+            <span className="vt-crumb-root trunc">Automations <em className="va-crumb-sub">· {title}</em></span>
           </div>
           <div className="vt-peek-acts">
             {!editing && (
@@ -502,11 +525,13 @@ export default function AutomationsDrawer({
                 <strong>{(editing.actions || []).map((a) => describeAction(a)).join(' + ') || 'choose an action'}</strong>.
               </div>
 
+              {/* Linear-style Vertical Timeline Flow (When → Only if → Then) */}
+              <div className="va-rail">
               {/* STEP 1: WHEN (TRIGGER) */}
               <section className="va-stage va-stage-when">
+                <span className="va-rail-dot accent" aria-hidden="true" />
                 <header className="va-stage-h">
-                  <span className="va-badge when">WHEN</span>
-                  <strong>Trigger event</strong>
+                  <span className="va-badge when">When</span>
                 </header>
                 <div className="va-row">
                   <AutoPick
@@ -603,13 +628,12 @@ export default function AutomationsDrawer({
                 )}
               </section>
 
-              <div className="va-arrow" aria-hidden="true">↓</div>
-
               {/* STEP 2: ONLY IF (CONDITIONS) */}
               <section className="va-stage va-stage-if">
+                <span className="va-rail-dot" aria-hidden="true" />
                 <header className="va-stage-h">
-                  <span className="va-badge if">ONLY IF</span>
-                  <strong>Conditions <em>(optional)</em></strong>
+                  <span className="va-badge if">Only if</span>
+                  <em>optional</em>
                   {(editing.conditions?.rules || []).length > 1 && (
                     <div className="va-match-tog">
                       <button type="button" className={cx((editing.conditions.match || 'all') === 'all' && 'on')} onClick={() => patchEd((x) => ({ ...x, conditions: { ...x.conditions, match: 'all' } }))}>Match all</button>
@@ -678,13 +702,12 @@ export default function AutomationsDrawer({
                 </button>
               </section>
 
-              <div className="va-arrow" aria-hidden="true">↓</div>
-
               {/* STEP 3: THEN (MULTI-STEP ACTION CHAIN) */}
               <section className="va-stage va-stage-then">
+                <span className="va-rail-dot accent" aria-hidden="true" />
                 <header className="va-stage-h">
-                  <span className="va-badge then">THEN</span>
-                  <strong>Actions ({editing.actions.length})</strong>
+                  <span className="va-badge then">Then</span>
+                  <em>{editing.actions.length} {editing.actions.length === 1 ? 'step' : 'steps'}</em>
                 </header>
 
                 {editing.actions.map((act, ai) => {
@@ -846,9 +869,10 @@ export default function AutomationsDrawer({
                     actions: [...x.actions, { type: 'notify', to: 'informed', message: '{{title}} updated by {{actor}}' }],
                   }))}
                 >
-                  <Icon n="plus" /><span>Add chained action</span>
+                  <Icon n="plus" /><span>Add step</span>
                 </button>
               </section>
+              </div>
 
               <footer className="va-ed-foot">
                 <button type="button" className="btn" onClick={() => setEditing(null)}>Cancel</button>

@@ -4,7 +4,7 @@
 // WAI-ARIA arrow-key grid navigation, and Row-as-Page Side Peek.
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Popover } from '@base-ui/react/popover';
-import { Av, Faces, Icon, cx, dayName, iso, useStore } from './kit.jsx';
+import { Av, Faces, Icon, addDays, cx, dayName, iso, useStore } from './kit.jsx';
 import { DateRemindPanel, PeoplePopover, ProjectPopover, shortDate } from './TaskCells.jsx';
 import { EmptyTasks, GlidingTabs } from './Tasks.jsx';
 import AutomationsDrawer from './Automations.jsx';
@@ -533,15 +533,121 @@ function InlinePick({ value, options, placeholder = 'Pick…', onChange, ariaLab
   );
 }
 
-// ── Filter, Sort, Group & Properties Popovers ──
-function DbFilterPopover({ schema, filters, onChange }) {
+// ── Notion-Grade Type-Aware Filter & Multi-Level Sort Popovers ──
+const NO_VAL_OPS = new Set(['empty', 'not_empty', 'checked', 'unchecked', 'today', 'before_today', 'after_today', 'next_7', 'past_7']);
+
+function filterOpsFor(type) {
+  if (type === 'checkbox') return [{ id: 'checked', label: 'is checked' }, { id: 'unchecked', label: 'is unchecked' }];
+  if (type === 'status' || type === 'relation') {
+    return [{ id: 'is', label: 'is' }, { id: 'is_not', label: 'is not' }, { id: 'empty', label: 'is empty' }, { id: 'not_empty', label: 'is not empty' }];
+  }
+  if (type === 'select' || type === 'multi') {
+    return [{ id: 'contains', label: 'contains' }, { id: 'not_contains', label: 'does not contain' }, { id: 'empty', label: 'is empty' }, { id: 'not_empty', label: 'is not empty' }];
+  }
+  if (type === 'person') {
+    return [{ id: 'contains', label: 'contains' }, { id: 'not_contains', label: 'does not contain' }, { id: 'empty', label: 'is empty' }, { id: 'not_empty', label: 'is not empty' }];
+  }
+  if (type === 'number') {
+    return [
+      { id: 'eq', label: '=' }, { id: 'neq', label: '≠' },
+      { id: 'gt', label: '>' }, { id: 'gte', label: '≥' },
+      { id: 'lt', label: '<' }, { id: 'lte', label: '≤' },
+      { id: 'empty', label: 'is empty' }, { id: 'not_empty', label: 'is not empty' },
+    ];
+  }
+  if (type === 'date') {
+    return [
+      { id: 'today', label: 'is today' },
+      { id: 'before_today', label: 'is before today' },
+      { id: 'after_today', label: 'is after today' },
+      { id: 'next_7', label: 'within next 7 days' },
+      { id: 'past_7', label: 'within past 7 days' },
+      { id: 'is', label: 'is on' },
+      { id: 'before', label: 'is before' },
+      { id: 'after', label: 'is after' },
+      { id: 'on_or_before', label: 'is on or before' },
+      { id: 'on_or_after', label: 'is on or after' },
+      { id: 'empty', label: 'is empty' },
+      { id: 'not_empty', label: 'is not empty' },
+    ];
+  }
+  return [
+    { id: 'contains', label: 'contains' },
+    { id: 'not_contains', label: 'does not contain' },
+    { id: 'is', label: 'is' },
+    { id: 'is_not', label: 'is not' },
+    { id: 'starts_with', label: 'starts with' },
+    { id: 'ends_with', label: 'ends with' },
+    { id: 'empty', label: 'is empty' },
+    { id: 'not_empty', label: 'is not empty' },
+  ];
+}
+
+function defaultFilterOp(type) {
+  if (type === 'checkbox') return 'checked';
+  if (type === 'status' || type === 'relation') return 'is';
+  if (type === 'number') return 'gte';
+  if (type === 'date') return 'today';
+  return 'contains';
+}
+
+function InlineDatePick({ value, onChange }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger className="vdb-f-pick num" aria-label="Pick filter date">
+        <span className="trunc">{value ? shortDate(value) : 'Pick date…'}</span>
+        <Icon n="caret-down" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner sideOffset={4} align="start" className="vt-pop-pos">
+          <Popover.Popup className="vt-pop-card vt-pop-cal" onClick={(e) => e.stopPropagation()}>
+            <DateRemindPanel
+              initialDate={value || iso()}
+              initialRemind="none"
+              submitLabel="Use date"
+              onSubmit={({ due }) => { onChange(due || ''); setOpen(false); }}
+              onClear={() => { onChange(''); setOpen(false); }}
+            />
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function describeFilterRule(f, cols, s) {
+  const col = cols.find((c) => c.id === f.col) || cols[0];
+  const opLabel = filterOpsFor(col?.type).find((o) => o.id === f.op)?.label || f.op;
+  if (NO_VAL_OPS.has(f.op)) return `${col?.name || 'Field'} ${opLabel}`;
+  let vLabel = String(f.val ?? '').trim();
+  if (!vLabel) return `${col?.name || 'Field'} ${opLabel} …`;
+  if (col?.type === 'status') vLabel = DB_STATUS_MAP[vLabel]?.label || vLabel;
+  else if (col?.type === 'select' || col?.type === 'multi') vLabel = (col.options || []).find((o) => o.id === vLabel)?.label || vLabel;
+  else if (col?.type === 'person') vLabel = vLabel === '__me__' ? 'Me' : (s.person(vLabel)?.name || vLabel);
+  else if (col?.type === 'relation') vLabel = s.groups[vLabel]?.name || vLabel;
+  else if (col?.type === 'date') vLabel = shortDate(vLabel);
+  return `${col?.name || 'Field'} ${opLabel} ${vLabel}`;
+}
+
+function DbFilterPopover({ schema, filters, filterMatch = 'all', onChange, onMatchChange, triggerLabel = null }) {
+  const s = useStore();
   const [open, setOpen] = useState(false);
   useEscClose(open, () => setOpen(false));
-  const cols = [{ id: '_title', name: 'Title', type: 'text' }, ...schema];
+  const cols = [{ id: '_title', name: 'Name', type: 'text' }, ...schema];
   const colOpts = cols.map((c) => ({ id: c.id, label: c.name }));
+  const teamOpts = [
+    { id: '__me__', label: 'Me (current user)' },
+    ...s.team.map((p) => ({ id: p.e, label: p.name })),
+  ];
+  const projOpts = Object.values(s.groups)
+    .filter((g) => g.kind === 'project' && !g.closed)
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((g) => ({ id: g.id, label: g.name }));
+
   const addRule = () => {
     const first = cols[1] || cols[0];
-    onChange([...filters, { id: `f_${Date.now()}`, col: first.id, op: first.type === 'checkbox' ? 'checked' : 'contains', val: '' }]);
+    onChange([...filters, { id: `f_${Date.now().toString(36)}`, col: first.id, op: defaultFilterOp(first.type), val: '' }]);
   };
   const updRule = (id, patch) => onChange(filters.map((f) => (f.id === id ? { ...f, ...patch } : f)));
   const delRule = (id) => onChange(filters.filter((f) => f.id !== id));
@@ -549,34 +655,35 @@ function DbFilterPopover({ schema, filters, onChange }) {
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger className={cx('vt-ctl', filters.length > 0 && 'active')}>
-        <span>Filter{filters.length > 0 ? ` (${filters.length})` : ''}</span>
+        <span>{triggerLabel || `Filter${filters.length > 0 ? ` (${filters.length})` : ''}`}</span>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner sideOffset={5} align="end" className="vt-pop-pos">
           <Popover.Popup className="vt-pop-card vdb-pop-lg" onClick={(e) => e.stopPropagation()}>
-            <div className="vt-pop-head">Filter rows</div>
-            {filters.length === 0 && <p className="vt-pop-empty">No active filters.</p>}
-            {filters.map((f) => {
+            <div className="vdb-pop-hrow">
+              <div className="vt-pop-head">Filter rows</div>
+              {filters.length > 1 && onMatchChange && (
+                <div className="va-match-tog" role="group" aria-label="Filter match logic">
+                  <button type="button" className={cx(filterMatch !== 'any' && 'on')} onClick={() => onMatchChange('all')}>And</button>
+                  <button type="button" className={cx(filterMatch === 'any' && 'on')} onClick={() => onMatchChange('any')}>Or</button>
+                </div>
+              )}
+            </div>
+            {filters.length === 0 && <p className="vt-pop-empty">No active filters. Add a rule to slice this view.</p>}
+            {filters.map((f, idx) => {
               const col = cols.find((c) => c.id === f.col) || cols[0];
-              const ops = col.type === 'checkbox'
-                ? [{ id: 'checked', label: 'is checked' }, { id: 'unchecked', label: 'is unchecked' }]
-                : [
-                    { id: 'contains', label: 'contains' },
-                    { id: 'is', label: 'is' },
-                    { id: 'is_not', label: 'is not' },
-                    { id: 'empty', label: 'is empty' },
-                    { id: 'not_empty', label: 'is not empty' },
-                  ];
-              const needsVal = !['empty', 'not_empty', 'checked', 'unchecked'].includes(f.op);
+              const ops = filterOpsFor(col.type);
+              const needsVal = !NO_VAL_OPS.has(f.op);
               return (
                 <div key={f.id} className="vdb-f-row">
+                  <span className="vdb-f-join">{idx === 0 ? 'Where' : (filterMatch === 'any' ? 'Or' : 'And')}</span>
                   <InlinePick
                     ariaLabel="Filter column"
                     value={f.col}
                     options={colOpts}
                     onChange={(nextColId) => {
                       const nextCol = cols.find((c) => c.id === nextColId);
-                      updRule(f.id, { col: nextColId, op: nextCol?.type === 'checkbox' ? 'checked' : 'contains', val: '' });
+                      updRule(f.id, { col: nextColId, op: defaultFilterOp(nextCol?.type), val: '' });
                     }}
                   />
                   <InlinePick
@@ -588,22 +695,47 @@ function DbFilterPopover({ schema, filters, onChange }) {
                   {needsVal && (
                     col.type === 'status' ? (
                       <InlinePick
-                        ariaLabel="Filter value"
+                        ariaLabel="Filter status"
                         value={f.val || ''}
-                        placeholder="Any…"
-                        options={[{ id: '', label: 'Any' }, ...DB_STATUSES.map((st) => ({ id: st.id, label: st.label }))]}
+                        placeholder="Status…"
+                        options={DB_STATUSES.map((st) => ({ id: st.id, label: st.label }))}
                         onChange={(val) => updRule(f.id, { val })}
                       />
                     ) : (col.type === 'select' || col.type === 'multi') ? (
                       <InlinePick
-                        ariaLabel="Filter value"
+                        ariaLabel="Filter option"
                         value={f.val || ''}
-                        placeholder="Any…"
-                        options={[{ id: '', label: 'Any' }, ...(col.options || []).map((o) => ({ id: o.id, label: o.label }))]}
+                        placeholder="Option…"
+                        options={(col.options || []).map((o) => ({ id: o.id, label: o.label }))}
                         onChange={(val) => updRule(f.id, { val })}
                       />
+                    ) : col.type === 'person' ? (
+                      <InlinePick
+                        ariaLabel="Filter person"
+                        value={f.val || ''}
+                        placeholder="Person…"
+                        options={teamOpts}
+                        onChange={(val) => updRule(f.id, { val })}
+                      />
+                    ) : col.type === 'relation' ? (
+                      <InlinePick
+                        ariaLabel="Filter project"
+                        value={f.val || ''}
+                        placeholder="Project…"
+                        options={projOpts}
+                        onChange={(val) => updRule(f.id, { val })}
+                      />
+                    ) : col.type === 'date' ? (
+                      <InlineDatePick value={f.val || ''} onChange={(val) => updRule(f.id, { val })} />
                     ) : (
-                      <input value={f.val || ''} placeholder="Value…" onChange={(e) => updRule(f.id, { val: e.target.value })} />
+                      <input
+                        type={col.type === 'number' ? 'number' : 'text'}
+                        step="any"
+                        className={cx(col.type === 'number' && 'num')}
+                        value={f.val ?? ''}
+                        placeholder={col.type === 'number' ? '0' : 'Value…'}
+                        onChange={(e) => updRule(f.id, { val: e.target.value })}
+                      />
                     )
                   )}
                   <button type="button" className="vdb-opt-del" aria-label="Remove filter" onClick={() => delRule(f.id)}><Icon n="x" /></button>
@@ -622,29 +754,81 @@ function DbFilterPopover({ schema, filters, onChange }) {
   );
 }
 
-function DbSortPopover({ schema, sorts, onChange }) {
+function DbSortPopover({ schema, sorts, onChange, triggerLabel = null }) {
   const [open, setOpen] = useState(false);
   useEscClose(open, () => setOpen(false));
-  const cols = [{ id: '_title', name: 'Title' }, ...schema];
-  const cur = sorts[0] || null;
+  const cols = [{ id: '_title', name: 'Name', type: 'text' }, ...schema];
+  const colOpts = cols.map((c) => ({ id: c.id, label: c.name }));
+  const addSort = () => {
+    const used = new Set(sorts.map((x) => x.col));
+    const next = cols.find((c) => !used.has(c.id)) || cols[0];
+    onChange([...sorts, { col: next.id, dir: 'asc' }]);
+  };
+  const updSort = (idx, patch) => onChange(sorts.map((st, i) => (i === idx ? { ...st, ...patch } : st)));
+  const delSort = (idx) => onChange(sorts.filter((_, i) => i !== idx));
+  const moveSort = (idx, delta) => {
+    const j = idx + delta;
+    if (j < 0 || j >= sorts.length) return;
+    const next = [...sorts];
+    const [item] = next.splice(idx, 1);
+    next.splice(j, 0, item);
+    onChange(next);
+  };
+  const firstLabel = sorts[0] ? (cols.find((c) => c.id === sorts[0].col)?.name || '') : '';
+
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger className={cx('vt-ctl', cur && 'active')}>
-        <span>Sort{cur ? `: ${cols.find((c) => c.id === cur.col)?.name || ''}` : ''}</span>
+      <Popover.Trigger className={cx('vt-ctl', sorts.length > 0 && 'active')}>
+        <span>{triggerLabel || (sorts.length > 1 ? `Sort (${sorts.length})` : sorts.length === 1 ? `Sort: ${firstLabel}` : 'Sort')}</span>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner sideOffset={5} align="end" className="vt-pop-pos">
-          <Popover.Popup className="vt-pop-card vt-pop-wide" onClick={(e) => e.stopPropagation()}>
+          <Popover.Popup className="vt-pop-card vdb-pop-lg" onClick={(e) => e.stopPropagation()}>
             <div className="vt-pop-head">Sort by</div>
-            {cur && <button type="button" className="vt-pop-item danger" onClick={() => { onChange([]); setOpen(false); }}>Clear sort</button>}
-            {cols.map((c) => (
-              <div key={c.id} className="vdb-opt-row">
-                <button type="button" className={cx('vt-pop-item', cur?.col === c.id && cur?.dir === 'asc' && 'selected')} onClick={() => { onChange([{ col: c.id, dir: 'asc' }]); setOpen(false); }}>
-                  <span>{c.name}</span><small>A → Z</small>
-                </button>
-                <button type="button" className={cx('vdb-sort-desc', cur?.col === c.id && cur?.dir === 'desc' && 'on')} title="Descending" onClick={() => { onChange([{ col: c.id, dir: 'desc' }]); setOpen(false); }}>↓</button>
+            {sorts.length === 0 ? (
+              <div className="vt-pop-scroll" style={{ maxHeight: 240 }}>
+                {cols.map((c) => (
+                  <div key={c.id} className="vdb-opt-row">
+                    <button type="button" className="vt-pop-item" onClick={() => onChange([{ col: c.id, dir: 'asc' }])}>
+                      <span>{c.name}</span><small>Ascending</small>
+                    </button>
+                    <button type="button" className="vdb-sort-desc" title="Descending" onClick={() => onChange([{ col: c.id, dir: 'desc' }])}>↓</button>
+                  </div>
+                ))}
               </div>
-            ))}
+            ) : (
+              <>
+                {sorts.map((st, idx) => (
+                  <div key={`${st.col}-${idx}`} className="vdb-f-row">
+                    <span className="vdb-f-join">{idx === 0 ? 'By' : 'Then'}</span>
+                    <InlinePick
+                      ariaLabel="Sort column"
+                      value={st.col}
+                      options={colOpts}
+                      onChange={(col) => updSort(idx, { col })}
+                    />
+                    <InlinePick
+                      ariaLabel="Sort direction"
+                      value={st.dir || 'asc'}
+                      options={[{ id: 'asc', label: 'Ascending ↑' }, { id: 'desc', label: 'Descending ↓' }]}
+                      onChange={(dir) => updSort(idx, { dir })}
+                    />
+                    {sorts.length > 1 && (
+                      <div className="vdb-sort-ord">
+                        <button type="button" className="vdb-opt-del" disabled={idx === 0} aria-label="Move sort up" onClick={() => moveSort(idx, -1)}>↑</button>
+                        <button type="button" className="vdb-opt-del" disabled={idx === sorts.length - 1} aria-label="Move sort down" onClick={() => moveSort(idx, 1)}>↓</button>
+                      </div>
+                    )}
+                    <button type="button" className="vdb-opt-del" aria-label="Remove sort" onClick={() => delSort(idx)}><Icon n="x" /></button>
+                  </div>
+                ))}
+                <div className="vt-pop-div" />
+                <div className="vdb-pop-foot">
+                  <button type="button" className="vt-pop-item" onClick={addSort}><Icon n="plus" /><span>Add sort</span></button>
+                  <button type="button" className="vt-pop-item danger" onClick={() => onChange([])}>Clear sorts</button>
+                </div>
+              </>
+            )}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -901,8 +1085,10 @@ function DbRowPeek({ db, row, schema, peekMode = 'side', onClose, onExpandFull, 
   );
 }
 
-// ── Helper: Filter, Sort & Group Engine ──
-function matchFilter(row, f, schema) {
+// ── Helper: Notion-Grade Type-Aware Filter, Multi-Level Sort & Group Engine ──
+const DB_STATUS_ORDER = { not_started: 0, in_progress: 1, in_review: 2, done: 3 };
+
+function matchFilter(row, f, schema, s) {
   const val = f.col === '_title' ? (row.title || '') : row.props?.[f.col];
   const col = schema.find((c) => c.id === f.col);
   if (f.op === 'checked') return !!val;
@@ -910,20 +1096,113 @@ function matchFilter(row, f, schema) {
   const empty = val === undefined || val === null || val === '' || (Array.isArray(val) && val.length === 0);
   if (f.op === 'empty') return empty;
   if (f.op === 'not_empty') return !empty;
-  const target = String(f.val || '').trim().toLowerCase();
-  if (!target) return true;
-  if (Array.isArray(val)) {
-    const has = val.some((x) => String(x).toLowerCase() === target || String(x).toLowerCase().includes(target));
-    return f.op === 'is_not' ? !has : has;
+
+  if (col?.type === 'date') {
+    const today = iso();
+    const d = typeof val === 'string' ? val.slice(0, 10) : '';
+    if (f.op === 'today') return !!d && d === today;
+    if (f.op === 'before_today') return !!d && d < today;
+    if (f.op === 'after_today') return !!d && d > today;
+    if (f.op === 'next_7') return !!d && d >= today && d <= addDays(today, 7);
+    if (f.op === 'past_7') return !!d && d >= addDays(today, -7) && d <= today;
+    const target = String(f.val || '').slice(0, 10);
+    if (!target) return true;
+    if (!d) return false;
+    if (f.op === 'is') return d === target;
+    if (f.op === 'before') return d < target;
+    if (f.op === 'after') return d > target;
+    if (f.op === 'on_or_before') return d <= target;
+    if (f.op === 'on_or_after') return d >= target;
+    return true;
   }
+
+  if (col?.type === 'number') {
+    if (f.val === '' || f.val === null || f.val === undefined) return true;
+    const t = Number(f.val);
+    if (Number.isNaN(t)) return true;
+    if (empty || Number.isNaN(Number(val))) return false;
+    const n = Number(val);
+    if (f.op === 'eq' || f.op === 'is') return n === t;
+    if (f.op === 'neq' || f.op === 'is_not') return n !== t;
+    if (f.op === 'gt') return n > t;
+    if (f.op === 'gte') return n >= t;
+    if (f.op === 'lt') return n < t;
+    if (f.op === 'lte') return n <= t;
+    return true;
+  }
+
+  const rawTarget = String(f.val ?? '').trim();
+  if (!rawTarget) return true;
+  const resolvedTarget = (col?.type === 'person' && rawTarget === '__me__' ? (s?.me || '') : rawTarget).toLowerCase();
+
+  if (col?.type === 'person') {
+    const arr = Array.isArray(val) ? val : (val ? [val] : []);
+    const has = arr.some((e) => String(e).toLowerCase() === resolvedTarget || (s?.person(e)?.name || '').toLowerCase().includes(resolvedTarget));
+    return f.op === 'not_contains' || f.op === 'is_not' ? !has : has;
+  }
+
+  if (col?.type === 'select' || col?.type === 'multi') {
+    const arr = Array.isArray(val) ? val : (val ? [val] : []);
+    const has = arr.some((id) => {
+      const opt = (col.options || []).find((o) => o.id === id);
+      return String(id).toLowerCase() === resolvedTarget || (opt?.label || '').toLowerCase() === resolvedTarget || (opt?.label || '').toLowerCase().includes(resolvedTarget);
+    });
+    return f.op === 'not_contains' || f.op === 'is_not' ? !has : has;
+  }
+
+  if (col?.type === 'status') {
+    const cur = String(val || 'not_started').toLowerCase();
+    return f.op === 'is_not' || f.op === 'not_contains' ? cur !== resolvedTarget : cur === resolvedTarget;
+  }
+
   const sVal = String(val ?? '').toLowerCase();
-  if (f.op === 'is') return sVal === target;
-  if (f.op === 'is_not') return sVal !== target;
-  if (col?.type === 'select' && col.options) {
-    const opt = col.options.find((o) => o.id === val);
-    return sVal.includes(target) || (opt?.label.toLowerCase().includes(target) ?? false);
+  if (f.op === 'is') return sVal === resolvedTarget;
+  if (f.op === 'is_not') return sVal !== resolvedTarget;
+  if (f.op === 'not_contains') return !sVal.includes(resolvedTarget);
+  if (f.op === 'starts_with') return sVal.startsWith(resolvedTarget);
+  if (f.op === 'ends_with') return sVal.endsWith(resolvedTarget);
+  return sVal.includes(resolvedTarget);
+}
+
+function sortKeyOf(row, colId, col, s) {
+  const raw = colId === '_title' ? (row.title || '') : row.props?.[colId];
+  const empty = raw === undefined || raw === null || raw === '' || (Array.isArray(raw) && raw.length === 0);
+  if (empty && col?.type !== 'checkbox' && col?.type !== 'status') return { empty: true, v: '' };
+  if (col?.type === 'status') return { empty: false, v: DB_STATUS_ORDER[raw || 'not_started'] ?? 0 };
+  if (col?.type === 'number') {
+    const n = Number(raw);
+    return Number.isNaN(n) ? { empty: true, v: 0 } : { empty: false, v: n };
   }
-  return sVal.includes(target);
+  if (col?.type === 'checkbox') return { empty: false, v: raw ? 1 : 0 };
+  if (col?.type === 'select' || col?.type === 'multi') {
+    const firstId = Array.isArray(raw) ? raw[0] : raw;
+    const label = (col.options || []).find((o) => o.id === firstId)?.label || String(firstId || '');
+    return { empty: false, v: label.toLowerCase() };
+  }
+  if (col?.type === 'person') {
+    const firstE = Array.isArray(raw) ? raw[0] : raw;
+    return { empty: false, v: (s?.person(firstE)?.name || String(firstE || '')).toLowerCase() };
+  }
+  if (col?.type === 'relation') {
+    return { empty: false, v: (s?.groups?.[raw]?.name || String(raw || '')).toLowerCase() };
+  }
+  return { empty: false, v: String(raw).toLowerCase() };
+}
+
+function compareDbRows(a, b, sorts, schema, s) {
+  for (const st of sorts) {
+    const col = schema.find((c) => c.id === st.col);
+    const ak = sortKeyOf(a, st.col, col, s);
+    const bk = sortKeyOf(b, st.col, col, s);
+    if (ak.empty !== bk.empty) return ak.empty ? 1 : -1;
+    if (ak.empty && bk.empty) continue;
+    const mult = st.dir === 'desc' ? -1 : 1;
+    const diff = typeof ak.v === 'number' && typeof bk.v === 'number'
+      ? ak.v - bk.v
+      : String(ak.v).localeCompare(String(bk.v));
+    if (diff !== 0) return diff * mult;
+  }
+  return 0;
 }
 
 function groupBuckets(rows, col, s) {
@@ -1061,6 +1340,7 @@ export default function DatabaseView({
   const autoCount = (s.automations?.[`database:${dbId}`] || []).filter((a) => a.enabled).length;
 
   useEffect(() => { if (dbId && !s.dbs[dbId]) s.loadDb(dbId); }, [dbId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (dbId && !s.automations?.[`database:${dbId}`]) s.loadAutomations('database', dbId); }, [dbId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (db) setEditingTitle(db.title || ''); }, [db?.id, db?.title]);
   useEffect(() => {
     if (box?.missing && mode === 'inline' && onRemoveBlock) onRemoveBlock();
@@ -1075,6 +1355,7 @@ export default function DatabaseView({
   const hiddenCols = Array.isArray(activeView.hiddenCols) ? activeView.hiddenCols : [];
   const visibleCols = useMemo(() => schema.filter((c) => !hiddenCols.includes(c.id)), [schema, hiddenCols]);
   const filters = Array.isArray(activeView.filters) ? activeView.filters : [];
+  const filterMatch = activeView.filterMatch === 'any' ? 'any' : 'all';
   const sorts = Array.isArray(activeView.sorts) ? activeView.sorts : [];
 
   const patchSchema = (nextSchema) => s.saveDbMeta(dbId, { schema: nextSchema });
@@ -1107,7 +1388,7 @@ export default function DatabaseView({
     if (activeView.id === id) setViewId(next[0].id);
   };
 
-  // Apply Search, Filters & Sorts
+  // Apply Search, Compound Filters (And/Or) & Multi-Level Sorts
   const shownRows = useMemo(() => {
     const ql = q.trim().toLowerCase();
     let list = rows.filter((r) => {
@@ -1115,21 +1396,20 @@ export default function DatabaseView({
         const hay = `${r.title || ''} ${Object.values(r.props || {}).flat().join(' ')}`.toLowerCase();
         if (!hay.includes(ql)) return false;
       }
-      for (const f of filters) if (!matchFilter(r, f, schema)) return false;
+      if (filters.length > 0) {
+        if (filterMatch === 'any') {
+          if (!filters.some((f) => matchFilter(r, f, schema, s))) return false;
+        } else if (!filters.every((f) => matchFilter(r, f, schema, s))) {
+          return false;
+        }
+      }
       return true;
     });
     if (sorts.length > 0) {
-      const { col, dir } = sorts[0];
-      const mult = dir === 'desc' ? -1 : 1;
-      list = [...list].sort((a, b) => {
-        const av = col === '_title' ? (a.title || '') : (a.props?.[col] ?? '');
-        const bv = col === '_title' ? (b.title || '') : (b.props?.[col] ?? '');
-        if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * mult;
-        return String(av).localeCompare(String(bv)) * mult;
-      });
+      list = [...list].sort((a, b) => compareDbRows(a, b, sorts, schema, s));
     }
     return list;
-  }, [rows, q, filters, sorts, schema]);
+  }, [rows, q, filters, filterMatch, sorts, schema, s]);
 
   const groupColId = activeView.layout === 'board'
     ? (activeView.groupBy || schema.find((c) => c.type === 'status' || c.type === 'select')?.id || '')
@@ -1326,7 +1606,13 @@ export default function DatabaseView({
             <input value={q} placeholder="Search…" aria-label="Search database" onChange={(e) => setQ(e.target.value)} />
             {q && <button type="button" aria-label="Clear" onClick={() => setQ('')}><Icon n="x" /></button>}
           </label>
-          <DbFilterPopover schema={schema} filters={filters} onChange={(next) => patchActiveView({ filters: next })} />
+          <DbFilterPopover
+            schema={schema}
+            filters={filters}
+            filterMatch={filterMatch}
+            onChange={(next) => patchActiveView({ filters: next })}
+            onMatchChange={(next) => patchActiveView({ filterMatch: next })}
+          />
           <DbSortPopover schema={schema} sorts={sorts} onChange={(next) => patchActiveView({ sorts: next })} />
           {(activeView.layout === 'table' || activeView.layout === 'board') && (
             <DbGroupPopover schema={schema} value={groupColId} onChange={(next) => patchActiveView({ groupBy: next })} />
@@ -1346,6 +1632,71 @@ export default function DatabaseView({
           <DbSettingsPopover view={activeView} onPatch={patchActiveView} />
         </div>
       </div>
+
+      {/* Notion-Style Active Filter & Sort Pill Strip */}
+      {(filters.length > 0 || sorts.length > 0) && (
+        <div className="vdb-active-bar" role="region" aria-label="Active filters and sorts">
+          {sorts.map((st, idx) => {
+            const colName = st.col === '_title' ? 'Name' : (schema.find((c) => c.id === st.col)?.name || st.col);
+            return (
+              <span key={`s-${st.col}-${idx}`} className="vdb-pill is-sort">
+                <button
+                  type="button"
+                  className="vdb-pill-b"
+                  title="Flip sort direction"
+                  onClick={() => patchActiveView({ sorts: sorts.map((x, i) => (i === idx ? { ...x, dir: x.dir === 'desc' ? 'asc' : 'desc' } : x)) })}
+                >
+                  <span>{st.dir === 'desc' ? '↓' : '↑'} {colName}</span>
+                </button>
+                <button
+                  type="button"
+                  className="vdb-pill-x"
+                  aria-label={`Remove ${colName} sort`}
+                  onClick={() => patchActiveView({ sorts: sorts.filter((_, i) => i !== idx) })}
+                >
+                  <Icon n="x" />
+                </button>
+              </span>
+            );
+          })}
+          {sorts.length > 0 && filters.length > 0 && <span className="vdb-pill-sep" aria-hidden="true" />}
+          {filters.map((f, idx) => {
+            const allCols = [{ id: '_title', name: 'Name', type: 'text' }, ...schema];
+            return (
+              <Fragment key={f.id}>
+                {idx > 0 && (
+                  <button
+                    type="button"
+                    className="vdb-pill-join"
+                    title="Switch between And / Or"
+                    onClick={() => patchActiveView({ filterMatch: filterMatch === 'any' ? 'all' : 'any' })}
+                  >
+                    {filterMatch === 'any' ? 'Or' : 'And'}
+                  </button>
+                )}
+                <span className="vdb-pill">
+                  <span className="vdb-pill-t trunc">{describeFilterRule(f, allCols, s)}</span>
+                  <button
+                    type="button"
+                    className="vdb-pill-x"
+                    aria-label="Remove filter"
+                    onClick={() => patchActiveView({ filters: filters.filter((x) => x.id !== f.id) })}
+                  >
+                    <Icon n="x" />
+                  </button>
+                </span>
+              </Fragment>
+            );
+          })}
+          <button
+            type="button"
+            className="vdb-pill-clr"
+            onClick={() => patchActiveView({ filters: [], sorts: [] })}
+          >
+            Reset
+          </button>
+        </div>
+      )}
 
       {/* Multi-row Bulk Action Bar */}
       {selIds.length > 0 && (

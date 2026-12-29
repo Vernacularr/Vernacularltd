@@ -1,9 +1,11 @@
 // The message box: text, tags, emoji, files, voice notes, urgent, and a line that says who it will reach before it is sent.
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import { Av, EMOJI, Icon, cx, list, resting, secs, some, useAway, useStore } from './kit.jsx';
+import { Av, EMOJI, Icon, addDays, cx, iso, list, resting, secs, some, useAway, useStore } from './kit.jsx';
 import { KIND_ICON, MAX_MB, about, add, googlePreviewUrl, linkCard, record } from './files.js';
+import { MessageRemindPanel, formatRemindShort, remindWhoLabel } from './TaskCells.jsx';
 
 const PICK = [
+  ['remind', 'bell', 'Set a reminder', 'Remind me or us at a chosen time'],
   ['image/*,video/*', 'image', 'Photos and videos', 'Choose as many as you like'], ['audio/*', 'music-notes', 'Audio', 'Music, interviews, voice recordings'],
   ['', 'file-text', 'Documents', 'PDF, Word, Excel and any other file'], ['link', 'google-drive-logo', 'Google Drive or a link', 'Share a Doc, Sheet, folder or web page'],
   ['camera', 'camera', 'Take a photo', 'Opens your camera']];
@@ -30,19 +32,20 @@ export function EmojiPop({ onPick, onClose, className }) {
 export default function Composer({ g, parent = null, label, onSent, focus }) {
   const s = useStore();
   const key = parent || g.id;
-  const box = (s.drafts[key] ||= { text: '', files: [] });
+  const box = (s.drafts[key] ||= { text: '', files: [], reminders: [] });
+  if (!Array.isArray(box.reminders)) box.reminders = [];
   const [, redraw] = useReducer((x) => x + 1, 0);
   const alive = useRef(true);
   const changed = () => alive.current && redraw();
   const ta = useRef(null), form = useRef(null);
   const [urgent, setUrgent] = useState(false);
-  const [menu, setMenu] = useState(null); // add | emoji
+  const [menu, setMenu] = useState(null); // add | emoji | remind
   const [link, setLink] = useState(null); // { url, name, rename, loading, meta, err }
   const linkReq = useRef(0);
   const [bad, setBad] = useState('');
   const [rec, setRec] = useState(null);
   const stop = useRef(null);
-  const [at, setAt] = useState(null); // {q, i}
+  const [at, setAt] = useState(null); // {q, i, custom}
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; stop.current?.(false); }; }, []);
   useLayoutEffect(() => { const t = ta.current; if (!t) return; t.style.height = 'auto'; t.style.height = `${t.scrollHeight}px`; }, [box.text, !!rec]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -52,11 +55,22 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
   const ready = (box.text.trim() || box.files.length) && !busy.length && !rec;
 
   const write = (v) => { box.text = v; redraw(); };
-  const people = g.who.filter((x) => x.e !== s.me).map((x) => s.person(x.e)).filter((p) => p.active);
-  const options = at && g.kind !== 'dm' ? [...people.filter((p) => p.name.toLowerCase().includes(at.q.toLowerCase())), ...('all'.startsWith(at.q.toLowerCase()) ? ['all'] : [])].slice(-7) : [];
+  const members = g.who.map((x) => s.person(x.e)).filter((p) => p.active);
+  const people = members.filter((p) => p.e !== s.me);
+  const ql = (at?.q || '').toLowerCase();
+  const today = iso();
+  const quickDates = at ? [
+    { kind: 'remind', id: '2h', title: 'Remind in 2 hours', sub: formatRemindShort(new Date(Date.now() + 120 * 60e3).toISOString()), remind_at: new Date(Date.now() + 120 * 60e3).toISOString(), tag: '@Remind in 2h', kw: 'remind today later 2h hours time' },
+    { kind: 'remind', id: 'tom', title: 'Remind tomorrow', sub: 'Tomorrow, 9:00 am', remind_at: new Date(`${addDays(today, 1)}T09:00:00+01:00`).toISOString(), tag: '@Remind tomorrow', kw: 'remind tomorrow morning date time' },
+    { kind: 'custom', id: 'pick', title: 'Remind · Pick date, time & who…', sub: 'Just me or Remind us', kw: 'remind date time calendar schedule us me' },
+  ].filter((d) => !ql || d.kw.includes(ql) || d.title.toLowerCase().includes(ql)) : [];
+  const matchedPeople = at
+    ? [...people.filter((p) => !ql || p.name.toLowerCase().includes(ql)), ...(g.kind !== 'dm' && 'all'.startsWith(ql) ? ['all'] : [])].slice(0, 6)
+    : [];
+  const options = at ? [...quickDates, ...matchedPeople.map((p) => (p === 'all' ? { kind: 'all', id: 'all' } : { kind: 'person', id: p.e, p }))] : [];
   const look = () => {
-    const t = ta.current, m = t.value.slice(0, t.selectionStart).match(/(?:^|\s)@([\p{L}\p{M} '’-]{0,30})$/u);
-    setAt((was) => (m ? { q: m[1], i: was?.q === m[1] ? was.i : 0 } : null));
+    const t = ta.current, m = t.value.slice(0, t.selectionStart).match(/(?:^|\s)@([\p{L}\p{M}0-9 '’-]{0,30})$/u);
+    setAt((was) => (m ? { q: m[1], i: was?.q === m[1] ? was.i : 0, custom: false } : null));
   };
   const insert = (text, cut = 0) => {
     const t = ta.current, a = t.selectionStart ?? box.text.length, b = t.selectionEnd ?? a;
@@ -64,7 +78,39 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
     write(head + box.text.slice(b));
     requestAnimationFrame(() => { t.focus(); t.setSelectionRange(head.length, head.length); });
   };
-  const tag = (p) => { insert(`@${p === 'all' ? 'all' : p.name} `, at.q.length + 1); setAt(null); };
+  const addPendingReminder = ({ remind_at, label, recipients, note }) => {
+    box.reminders.push({
+      id: crypto.randomUUID(),
+      remind_at,
+      label: label || formatRemindShort(remind_at),
+      recipients: Array.isArray(recipients) && recipients.length ? recipients : [s.me],
+      note: note || '',
+    });
+    redraw();
+  };
+  const pickAtOption = (opt) => {
+    if (!opt) return;
+    if (opt.kind === 'person') {
+      insert(`@${opt.p.name} `, (at?.q?.length || 0) + 1);
+      setAt(null);
+    } else if (opt.kind === 'all') {
+      insert('@all ', (at?.q?.length || 0) + 1);
+      setAt(null);
+    } else if (opt.kind === 'remind') {
+      addPendingReminder({ remind_at: opt.remind_at, label: opt.sub, recipients: [s.me], note: '' });
+      insert('', (at?.q?.length || 0) + 1);
+      setAt(null);
+    } else if (opt.kind === 'custom') {
+      setAt((cur) => (cur ? { ...cur, custom: true } : { q: '', i: 0, custom: true }));
+    }
+  };
+  const pickCustomAtReminder = (payload) => {
+    addPendingReminder(payload);
+    if (at) insert('', (at.q?.length || 0) + 1);
+    setAt(null);
+    setMenu(null);
+    ta.current?.focus();
+  };
 
   const take = (files) => {
     const big = files.filter((f) => f.size > MAX_MB * 1048576), ok = files.filter((f) => f.size && f.size <= MAX_MB * 1048576);
@@ -75,6 +121,7 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
   };
   const choose = (kind) => {
     setMenu(null);
+    if (kind === 'remind') { setAt(null); setMenu('remind'); return; }
     if (kind === 'link') { setLink({ url: '', name: '', rename: false, loading: false, meta: null, err: '' }); return; }
     const i = document.createElement('input'); i.type = 'file'; i.accept = kind === 'camera' ? 'image/*' : kind;
     if (kind === 'camera') i.capture = 'environment'; else i.multiple = true;
@@ -132,22 +179,30 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
     const v = await end(keep); if (!alive.current) return;
     setRec(null); if (v) box.files.push(add(s.api, g.id, v.file, v.extra, changed)); redraw();
   };
-  const send = (e) => {
+  const send = async (e) => {
     e?.preventDefault();
     if (busy.length && !failed) s.say('Your files are still uploading');
     if (!ready) return;
     const files = box.files.map((x) => x.file), text = box.text;
-    s.drafts[key] = { text: '', files: [] }; setUrgent(false); setBad(''); setAt(null);
-    s.send(g, text, { parent, files, urgent });
+    const pendingRems = [...box.reminders];
+    s.drafts[key] = { text: '', files: [], reminders: [] }; setUrgent(false); setBad(''); setAt(null); setMenu(null);
     redraw(); onSent?.(); ta.current?.focus();
+    const saved = await s.send(g, text, { parent, files, urgent });
+    if (saved?.id && pendingRems.length) {
+      for (const r of pendingRems) {
+        await s.remindMessage(saved.id, r.remind_at, r.recipients, r.label, r.note);
+      }
+      s.say(pendingRems.length === 1 ? `Reminder set · ${pendingRems[0].label}` : `${pendingRems.length} reminders set`);
+    }
   };
   const keys = (e) => {
-    if (options.length) {
+    if (at && !at.custom && options.length) {
       const d = { ArrowDown: 1, ArrowUp: -1 }[e.key];
       if (d) { e.preventDefault(); setAt({ ...at, i: (at.i + d + options.length) % options.length }); return; }
-      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); tag(options[Math.min(at.i, options.length - 1)]); return; }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pickAtOption(options[Math.min(at.i, options.length - 1)]); return; }
       if (e.key === 'Escape') { e.stopPropagation(); setAt(null); return; }
     }
+    if (at?.custom && e.key === 'Escape') { e.stopPropagation(); setAt(null); return; }
     // on phones Enter makes a new line, as in every other chat app
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && matchMedia('(hover:hover)').matches) send(e);
   };
@@ -159,18 +214,89 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
     ['dragover', 'drop', 'dragleave'].forEach((t) => main.addEventListener(t, on));
     return () => { main.classList.remove('drop'); ['dragover', 'drop', 'dragleave'].forEach((t) => main.removeEventListener(t, on)); };
   }, [g.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  const menuRef = useAway(menu === 'add', () => setMenu(null));
+  const menuRef = useAway(menu === 'add' || menu === 'remind', () => setMenu(null));
+  const atPopRef = useAway(!!at, () => setAt(null));
 
   const pct = busy.length ? Math.round(busy.reduce((t, x) => t + x.part, 0) / busy.length * 100) : 0;
+  const activeTags = box.text.includes('@')
+    ? [
+      ...(g.kind !== 'dm' && /(^|\s)@all\b/.test(box.text) ? [{ e: 'all', name: 'all' }] : []),
+      ...members.filter((p) => p?.name && new RegExp(`@${p.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{M}])`, 'u').test(box.text)),
+    ]
+    : [];
+  const isTagging = !!at || activeTags.length > 0;
   return (
     <>
-      <form ref={form} className={cx('comp', urgent && 'urg', rec !== null && 'rec')} onSubmit={send}>
-        {options.length > 0 && <div className="pop ats" role="listbox" aria-label="Tag someone">{options.map((p, i) => (
-          <button key={p.e || 'all'} type="button" role="option" aria-selected={i === at.i} className={cx('opt', i === at.i && 'cur')} onPointerDown={(e) => e.preventDefault()} onClick={() => tag(p)}>
-            {p === 'all' ? <><strong style={{ fontWeight: 600 }}>@all</strong><small>Alerts everyone right away</small></> : <><Av p={p} /><span className="trunc">{p.name}</span><small className="trunc">{s.role(g, p.e)}</small></>}
-          </button>))}</div>}
+      <form ref={form} className={cx('comp', urgent && 'urg', rec !== null && 'rec', isTagging && 'is-tagging')} onSubmit={send}>
+        {at && (
+          <div ref={atPopRef} className={cx('pop ats v-at-pop', at.custom && 'is-cal')} role="listbox" aria-label="Mention someone or set a reminder">
+            {at.custom ? (
+              <MessageRemindPanel
+                members={members}
+                showNote={false}
+                submitLabel="Attach reminder"
+                onSubmit={pickCustomAtReminder}
+                onCancel={() => setAt((cur) => (cur ? { ...cur, custom: false } : null))}
+              />
+            ) : options.length > 0 ? (
+              <>
+                {quickDates.length > 0 && (
+                  <>
+                    <div className="v-at-sec">Remind (Workspace &amp; email)</div>
+                    {quickDates.map((d, i) => (
+                      <button key={d.id} type="button" role="option" aria-selected={i === at.i} className={cx('opt', i === at.i && 'cur')} onPointerDown={(e) => e.preventDefault()} onClick={() => pickAtOption(d)}>
+                        <Icon n="bell" className="v-at-bell" />
+                        <span className="trunc">{d.title}</span>
+                        <small className="trunc">{d.sub}</small>
+                      </button>
+                    ))}
+                  </>
+                )}
+                {quickDates.length > 0 && matchedPeople.length > 0 && <div className="v-at-div" />}
+                {matchedPeople.length > 0 && (
+                  <>
+                    <div className="v-at-sec">People</div>
+                    {matchedPeople.map((p, pi) => {
+                      const idx = quickDates.length + pi;
+                      const opt = p === 'all' ? { kind: 'all', id: 'all' } : { kind: 'person', id: p.e, p };
+                      return (
+                        <button key={opt.id} type="button" role="option" aria-selected={idx === at.i} className={cx('opt', idx === at.i && 'cur')} onPointerDown={(e) => e.preventDefault()} onClick={() => pickAtOption(opt)}>
+                          {p === 'all' ? <><strong style={{ fontWeight: 600 }}>@all</strong><small>Alerts everyone right away</small></> : <><Av p={p} /><span className="trunc">{p.name}</span><small className="trunc">{s.role(g, p.e)}</small></>}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+              </>
+            ) : (
+              <p className="v-at-empty">No person or reminder matches “@{at.q}”</p>
+            )}
+          </div>
+        )}
         {menu === 'add' && <div className="pop adds" ref={menuRef}>{PICK.map(([k, ic, t, d]) => <button key={t} type="button" className={cx('opt', k === 'camera' && 'cam')} onClick={() => choose(k)}><Icon n={ic} /><span>{t}<small>{d}</small></span></button>)}</div>}
+        {menu === 'remind' && (
+          <div className="pop v-mr-pop" ref={menuRef}>
+            <MessageRemindPanel
+              members={members}
+              showNote={false}
+              submitLabel="Attach reminder"
+              onSubmit={pickCustomAtReminder}
+              onCancel={() => setMenu(null)}
+            />
+          </div>
+        )}
         {menu === 'emoji' && <EmojiPop className="emo-comp" onClose={() => setMenu(null)} onPick={(e) => { insert(e); setMenu(null); }} />}
+        {box.reminders.length > 0 && (
+          <div className="v-comp-rems">
+            {box.reminders.map((r) => (
+              <span key={r.id} className="v-comp-rem">
+                <Icon n="bell" />
+                <span>{remindWhoLabel(r.recipients, s)} · <b className="num">{r.label}</b></span>
+                <button type="button" aria-label="Remove reminder" onClick={() => { box.reminders = box.reminders.filter((x) => x.id !== r.id); redraw(); }}><Icon n="x" /></button>
+              </span>
+            ))}
+          </div>
+        )}
         {(box.files.length > 0 || bad) && <div className="tray">
           {box.files.map((x) => (
             <div className="tf" key={x.id}>
@@ -205,8 +331,14 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
             </div>
           );
         })()}
-        <textarea ref={ta} rows={1} placeholder={label} aria-label={label} value={box.text} maxLength={7000} enterKeyHint="send"
-          onChange={(e) => { write(e.target.value); look(); }} onClick={look} onKeyDown={keys} onBlur={() => setTimeout(() => alive.current && setAt(null), 150)}
+        {activeTags.length > 0 && (
+          <div className="v-tagging-bar" aria-label="Active tags in message">
+            <span>Tagging</span>
+            {activeTags.map((p) => <span key={p.e} className="v-tagging-pill">@{p.name}</span>)}
+          </div>
+        )}
+        <textarea ref={ta} data-has-at="1" rows={1} placeholder={label} aria-label={label} value={box.text} maxLength={7000} enterKeyHint="send"
+          onChange={(e) => { write(e.target.value); look(); }} onClick={look} onKeyDown={keys}
           onPaste={(e) => {
             const f = [...e.clipboardData.files];
             if (f.length) { e.preventDefault(); take(f); return; }
@@ -215,8 +347,8 @@ export default function Composer({ g, parent = null, label, onSent, focus }) {
           }} />
         {rec !== null && <div className="recb"><span className="dot" /><span>Recording</span><span className="num rt">{secs(rec)}</span><button type="button" className="btn" onClick={() => endVoice(false)}>Delete</button><button type="button" className="btn dark" onClick={() => endVoice(true)}>Done</button></div>}
         <div className="bar">
-          <button type="button" aria-label="Add photos, video, audio or files" title="Add photos, video, audio or files" aria-expanded={menu === 'add'} onClick={() => setMenu(menu === 'add' ? null : 'add')}><Icon n="plus" /></button>
-          {g.kind !== 'dm' && <button type="button" aria-label="Tag someone" title="Tag someone" onClick={() => { const t = ta.current, b = box.text.slice(0, t.selectionStart); insert(`${b && !/\s$/.test(b) ? ' ' : ''}@`); setAt({ q: '', i: 0 }); }}><Icon n="at" /></button>}
+          <button type="button" aria-label="Add reminder, photos, video, audio or files" title="Add reminder, photos, files or links" aria-expanded={menu === 'add'} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMenu(menu === 'add' ? null : 'add')}><Icon n="plus" /></button>
+          <button type="button" className={cx(isTagging && 'at-on')} aria-label="Mention someone or set a reminder" title="Mention someone or set a reminder (@)" onClick={() => { setMenu(null); const t = ta.current, b = box.text.slice(0, t.selectionStart); insert(`${b && !/\s$/.test(b) ? ' ' : ''}@`); setAt({ q: '', i: 0, custom: false }); }}><Icon n="at" /></button>
           <button type="button" aria-label="Emoji" title="Emoji" aria-expanded={menu === 'emoji'} onClick={() => setMenu(menu === 'emoji' ? null : 'emoji')}><Icon n="smiley" /></button>
           <button type="button" aria-label="Voice note" title="Voice note" onClick={voice}><Icon n="microphone" /></button>
           {s.manager && g.kind !== 'dm' && !parent && <button type="button" className="mark" aria-pressed={urgent} onClick={() => { setUrgent(!urgent); ta.current?.focus(); }}><span className="sq" />Urgent</button>}

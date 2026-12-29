@@ -6,13 +6,111 @@ import { Av, Faces, Icon, Rich, Steps, Time, WsIllo, addDays, cx, dayName, iso, 
 import { HoldButton, useSlideIndicator } from '../BrandArt.jsx';
 import { Nav } from './nav.js';
 import {
-  DESK_TAGS, DateRemindPanel, DueDatePopover, FieldsPopover, PRIORITIES, PRI_MAP, PeoplePopover,
+  DESK_TAGS, DueDatePopover, FieldsPopover, MessageRemindPanel, PRIORITIES, PRI_MAP, PeoplePopover,
   PriorityBars, PriorityPopover, ProjectPopover, STATUSES, STATUS_MAP, StatusMark, StatusPopover,
-  ViewControlPopover, computeLagosRemindIso, formatDue, remindLabel, shortDate,
+  ViewControlPopover, computeLagosRemindIso, formatDue, formatRemindShort, remindLabel, remindWhoLabel, shortDate,
 } from './TaskCells.jsx';
 import AutomationsDrawer from './Automations.jsx';
+import { InlineCommentsDrawer, groupThreads } from './InlineComments.jsx';
+import { buildGcalUrl } from './ScheduleHoller.jsx';
 
 const FIELDS_KEY = 'vws-task-fields';
+const CUSTOM_TAGS_KEY = 'vws-custom-desk-tags';
+const DESK_TAG_MAP = Object.fromEntries(DESK_TAGS);
+
+function deskTagLabel(raw) {
+  const k = String(raw || '').trim().toLowerCase();
+  if (!k) return '';
+  if (DESK_TAG_MAP[k]) return DESK_TAG_MAP[k];
+  if (k.length <= 2) return k.toUpperCase();
+  return k.charAt(0).toUpperCase() + k.slice(1);
+}
+
+function readCustomTags() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOM_TAGS_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter((x) => typeof x === 'string' && x.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomTag(tag) {
+  const k = String(tag || '').trim().toLowerCase().slice(0, 24);
+  if (!k) return;
+  try {
+    const cur = readCustomTags();
+    if (!cur.includes(k)) localStorage.setItem(CUSTOM_TAGS_KEY, JSON.stringify([...cur, k]));
+  } catch { /* ignore */ }
+}
+
+function DeskTagsControl({ value = [], onChange }) {
+  const s = useStore();
+  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [customs, setCustoms] = useState(readCustomTags);
+
+  const allTags = useMemo(() => {
+    const map = new Map(DESK_TAGS.map(([k, l]) => [k, l]));
+    for (const tk of (s.tasks || [])) {
+      for (const tg of (tk.tags || [])) {
+        const k = String(tg || '').trim().toLowerCase();
+        if (k && !map.has(k)) map.set(k, deskTagLabel(k));
+      }
+    }
+    for (const tg of [...customs, ...(value || [])]) {
+      const k = String(tg || '').trim().toLowerCase();
+      if (k && !map.has(k)) map.set(k, deskTagLabel(k));
+    }
+    return [...map.entries()];
+  }, [s.tasks, customs, value]);
+
+  const toggle = (k) => {
+    const next = value.includes(k) ? value.filter((x) => x !== k) : [...value, k];
+    onChange(next);
+  };
+
+  const commitNew = () => {
+    const clean = draft.trim().toLowerCase().slice(0, 24);
+    setDraft('');
+    setAdding(false);
+    if (!clean) return;
+    saveCustomTag(clean);
+    setCustoms((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    if (!value.includes(clean)) onChange([...value, clean]);
+  };
+
+  return (
+    <div className="vt-tags-dd">
+      {allTags.map(([k, l]) => (
+        <button key={k} type="button" className={cx('vt-tag-tog', value.includes(k) && 'on')} onClick={() => toggle(k)}>
+          {l}
+        </button>
+      ))}
+      {adding ? (
+        <span className="vt-tag-new">
+          <input
+            autoFocus
+            maxLength={24}
+            placeholder="Tag name…"
+            aria-label="New desk tag name"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitNew}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitNew(); }
+              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDraft(''); setAdding(false); }
+            }}
+          />
+        </span>
+      ) : (
+        <button type="button" className="vt-tag-add" onClick={() => setAdding(true)}>
+          <Icon n="plus" /><span>New tag</span>
+        </button>
+      )}
+    </div>
+  );
+}
 function useTaskFields() {
   const [fields, setFields] = useState(() => {
     try { const raw = JSON.parse(localStorage.getItem(FIELDS_KEY) || '[]'); return Array.isArray(raw) ? raw : []; } catch { return []; }
@@ -97,9 +195,10 @@ function QuickAddRow({ defaults = {}, placeholder = 'New task…', onAdded, comp
 }
 
 // ── One Spreadsheet Row (with inline subtask expansion + inline Base UI cell popovers) ──
-function SheetRow({ t, selected, focused, expanded, onToggleExpand, onOpen, depth = 0, showProject = true, fields = [] }) {
+function SheetRow({ t, selected, focused, expanded, onToggleExpand, onOpen, depth = 0, showProject = true, fields = [], deskMode = false, parentTask = null }) {
   const s = useStore(), today = iso(), late = isOverdue(t, today), done = t.status === 'done';
   const hasSubs = t.sub_total > 0;
+  const isInformedOnly = deskMode && !t.who?.includes(s.me) && t.inf?.includes(s.me);
   const toggleDone = (e) => { e.stopPropagation(); s.saveTask(t.id, { status: done ? 'in_progress' : 'done' }); };
 
   return (
@@ -136,6 +235,12 @@ function SheetRow({ t, selected, focused, expanded, onToggleExpand, onOpen, dept
         </button>
         <div className="vt-title-wrap">
           <span className="vt-title trunc">{t.title}</span>
+          {deskMode && t.p && depth === 0 && (
+            <span className="vt-chip vt-sub-of" title={parentTask ? `Subtask of ${parentTask.title}` : 'Subtask'}>
+              ↳ {parentTask ? parentTask.title.slice(0, 26) : 'Subtask'}
+            </span>
+          )}
+          {isInformedOnly && <span className="vt-chip vt-inf-tag" title="You are tagged as Informed on this task">Informed</span>}
           {hasSubs && <span className="vt-chip num" title={`${t.sub_done} of ${t.sub_total} subtasks done`}>{t.sub_done}/{t.sub_total}</span>}
           {t.comments > 0 && (
             <button type="button" className="vt-chip vt-chip-btn num" title={`${t.comments} comments — click to reply`} onClick={(e) => { e.stopPropagation(); onOpen(t.id); }}>
@@ -143,7 +248,7 @@ function SheetRow({ t, selected, focused, expanded, onToggleExpand, onOpen, dept
             </button>
           )}
           {t.ext > 0 && <span className="vt-chip warn num" title={`${t.ext} deadline extensions`}>{t.ext} ext</span>}
-          {t.tags?.map((tg) => <span key={tg} className="vt-dtag">{tg.toUpperCase()}</span>)}
+          {t.tags?.map((tg) => <span key={tg} className="vt-dtag">{deskTagLabel(tg)}</span>)}
         </div>
         <button type="button" className="vt-open-cue" aria-label={`Open ${t.title}`} onClick={(e) => { e.stopPropagation(); onOpen(t.id); }}>
           Open
@@ -212,7 +317,7 @@ function SheetRow({ t, selected, focused, expanded, onToggleExpand, onOpen, dept
 }
 
 // ── Full-bleed Airtable/Notion Sheet Grid (with Group By + Inline Subtasks + Keyboard J/K) ──
-export function TaskGrid({ tasks, allTasks, groupBy, sortBy, onSort, density, openTaskId, focusIdx, defaults, onOpen, showProject = true, fields = [] }) {
+export function TaskGrid({ tasks, allTasks, groupBy, sortBy, onSort, density, openTaskId, focusIdx, defaults, onOpen, showProject = true, fields = [], deskMode = false }) {
   const s = useStore();
   const [collapsed, setCollapsed] = useState({});
   const [expanded, setExpanded] = useState({});
@@ -269,6 +374,7 @@ export function TaskGrid({ tasks, allTasks, groupBy, sortBy, onSort, density, op
     const idx = depth === 0 ? rowCursor++ : -1;
     const isExp = !!expanded[t.id];
     const children = isExp ? allTasks.filter((x) => x.p === t.id) : [];
+    const parentTask = depth === 0 && t.p ? allTasks.find((x) => x.id === t.p) : null;
     return (
       <Fragment key={t.id}>
         <SheetRow
@@ -281,6 +387,8 @@ export function TaskGrid({ tasks, allTasks, groupBy, sortBy, onSort, density, op
           onOpen={onOpen}
           showProject={showProject}
           fields={fields}
+          deskMode={deskMode}
+          parentTask={parentTask}
         />
         {isExp && children.map((ch) => renderTree(ch, depth + 1))}
         {isExp && (
@@ -476,17 +584,15 @@ function TaskCommentComposer({ taskId }) {
     } else if (it.kind === 'custom') {
       setCustomCal(true);
     } else if (it.kind === 'date') {
-      setRems((list) => [...list, { id: Math.random(), remind_at: it.remind_at, label: it.label }]);
+      setRems((list) => [...list, { id: Math.random(), remind_at: it.remind_at, label: it.label, recipients: [s.me] }]);
       replaceAt(it.tag);
     }
   };
 
-  const pickCustomRemind = ({ due, due_time, remind }) => {
-    const effective = remind && remind !== 'none' ? remind : (due_time ? 'at_time' : 'on_day');
-    const remindAt = computeLagosRemindIso(due, due_time, effective);
-    const lbl = `${formatDue(due, due_time)} · ${remindLabel(effective)}`;
-    if (remindAt) setRems((list) => [...list, { id: Math.random(), remind_at: remindAt, label: lbl }]);
-    replaceAt(`@${formatDue(due, due_time)}`);
+  const pickCustomRemind = ({ remind_at, label, recipients }) => {
+    const lbl = label || formatRemindShort(remind_at);
+    if (remind_at) setRems((list) => [...list, { id: Math.random(), remind_at, label: lbl, recipients: recipients?.length ? recipients : [s.me] }]);
+    replaceAt(`@${lbl}`);
   };
 
   const triggerAtBtn = () => {
@@ -517,7 +623,7 @@ function TaskCommentComposer({ taskId }) {
     e.preventDefault();
     if (!text.trim() || busy) return;
     setBusy(true);
-    const out = await s.commentTask(taskId, text, rems.map(({ remind_at, label }) => ({ remind_at, label })));
+    const out = await s.commentTask(taskId, text, rems.map(({ remind_at, label, recipients }) => ({ remind_at, label, ...(recipients?.length ? { recipients } : {}) })));
     setBusy(false);
     if (out) {
       setText('');
@@ -532,10 +638,9 @@ function TaskCommentComposer({ taskId }) {
       {atStart >= 0 && (
         <div className="vt-at-pop" role="listbox" aria-label="Mention person or set reminder">
           {customCal ? (
-            <DateRemindPanel
-              initialDate={today}
-              initialRemind="on_day"
-              requireRemind
+            <MessageRemindPanel
+              members={s.team}
+              showNote={false}
               submitLabel="Add reminder"
               onSubmit={pickCustomRemind}
               onCancel={() => setCustomCal(false)}
@@ -591,7 +696,7 @@ function TaskCommentComposer({ taskId }) {
           {rems.map((r) => (
             <span key={r.id} className="vt-rem-pill">
               <Icon n="bell" />
-              <span>{r.label}</span>
+              <span>{remindWhoLabel(r.recipients, s)} · {r.label}</span>
               <button type="button" aria-label="Remove reminder" onClick={() => setRems((l) => l.filter((x) => x.id !== r.id))}><Icon n="x" /></button>
             </span>
           ))}
@@ -602,6 +707,7 @@ function TaskCommentComposer({ taskId }) {
         <input
           ref={inpRef}
           className="vt-com-inp"
+          data-has-at="1"
           value={text}
           maxLength={2000}
           placeholder="Comment, @mention someone, or @remind…"
@@ -609,7 +715,7 @@ function TaskCommentComposer({ taskId }) {
           onChange={(e) => { setText(e.target.value); syncAt(e.target.value, e.target.selectionStart); }}
           onKeyDown={onKeyDown}
         />
-        <button type="button" className="vt-at-btn" aria-label="Mention person or add reminder" title="Mention person or add reminder (@)" onClick={triggerAtBtn}>
+        <button type="button" className={cx('vt-at-btn', (atStart >= 0 || text.includes('@')) && 'is-on')} aria-label="Mention person or add reminder" title="Mention person or add reminder (@)" onClick={triggerAtBtn}>
           <Icon n="at" />
         </button>
         <button className="btn dark" disabled={!text.trim() || busy}>Send</button>
@@ -629,8 +735,9 @@ export function TaskPeek({ id, onOpen, onClose }) {
   const [subTitle, setSubTitle] = useState('');
   const [showLog, setShowLog] = useState(false);
   const [busySub, setBusySub] = useState(false);
+  const [hlCommentsOpen, setHlCommentsOpen] = useState(false);
 
-  useEffect(() => { s.loadTaskDetail(id); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { s.loadTaskDetail(id); s.loadInlineComments('task', id); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (t) { setTitle(t.title); setDesc(t.desc || ''); } }, [t?.id, t?.title, t?.desc]);
   useEffect(() => {
     const k = (e) => { if (e.key === 'Escape' && !document.querySelector('dialog[open],.vt-at-pop')) { e.stopPropagation(); onClose(); } };
@@ -648,10 +755,6 @@ export function TaskPeek({ id, onOpen, onClose }) {
 
   const saveTitle = () => { if (title.trim() && title.trim() !== t.title) s.saveTask(t.id, { title: title.trim() }); else setTitle(t.title); };
   const saveDesc = () => { if (desc !== (t.desc || '')) s.saveTask(t.id, { desc }); };
-  const toggleTag = (tag) => {
-    const arr = t.tags || [];
-    s.saveTask(t.id, { tags: arr.includes(tag) ? arr.filter((x) => x !== tag) : [...arr, tag] });
-  };
   const addSubtask = async (e) => {
     e.preventDefault();
     const v = subTitle.trim();
@@ -662,9 +765,11 @@ export function TaskPeek({ id, onOpen, onClose }) {
     if (out) setSubTitle('');
   };
 
+  const openHlCount = groupThreads(s.getInlineComments('task', id)).filter((th) => !th.resolved).length;
+
   return (
     <div className="vt-peek-bg" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <aside className={cx('vt-peek', full && 'is-full')} role="dialog" aria-label={t.title}>
+      <aside className={cx('vt-peek', full && 'is-full')} role="dialog" aria-label={t.title} data-cm-type="task" data-cm-target={t.id} data-cm-label={t.title}>
         <header className="vt-peek-h">
           <div className="vt-peek-crumb">
             <button type="button" className="vt-ic-btn" aria-label={full ? 'Side peek' : 'Expand view'} title={full ? 'Side peek' : 'Expand view'} onClick={() => setFull(!full)}>
@@ -681,6 +786,27 @@ export function TaskPeek({ id, onOpen, onClose }) {
             )}
           </div>
           <div className="vt-peek-acts">
+            {t.due && (
+              <button
+                type="button"
+                className="vt-ctl"
+                title="Add task to Google Calendar"
+                onClick={async () => {
+                  const startsAt = `${t.due}T${t.due_time && /^\d{2}:\d{2}$/.test(t.due_time) ? t.due_time : '09:00'}:00+01:00`;
+                  const details = `${t.desc ? `${t.desc}\n\n` : ''}Open task: ${window.location.origin}/team?view=workspace&v=office&t=${t.id}`;
+                  const res = await s.syncToGoogleCalendar({ title: `Task: ${t.title}`, startsAt, durationMins: 30, details, taskId: t.id, eventId: t.cal_id || undefined });
+                  if (res?.synced) s.say('Synced to Google Calendar');
+                  else window.open(res?.fallbackUrl || buildGcalUrl({ title: `Task: ${t.title}`, startsAt, durationMins: 30, details }), '_blank', 'noopener,noreferrer');
+                }}
+              >
+                <Icon n="calendar" /><span>Calendar</span>
+              </button>
+            )}
+            {openHlCount > 0 && (
+              <button type="button" className="vt-ctl" onClick={() => setHlCommentsOpen(true)}>
+                <Icon n="chat-teardrop-text" /><span>Highlights · {openHlCount}</span>
+              </button>
+            )}
             <button type="button" className={cx('btn', done ? '' : 'orange')} onClick={() => s.saveTask(t.id, { status: done ? 'in_progress' : 'done' })}>
               <Icon n="check" /><span>{done ? 'Reopen' : 'Mark done'}</span>
             </button>
@@ -750,10 +876,8 @@ export function TaskPeek({ id, onOpen, onClose }) {
             <dd><ProjectPopover value={t.g} onChange={(g) => s.saveTask(t.id, { g })} /></dd>
 
             <dt>Desk tags</dt>
-            <dd className="vt-tags-dd">
-              {DESK_TAGS.map(([k, l]) => (
-                <button key={k} type="button" className={cx('vt-tag-tog', t.tags?.includes(k) && 'on')} onClick={() => toggleTag(k)}>{l}</button>
-              ))}
+            <dd>
+              <DeskTagsControl value={t.tags || []} onChange={(tags) => s.saveTask(t.id, { tags })} />
             </dd>
           </dl>
 
@@ -859,6 +983,9 @@ export function TaskPeek({ id, onOpen, onClose }) {
           </footer>
         </div>
       </aside>
+      {hlCommentsOpen && (
+        <InlineCommentsDrawer type="task" target={t.id} title={`Highlights · ${t.title}`} onClose={() => setHlCommentsOpen(false)} />
+      )}
     </div>
   );
 }
@@ -875,6 +1002,7 @@ export function NewTaskDialog({ initial = {}, onClose, onCreated }) {
   const [dueTime, setDueTime] = useState(initial.due_time || null);
   const [remind, setRemind] = useState(initial.remind || 'none');
   const [who, setWho] = useState(initial.who || [s.me]);
+  const [inf, setInf] = useState(initial.inf || []);
   const [tags, setTags] = useState(initial.tags || []);
   const [busy, setBusy] = useState(false);
 
@@ -890,7 +1018,7 @@ export function NewTaskDialog({ initial = {}, onClose, onCreated }) {
     setBusy(true);
     const out = await s.saveTask(null, {
       title: title.trim(), desc, status, priority, g: group || null, due: due || null, due_time: dueTime || null, remind: remind || 'none',
-      who, tags, ...(initial.p && { p: initial.p }), ...(initial.src && { src: initial.src }),
+      who, inf, tags, ...(initial.p && { p: initial.p }), ...(initial.src && { src: initial.src }),
     });
     setBusy(false);
     if (out) { s.say('Task created'); onCreated?.(out); onClose(); }
@@ -903,7 +1031,7 @@ export function NewTaskDialog({ initial = {}, onClose, onCreated }) {
           <div className="phed-head">
             <div>
               <h2 id="ntkT">{initial.src ? 'Create task from message' : 'New task'}</h2>
-              <p>Syncs immediately to All Tasks and assigned Office desks.</p>
+              <p>Syncs immediately to All Tasks and every Responsible or Informed person’s Office.</p>
             </div>
             <button type="button" className="x" aria-label="Close" onClick={onClose}><Icon n="x" /></button>
           </div>
@@ -914,14 +1042,13 @@ export function NewTaskDialog({ initial = {}, onClose, onCreated }) {
               <StatusPopover value={status} onChange={setStatus} />
               <PriorityPopover value={priority} onChange={setPriority} />
               <DueDatePopover value={due} dueTime={dueTime} remind={remind} align="start" emptyLabel="Due & remind" onChange={(p) => { setDue(p.due ?? null); setDueTime(p.due_time ?? null); setRemind(p.remind || 'none'); }} />
-              <PeoplePopover value={who} align="start" emptyText="Assign" onChange={setWho} />
+              <PeoplePopover value={who} align="start" label="Responsible" emptyText="Responsible" onChange={setWho} />
+              <PeoplePopover value={inf} align="start" label="Informed" emptyText="Informed" onChange={setInf} />
               <ProjectPopover value={group} onChange={setGroup} emptyText="Personal" />
             </div>
             <div className="vt-modal-tags">
               <span>Desk tags</span>
-              {DESK_TAGS.map(([k, l]) => (
-                <button key={k} type="button" className={cx('vt-tag-tog', tags.includes(k) && 'on')} onClick={() => setTags(tags.includes(k) ? tags.filter((x) => x !== k) : [...tags, k])}>{l}</button>
-              ))}
+              <DeskTagsControl value={tags} onChange={setTags} />
             </div>
           </div>
           <footer>
@@ -1060,6 +1187,9 @@ export function AutomationsSheet({ onClose }) {
           </div>
         </div>
       </aside>
+      {hlCommentsOpen && (
+        <InlineCommentsDrawer type="task" target={t.id} title={`Highlights · ${t.title}`} onClose={() => setHlCommentsOpen(false)} />
+      )}
     </div>
   );
 }
@@ -1131,7 +1261,7 @@ export function AllTasks({ openTaskId, onOpenTask, triggerNew, triggerAuto, onCl
       if (person && !t.who?.includes(person) && !t.inf?.includes(person)) return false;
       if (proj === '__personal__' ? !!t.g : proj && t.g !== proj) return false;
       if (pri && t.priority !== pri) return false;
-      if (ql && !`${t.title} ${t.desc}`.toLowerCase().includes(ql)) return false;
+      if (ql && !`${t.title} ${t.desc || ''} ${(t.tags || []).join(' ')}`.toLowerCase().includes(ql)) return false;
       if (view === 'all') return t.status !== 'done';
       if (view === 'overdue') return isOverdue(t, today);
       if (view === 'triage') return isTriage(t);
@@ -1236,26 +1366,38 @@ export function AllTasks({ openTaskId, onOpenTask, triggerNew, triggerAuto, onCl
 }
 
 // ── OFFICE SCREEN (Strictly Personal Desk — only tasks tagged to the signed-in user) ──
-export function Office({ openTaskId, onOpenTask, triggerNew, onClearTriggers }) {
+export function Office({ openTaskId, onOpenTask, triggerNew, triggerAuto, onClearTriggers }) {
   const s = useStore();
   const [tab, setTab] = useState('all');
+  const [q, setQ] = useState('');
+  const [proj, setProj] = useState('');
+  const [pri, setPri] = useState('');
+  const [role, setRole] = useState('all'); // all | who | inf
   const [groupBy, setGroupBy] = useState('none');
   const [sortBy, setSortBy] = useState('due');
   const [density, setDensity] = useState('comfortable');
   const [fields, setFields] = useTaskFields();
   const [creating, setCreating] = useState(false);
+  const [autoOpen, setAutoOpen] = useState(false);
 
   useEffect(() => { if (s.tasks === null) s.loadTasks(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (triggerNew) { setCreating(true); onClearTriggers?.(); } }, [triggerNew, onClearTriggers]);
+  useEffect(() => { if (triggerAuto) { setAutoOpen(true); onClearTriggers?.(); } }, [triggerAuto, onClearTriggers]);
 
   const today = iso();
   const all = s.tasks || [];
-
-  // Strictly personal: only root tasks where YOU are tagged (Responsible or Informed)
-  const deskTasks = useMemo(
-    () => all.filter((t) => !t.p && (t.who?.includes(s.me) || t.inf?.includes(s.me))),
-    [all, s.me],
+  const projects = useMemo(
+    () => Object.values(s.groups).filter((g) => g.kind === 'project' && !g.closed).sort((a, b) => a.name.localeCompare(b.name)),
+    [s.groups],
   );
+
+  // Every task & subtask anywhere in Workspace where YOU are tagged (Responsible or Informed).
+  // Subtasks whose parent is also tagged to you stay nested under that parent; standalone tagged subtasks appear directly.
+  const deskTasks = useMemo(() => {
+    const tagged = all.filter((t) => t.who?.includes(s.me) || t.inf?.includes(s.me));
+    const taggedIds = new Set(tagged.map((t) => t.id));
+    return tagged.filter((t) => !t.p || !taggedIds.has(t.p));
+  }, [all, s.me]);
 
   const counts = useMemo(() => ({
     all: deskTasks.filter((t) => t.status !== 'done').length,
@@ -1267,18 +1409,26 @@ export function Office({ openTaskId, onOpenTask, triggerNew, onClearTriggers }) 
   }), [deskTasks, today]);
 
   const shown = useMemo(() => {
+    const ql = q.trim().toLowerCase();
     const base = deskTasks.filter((t) => {
-      if (tab === 'all') return t.status !== 'done';
-      if (tab === 'next7') return isNext7(t, today);
-      if (tab === 'overdue') return isOverdue(t, today);
-      if (tab === 'triage') return isTriage(t);
-      if (tab === 'stale') return isStale(t);
-      return t.status === 'done';
+      if (tab === 'all' && t.status === 'done') return false;
+      if (tab === 'next7' && !isNext7(t, today)) return false;
+      if (tab === 'overdue' && !isOverdue(t, today)) return false;
+      if (tab === 'triage' && !isTriage(t)) return false;
+      if (tab === 'stale' && !isStale(t)) return false;
+      if (tab === 'done' && t.status !== 'done') return false;
+      if (proj === '__personal__' && t.g) return false;
+      if (proj && proj !== '__personal__' && t.g !== proj) return false;
+      if (pri && t.priority !== pri) return false;
+      if (role === 'who' && !t.who?.includes(s.me)) return false;
+      if (role === 'inf' && !t.inf?.includes(s.me)) return false;
+      if (ql && !`${t.title} ${t.desc || ''} ${(t.tags || []).join(' ')} ${t.g ? s.groups[t.g]?.name || '' : ''}`.toLowerCase().includes(ql)) return false;
+      return true;
     });
     return sortTasks(base, sortBy);
-  }, [deskTasks, tab, sortBy, today]);
+  }, [deskTasks, tab, q, proj, pri, role, sortBy, today, s.groups, s.me]);
 
-  const defaults = { who: [s.me] };
+  const defaults = { ...(proj && proj !== '__personal__' && { g: proj }), ...(pri && { priority: pri }), who: [s.me] };
   const tabItems = [
     { id: 'all', label: 'Open', count: counts.all },
     { id: 'next7', label: 'Next 7 days', count: counts.next7 },
@@ -1310,10 +1460,21 @@ export function Office({ openTaskId, onOpenTask, triggerNew, onClearTriggers }) 
       <div className="vt-vbar">
         <GlidingTabs items={tabItems} value={tab} onChange={setTab} label="My Desk views" />
         <div className="vt-ctls">
+          <label className="vt-search">
+            <Icon n="magnifying-glass" />
+            <input value={q} placeholder="Search…" aria-label="Search my desk" onChange={(e) => setQ(e.target.value)} />
+            {q && <button type="button" aria-label="Clear search" onClick={() => setQ('')}><Icon n="x" /></button>}
+          </label>
           <ViewControlPopover label="Group" value={groupBy} defaultValue="none" onChange={setGroupBy}
             options={[{ value: 'none', label: 'No grouping' }, { value: 'status', label: 'Status' }, { value: 'project', label: 'Project' }, { value: 'priority', label: 'Priority' }]} />
+          <ViewControlPopover label="Role" value={role} defaultValue="all" onChange={setRole}
+            options={[{ value: 'all', label: 'All my tasks' }, { value: 'who', label: 'In charge (Responsible)', dot: '#F75115' }, { value: 'inf', label: 'Informed', dot: '#025BE0' }]} />
+          <ViewControlPopover label="Project" value={proj} defaultValue="" onChange={setProj}
+            options={[{ value: '', label: 'All projects' }, { value: '__personal__', label: 'Personal tasks', dot: '#8C887F' }, ...projects.map((g) => ({ value: g.id, label: g.name, dot: '#F75115' }))]} />
+          <ViewControlPopover label="Priority" value={pri} defaultValue="" onChange={setPri}
+            options={[{ value: '', label: 'Any priority' }, ...PRIORITIES.map((p) => ({ value: p.id, label: p.label, dot: p.color }))]} />
           <ViewControlPopover label="Sort" value={sortBy} defaultValue="due" onChange={setSortBy}
-            options={[{ value: 'due', label: 'Due date' }, { value: 'priority', label: 'Priority' }, { value: 'status', label: 'Status' }, { value: 'updated', label: 'Last updated' }]} />
+            options={[{ value: 'due', label: 'Due date' }, { value: 'priority', label: 'Priority' }, { value: 'status', label: 'Status' }, { value: 'updated', label: 'Last updated' }, { value: 'title', label: 'Title' }]} />
           <FieldsPopover value={fields} onChange={setFields} />
           <button type="button" className="vt-ctl vt-dens" onClick={() => setDensity((d) => (d === 'comfortable' ? 'compact' : 'comfortable'))}>
             {density === 'compact' ? 'Compact' : 'Standard'}
@@ -1336,6 +1497,7 @@ export function Office({ openTaskId, onOpenTask, triggerNew, onClearTriggers }) 
             defaults={defaults}
             onOpen={onOpenTask}
             fields={fields}
+            deskMode
           />
         )}
         {s.tasks !== null && !shown.length && tab !== 'all' && (
@@ -1344,6 +1506,7 @@ export function Office({ openTaskId, onOpenTask, triggerNew, onClearTriggers }) 
       </div>
 
       {creating && <NewTaskDialog initial={defaults} onClose={() => setCreating(false)} onCreated={(t) => onOpenTask(t.id)} />}
+      {autoOpen && <AutomationsDrawer scope="tasks" targetId={null} title="All Tasks · Office" onClose={() => setAutoOpen(false)} />}
     </div>
   );
 }

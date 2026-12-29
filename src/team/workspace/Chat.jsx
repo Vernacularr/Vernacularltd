@@ -1,11 +1,14 @@
 // A conversation: the messages, threads, the people beside it, and the strips above it.
 import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Popover } from '@base-ui/react/popover';
 import { Av, Dialog, EMOJI, Faces, Icon, Rich, Steps, Time, clock, cx, dayName, dot, is, iso, list, secs, size, some, stamp, statusText, useLink, useStore } from './kit.jsx';
 import { Nav, routeUrl } from './nav.js';
 import { KIND_ICON, about, googlePreviewUrl, play } from './files.js';
 import Composer, { EmojiPop } from './Composer.jsx';
 import { Join } from './Group.jsx';
 import { NewTaskDialog } from './Tasks.jsx';
+import { MessageRemindPanel, formatRemindShort, remindWhoInline, remindWhoLabel } from './TaskCells.jsx';
+import { InlineCommentPopover, groupThreads } from './InlineComments.jsx';
 
 export const subOf = (g, s) => (g.kind === 'dm' ? `${s.other(g).job ? `${s.other(g).job}, ` : ''}${statusText(s.other(g)).replace(/^[A-Z]/, (c) => c.toLowerCase())}`
   : g.auto === 'all' ? 'Everyone at Vernacular' : g.auto === 'managers' ? 'Private' : g.kind === 'team' ? 'Internal' : [some(g.services), g.client && `for ${g.client}`].filter(Boolean).join(', '));
@@ -139,7 +142,9 @@ const gap = (a, b) => new Date(b) - new Date(a) < 15 * 60e3;
 export function Message({ m, before, g, inThread, hit }) {
   const s = useStore(), nav = useContext(Nav);
   const [pick, setPick] = useState(false), [sheet, setSheet] = useState(false), [sure, setSure] = useState(false), [toTask, setToTask] = useState(false);
+  const [remindOpen, setRemindOpen] = useState(false), [moreOpen, setMoreOpen] = useState(false), [moreMode, setMoreMode] = useState('menu'), [remindDlg, setRemindDlg] = useState(false);
   const [editing, setEditing] = useState(false), [draft, setDraft] = useState(''), [saving, setSaving] = useState(false);
+  const [openHlAnchor, setOpenHlAnchor] = useState(null);
   const ref = useRef(null), hold = useRef(0), edRef = useRef(null);
   useLayoutEffect(() => { if (hit) ref.current?.scrollIntoView({ block: 'center' }); }, [hit]);
   useLayoutEffect(() => {
@@ -188,12 +193,45 @@ export function Message({ m, before, g, inThread, hit }) {
     onTouchMove: (e) => { const h = hold.current; if (h && Math.hypot(e.touches[0].clientX - h.x, e.touches[0].clientY - h.y) > 8) clearTimeout(h.t); },
     onTouchEnd: () => clearTimeout(hold.current?.t), onTouchCancel: () => clearTimeout(hold.current?.t), onContextMenu: (e) => { if (is('(hover:none)')) e.preventDefault(); },
   } : {};
-  const actions = [['Reply in thread', 'chat-teardrop-text', thread, can && !inThread], ['Create task', 'check-square', () => setToTask(true), can], ['Edit message', 'pencil-simple', startEdit, canEdit], ['Copy link', 'link', copyLink, can], ['Copy text', 'file-text', copy, !!m.x], ['Delete message', 'trash', () => { setSheet(false); setSure(true); }, can && m.u === s.me]];
+  const members = g.who.map((x) => s.person(x.e)).filter((x) => x.active);
+  const scheduleReminder = async ({ remind_at, label, recipients, note }) => {
+    setRemindOpen(false); setMoreOpen(false); setMoreMode('menu'); setRemindDlg(false);
+    const out = await s.remindMessage(m.id, remind_at, recipients, label, note);
+    if (out?.length) {
+      const who = remindWhoLabel(recipients, s);
+      s.say(`Reminder set (${who}) · ${label || formatRemindShort(remind_at)}`);
+    }
+  };
+  const msgRems = (s.msgReminders || []).filter((r) => r.m === m.id);
+  const groupedRems = [];
+  for (const r of msgRems) {
+    const k = `${r.at}|${r.by}`;
+    let slot = groupedRems.find((x) => x.k === k);
+    if (!slot) { slot = { k, at: r.at, label: r.label, by: r.by, ids: [], recipients: [] }; groupedRems.push(slot); }
+    slot.ids.push(r.id);
+    if (!slot.recipients.includes(r.to)) slot.recipients.push(r.to);
+  }
+  const cancelRemGroup = async (slot) => {
+    for (const id of slot.ids) await s.deleteMsgReminder(id);
+    s.say('Reminder cancelled');
+  };
+  const actions = [
+    ['Remind me or us', 'bell', () => setRemindDlg(true), can],
+    ['Reply in thread', 'chat-teardrop-text', thread, can && !inThread],
+    ['Create task', 'check-square', () => setToTask(true), can],
+    ['Edit message', 'pencil-simple', startEdit, canEdit],
+    ['Copy link', 'link', copyLink, can],
+    ['Copy text', 'file-text', copy, !!m.x],
+    ['Delete message', 'trash', () => { setSheet(false); setSure(true); }, can && m.u === s.me],
+  ];
+  const msgHlThreads = groupThreads(s.getInlineComments('message', m.id)).filter((th) => !th.resolved);
+  const hasTag = !m.gone && !!m.x && (/@\[[^\]]+\]/.test(m.x) || /(^|\s)@all\b/.test(m.x));
+  const hasMyTag = !m.gone && !!m.x && (m.x.includes(`@[${s.me}]`) || /(^|\s)@all\b/.test(m.x));
   return (
-    <article ref={ref} className={cx('m', more && 'more', m.urgent && !m.gone && 'urgent', hit && 'hit', m.state && 'wait-send', editing && 'editing')} {...touch}>
+    <article ref={ref} className={cx('m', more && 'more', m.urgent && !m.gone && 'urgent', hasMyTag ? 'has-my-tag' : hasTag && 'has-tag', hit && 'hit', m.state && 'wait-send', editing && 'editing')} data-cm-type={!m.gone && !m.state ? 'message' : undefined} data-cm-target={!m.gone && !m.state ? m.id : undefined} data-cm-label={g.name} {...touch}>
       {more ? <Time at={m.at} className="gut num" /> : <button type="button" className="avb" tabIndex={-1} aria-label={`${p.name}, profile`} onClick={() => nav.person(m.u)}><Av p={p} status={false} /></button>}
       <div>
-        {!more && <div className="who">{m.urgent && !m.gone && <span className="urg">Urgent</span>}<button type="button" className="nm" onClick={() => nav.person(m.u)}><strong>{p.name}</strong></button><span>{g.kind === 'dm' ? p.job : s.role(g, m.u)}</span><Time at={m.at} />{m.edited && !m.gone && <span className="ed">(edited)</span>}</div>}
+        {!more && <div className="who">{m.urgent && !m.gone && <span className="urg">Urgent</span>}{hasTag && <span className="m-tag-badge">{hasMyTag ? 'Tagged you' : 'Tagged'}</span>}<button type="button" className="nm" onClick={() => nav.person(m.u)}><strong>{p.name}</strong></button><span>{g.kind === 'dm' ? p.job : s.role(g, m.u)}</span><Time at={m.at} />{m.edited && !m.gone && <span className="ed">(edited)</span>}</div>}
         {editing ? (
           <form className="edit-box" onSubmit={saveEdit}>
             <textarea ref={edRef} rows={1} value={draft} maxLength={7000} aria-label="Edit message" onChange={(e) => setDraft(e.target.value)} onKeyDown={editKeys} />
@@ -203,25 +241,119 @@ export function Message({ m, before, g, inThread, hit }) {
               <button className="btn dark" disabled={saving || (!draft.trim() && !(m.files && m.files.length))}>{saving ? 'Saving…' : 'Save'}</button>
             </div>
           </form>
-        ) : m.gone ? <div className="body gone">Message deleted</div> : m.x && <div className="body"><Rich x={m.x} />{more && m.edited && <span className="ed"> (edited)</span>}</div>}
+        ) : m.gone ? <div className="body gone">Message deleted</div> : m.x && <div className="body">{more && hasTag && <span className="m-tag-badge m-tag-inline">{hasMyTag ? 'Tagged you' : 'Tagged'}</span>}<Rich x={m.x} highlights={msgHlThreads} onHighlightClick={(th) => setOpenHlAnchor(th.anchor)} />{more && m.edited && <span className="ed"> (edited)</span>}</div>}
         {!m.gone && <ReachLine m={m} />}
         {m.urgent && !m.gone && !m.state && <Seen m={m} g={g} />}
         {m.files && <Files files={m.files} />}
         {m.state === 'sending' && <p className="st">Sending…</p>}
         {m.state === 'failed' && <p className="st bad" role="alert">{m.why || 'Not sent. Check your connection.'} <button type="button" onClick={() => s.post(m)}>Try again</button> <button type="button" onClick={() => s.discard(m)}>Delete</button></p>}
         {m.r && <div className="reacts">{m.r.map(([e, who]) => { const on = who.includes(s.me); return <button key={e} type="button" className={cx('react num', on && 'on')} aria-pressed={on} title={list(who.map((x) => (x === s.me ? 'You' : s.first(x))))} aria-label={`${e} ${who.length}, from ${list(who.map((x) => (x === s.me ? 'you' : s.first(x))))}`} onClick={() => !shut && react(e)}><em>{e}</em>{who.length}</button>; })}</div>}
+        {groupedRems.length > 0 && !m.gone && (
+          <div className="msg-rems">
+            {groupedRems.map((slot) => (
+              <span key={slot.k} className="msg-rem-pill">
+                <Icon n="bell" />
+                <span>Remind <strong>{remindWhoInline(slot.recipients, s)}</strong> · <b className="num">{formatRemindShort(slot.at)}</b></span>
+                <button type="button" aria-label="Cancel reminder" title="Cancel reminder" onClick={() => cancelRemGroup(slot)}><Icon n="x" /></button>
+              </span>
+            ))}
+          </div>
+        )}
+        {msgHlThreads.length > 0 && !m.gone && (
+          <div className="msg-hl-cms">
+            {msgHlThreads.map((th) => (
+              <InlineCommentPopover
+                key={th.id}
+                type="message"
+                target={m.id}
+                anchor={th.anchor}
+                kind="text"
+                quote={th.quote}
+                label={th.quote ? `“${th.quote.slice(0, 36)}${th.quote.length > 36 ? '…' : ''}”` : 'Highlight comment'}
+                open={openHlAnchor === th.anchor}
+                onOpenChange={(o) => setOpenHlAnchor(o ? th.anchor : null)}
+                alwaysShow
+              />
+            ))}
+          </div>
+        )}
         {m.thr && !inThread && <button type="button" className="thr" onClick={thread}><Faces who={[...new Set(m.thr.map((x) => x.u))].slice(0, 3).map((e) => s.person(e))} /><strong>{m.thr.length} {m.thr.length > 1 ? 'replies' : 'reply'}</strong><span className="num">Last at {stamp(m.thr.at(-1).at)}</span></button>}
       </div>
-      {can && !editing && <div className={cx('tools', pick && 'open')}>
+      {can && !editing && <div className={cx('tools', (pick || remindOpen || moreOpen) && 'open')}>
         <button type="button" onClick={() => react('👍')} aria-label="React with thumbs up">👍</button><button type="button" onClick={() => react('🔥')} aria-label="React with fire">🔥</button>
-        <button type="button" onClick={() => setPick(!pick)} aria-label="Another reaction" title="Another reaction" aria-expanded={pick}><Icon n="smiley" /></button>
+        <button type="button" onClick={() => { setRemindOpen(false); setMoreOpen(false); setPick(!pick); }} aria-label="Another reaction" title="Another reaction" aria-expanded={pick}><Icon n="smiley" /></button>
         {!inThread && <button type="button" onClick={thread} aria-label="Reply in thread" title="Reply in thread"><Icon n="chat-teardrop-text" /></button>}
-        <button type="button" onClick={() => setToTask(true)} aria-label="Create task from message" title="Create task"><Icon n="check-square" /></button>
-        {canEdit && <button type="button" onClick={startEdit} aria-label="Edit message" title="Edit message"><Icon n="pencil-simple" /></button>}
-        <button type="button" onClick={copyLink} aria-label="Copy link to message" title="Copy link"><Icon n="link" /></button>
-        {m.u === s.me && <button type="button" onClick={() => setSure(true)} aria-label="Delete message" title="Delete message"><Icon n="trash" /></button>}
+        <Popover.Root open={remindOpen} onOpenChange={(v) => { setRemindOpen(v); if (v) { setPick(false); setMoreOpen(false); } }}>
+          <Popover.Trigger aria-label="Remind me or us about this message" title="Remind me or us">
+            <Icon n="bell" />
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Positioner sideOffset={6} align="end" collisionPadding={10} className="vt-pop-pos">
+              <Popover.Popup className="vt-pop-card v-mr-card">
+                <MessageRemindPanel members={members} onSubmit={scheduleReminder} onCancel={() => setRemindOpen(false)} />
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
+        <Popover.Root open={moreOpen} onOpenChange={(v) => { setMoreOpen(v); if (!v) setMoreMode('menu'); if (v) { setPick(false); setRemindOpen(false); } }}>
+          <Popover.Trigger className="tools-more" aria-label="More message actions" title="More actions">
+            <span aria-hidden="true">•••</span>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Positioner sideOffset={6} align="end" collisionPadding={10} className="vt-pop-pos">
+              <Popover.Popup className={cx('vt-pop-card', moreMode === 'remind' && 'v-mr-card')}>
+                {moreMode === 'remind' ? (
+                  <MessageRemindPanel members={members} onSubmit={scheduleReminder} onCancel={() => setMoreMode('menu')} />
+                ) : (
+                  <>
+                    <div className="vt-pop-head">Message actions</div>
+                    <button type="button" className="vt-pop-item" onClick={() => setMoreMode('remind')}>
+                      <Icon n="bell" className="vt-at-ic" />
+                      <span>Remind me / us…</span>
+                      <Icon n="caret-right" className="vt-pop-ck" />
+                    </button>
+                    <button type="button" className="vt-pop-item" onClick={() => { setMoreOpen(false); setToTask(true); }}>
+                      <Icon n="check-square" />
+                      <span>Create task</span>
+                    </button>
+                    {canEdit && (
+                      <button type="button" className="vt-pop-item" onClick={() => { setMoreOpen(false); startEdit(); }}>
+                        <Icon n="pencil-simple" />
+                        <span>Edit message</span>
+                      </button>
+                    )}
+                    <button type="button" className="vt-pop-item" onClick={() => { setMoreOpen(false); copyLink(); }}>
+                      <Icon n="link" />
+                      <span>Copy link</span>
+                    </button>
+                    {m.x && (
+                      <button type="button" className="vt-pop-item" onClick={() => { setMoreOpen(false); copy(); }}>
+                        <Icon n="file-text" />
+                        <span>Copy text</span>
+                      </button>
+                    )}
+                    {m.u === s.me && (
+                      <>
+                        <div className="vt-pop-div" />
+                        <button type="button" className="vt-pop-item danger" onClick={() => { setMoreOpen(false); setSure(true); }}>
+                          <Icon n="trash" />
+                          <span>Delete message</span>
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
         {pick && <EmojiPop className="emo-msg" onPick={react} onClose={() => setPick(false)} />}
       </div>}
+      {remindDlg && (
+        <Dialog className="ask v-mr-dlg" aria-label="Set message reminder" onClose={() => setRemindDlg(false)}>
+          <MessageRemindPanel members={members} onSubmit={scheduleReminder} onCancel={() => setRemindDlg(false)} />
+        </Dialog>
+      )}
       {sheet && <Dialog className="ask sheet" aria-label="Message" onClose={() => setSheet(false)}>{can && <div className="emo">{EMOJI.slice(0, 12).map((e) => <button key={e} type="button" onClick={() => react(e)} aria-label={`React with ${e}`}>{e}</button>)}</div>}{actions.filter((a) => a[3]).map(([t, ic, f]) => <button key={t} type="button" className="opt" onClick={() => { setSheet(false); f(); }}><Icon n={ic} />{t}</button>)}</Dialog>}
       {toTask && <NewTaskDialog initial={{ title: s.decode(m.x).split('\n')[0].slice(0, 120) || m.files?.[0]?.name || '', desc: s.decode(m.x), g: g.kind === 'project' && !g.closed ? g.id : null, src: m.id, who: [s.me] }} onClose={() => setToTask(false)} onCreated={(t) => nav.task(t.id)} />}
       {sure && <Dialog className="ask shutd" aria-labelledby={`del-${m.id}`} onClose={() => setSure(false)}><form onSubmit={(e) => { e.preventDefault(); remove(); }}><header><div><h2 id={`del-${m.id}`}>Delete this message?</h2><p>It goes for everyone{m.files ? ', with its files' : ''}. This can’t be undone.</p></div></header>{m.x && <blockquote><Rich x={m.x.length > 160 ? `${m.x.slice(0, 160)}…` : m.x} links={false} /></blockquote>}<footer><button type="button" className="btn" onClick={() => setSure(false)}>Keep it</button><button className="btn dark">Delete message</button></footer></form></Dialog>}
@@ -242,7 +374,7 @@ export default function Chat({ g, at, inCall }) {
   const box = s.msgs[g.id], el = useRef(null), stick = useRef(true), keep = useRef(null), placed = useRef(false), top = useRef(0);
   const [far, setFar] = useState(false), [err, setErr] = useState('');
   const newAt = useRef(null);
-  const load = () => { setErr(''); s.load(g.id, at).then(() => s.show(g.id), (e) => setErr(e.message)); };
+  const load = () => { setErr(''); s.load(g.id, at).then(() => s.show(g.id), (e) => setErr(e.message)); s.loadGroupInlineComments(g.id); };
   useEffect(() => { const under = inCall ? s.open : null; s.show(g.id); newAt.current = s.newFrom[g.id] || null; load(); return () => { s.open = under; }; }, [g.id, at]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const msgs = box?.list || [];

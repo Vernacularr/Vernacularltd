@@ -161,13 +161,24 @@ async function hollerMail(d) {
 }
 
 export function reminderMailBody(item) {
+  const isMsg = item.kind === 'message';
+  const isNote = item.kind === 'note';
   const isComment = item.kind === 'comment';
-  const badge = isComment ? 'Task reminder' : 'Deadline reminder';
-  const headline = `Reminder: ${item.title}`;
-  const dueLine = item.due ? `${item.due}${item.due_time ? ` at ${item.due_time} WAT` : ''}` : null;
-  const detail = isComment && item.note ? item.note : `${item.label || 'Scheduled reminder'}${dueLine ? ` · Due ${dueLine}` : ''}`;
-  const url = `${SITE}/team?view=workspace&v=office&t=${item.task}`;
-  const text = `${headline}\n${item.project || 'Personal'}\n\n${detail}\n\nOpen task:\n${url}\n`;
+  const badge = isMsg ? 'Message reminder' : isNote ? 'Workspace reminder' : isComment ? 'Task reminder' : 'Deadline reminder';
+  const placeLabel = isMsg ? (item.group || 'Direct message') : isNote ? (item.label || 'Workspace') : (item.project || 'Personal');
+  const headline = isMsg ? `Reminder in ${placeLabel}` : `Reminder: ${item.title}`;
+  const dueLine = !isMsg && !isNote && item.due ? `${item.due}${item.due_time ? ` at ${item.due_time} WAT` : ''}` : null;
+  const detail = isMsg || isNote
+    ? (item.note || item.title || 'Scheduled reminder')
+    : isComment && item.note ? item.note : `${item.label || 'Scheduled reminder'}${dueLine ? ` · Due ${dueLine}` : ''}`;
+  const url = isMsg
+    ? linkTo(item.g, item.m)
+    : isNote
+      ? mentionUrl({ type: item.target_type, target: item.target_id, g: item.g })
+      : `${SITE}/team?view=workspace&v=office&t=${item.task}`;
+  const cta = isMsg ? 'Open message' : isNote ? 'Open in Workspace' : 'Open task';
+  const headingText = isMsg ? placeLabel : item.title;
+  const text = `${headline}\n${placeLabel}\n\n${detail}\n\n${cta}:\n${url}\n`;
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet"></head>
@@ -178,11 +189,11 @@ export function reminderMailBody(item) {
 <td style="padding:28px 24px;vertical-align:bottom"><img src="${SITE}/img/wordmark.png" width="167" height="40" alt="Vernacular" style="display:block;width:167px;height:auto;border:0"></td>
 <td align="right" style="padding:0;vertical-align:bottom">${stepMark()}</td></tr></table></td></tr>
 <tr><td style="padding:32px 24px 10px">
-<div style="font-size:13px;line-height:18px;font-weight:600;color:${C.orange}"><span style="display:inline-block;width:8px;height:8px;${fill(C.orange)};vertical-align:middle;margin-right:7px"></span>${esc(badge)} · ${esc(item.project || 'Personal')}</div>
-<div style="margin-top:8px;font-size:28px;line-height:33px;font-weight:700;letter-spacing:-.5px;color:${C.black}">${esc(item.title)}</div></td></tr>
-<tr><td style="padding:6px 24px 20px;font-size:16px;line-height:24px;color:${C.ink};white-space:pre-wrap;word-break:break-word">${esc(detail)}</td></tr>
-<tr><td style="padding:4px 24px 16px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="${C.orange}" style="${fill(C.orange)};border-radius:4px"><a href="${esc(url)}" style="display:inline-block;padding:14px 24px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">Open task</a></td></tr></table></td></tr>
-<tr><td style="padding:8px 24px 32px;font-size:13px;line-height:19px;color:${C.mute}">Sent by Vernacular Workspace because a reminder was scheduled for ${esc(item.label || 'now')}. Replies to this email are not seen by anyone.</td></tr>
+<div style="font-size:13px;line-height:18px;font-weight:600;color:${C.orange}"><span style="display:inline-block;width:8px;height:8px;${fill(C.orange)};vertical-align:middle;margin-right:7px"></span>${esc(badge)} · ${esc(placeLabel)}</div>
+<div style="margin-top:8px;font-size:28px;line-height:33px;font-weight:700;letter-spacing:-.5px;color:${C.black}">${esc(headingText)}</div></td></tr>
+<tr><td style="padding:6px 24px 20px;font-size:16px;line-height:24px;color:${C.ink};white-space:pre-wrap;word-break:break-word">${isMsg ? `<div style="padding:14px 16px;background:${C.alabaster};border-left:3px solid ${C.orange};border-radius:4px;color:${C.black}">${esc(detail)}</div>` : esc(detail)}</td></tr>
+<tr><td style="padding:4px 24px 16px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="${C.orange}" style="${fill(C.orange)};border-radius:4px"><a href="${esc(url)}" style="display:inline-block;padding:14px 24px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">${cta}</a></td></tr></table></td></tr>
+<tr><td style="padding:8px 24px 32px;font-size:13px;line-height:19px;color:${C.mute}">Sent by Vernacular Workspace because ${item.from ? `${esc(item.from)} scheduled a reminder` : 'a reminder was scheduled'} for ${esc(item.label || 'now')}. Replies to this email are not seen by anyone.</td></tr>
 </table></td></tr></table></body></html>`;
   return { subject: headline, text, html };
 }
@@ -215,10 +226,11 @@ async function reminderMail(d, s) {
   const failed = [];
   for (const item of all || []) {
     if (item.devices?.length) {
+      const isMsg = item.kind === 'message';
       await push(d, s, item.devices, {
-        title: `Reminder: ${item.title}`,
-        body: item.kind === 'comment' && item.note ? item.note : (item.label || 'Scheduled task reminder'),
-        url: `${SITE}/team?view=workspace&v=office&t=${item.task}`,
+        title: isMsg ? `Reminder in ${item.group || 'Chat'}` : `Reminder: ${item.title}`,
+        body: isMsg ? (item.note || item.title || 'Scheduled message reminder') : (item.kind === 'comment' && item.note ? item.note : (item.label || 'Scheduled task reminder')),
+        url: isMsg ? linkTo(item.g, item.m) : `${SITE}/team?view=workspace&v=office&t=${item.task}`,
         tag: `rem-${item.id}`,
       }).catch(() => {});
     }
@@ -261,11 +273,199 @@ ${item.note ? `<div style="margin-top:10px;padding:12px 14px;background:${C.alab
   return { subject: headline, text, html };
 }
 
+function mentionUrl(item) {
+  const t = item.type || 'general';
+  if (t === 'holler' && item.target) return `${SITE}/team?view=workspace&holler=${encodeURIComponent(item.target)}`;
+  if ((t === 'chat' || t === 'message') && item.g) return linkTo(item.g, item.target || undefined);
+  if (t === 'task' && item.target) return `${SITE}/team?view=workspace&v=office&t=${item.target}`;
+  if (t === 'goal' && item.target) return `${SITE}/team?view=workspace&v=goals&gl=${item.target}`;
+  if (t === 'project' && item.target) return `${SITE}/team?view=workspace&v=projects&pr=${item.target}`;
+  if (t === 'page' && item.target) return item.g ? `${SITE}/team?view=workspace&v=projects&pr=${item.g}&tab=docs&pg=${item.target}` : `${SITE}/team?view=workspace&v=docs&pg=${item.target}`;
+  return `${SITE}/team?view=workspace&v=hq`;
+}
+
+export function mentionMailBody(item) {
+  const who = first(item.from || 'A teammate');
+  const where = item.title || 'Vernacular Workspace';
+  const headline = `${who} tagged you in ${where}`;
+  const url = mentionUrl(item);
+  const body = item.text || `${who} mentioned you in ${where}.`;
+  const text = `${headline}\n\n${item.quote ? `“${item.quote}”\n\n` : ''}${body}\n\nOpen in Workspace:\n${url}\n`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet"></head>
+<body style="margin:0;padding:0;background:${C.alabaster}"><div style="display:none;max-height:0;overflow:hidden">${esc(body)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:${C.alabaster}"><tr><td align="center" style="padding:24px 8px">
+<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};font-family:${FONT};color:${C.black}">
+<tr><td bgcolor="${C.black}" style="${fill(C.black)};padding:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+<td style="padding:28px 24px;vertical-align:bottom"><img src="${SITE}/img/wordmark.png" width="167" height="40" alt="Vernacular" style="display:block;width:167px;height:auto;border:0"></td>
+<td align="right" style="padding:0;vertical-align:bottom">${stepMark()}</td></tr></table></td></tr>
+<tr><td style="padding:32px 24px 10px">
+<div style="font-size:13px;line-height:18px;font-weight:600;color:${C.orange}"><span style="display:inline-block;width:8px;height:8px;${fill(C.orange)};vertical-align:middle;margin-right:7px"></span>Tagged you · ${esc(where)}</div>
+<div style="margin-top:8px;font-size:28px;line-height:33px;font-weight:700;letter-spacing:-.5px;color:${C.black}">${esc(headline)}</div></td></tr>
+<tr><td style="padding:6px 24px 20px">${item.quote ? `<div style="margin-bottom:10px;padding:10px 14px;background:${C.alabaster};border-left:3px solid ${C.orange};font-size:14px;line-height:20px;font-style:italic;color:${C.ink}">“${esc(item.quote)}”</div>` : ''}<div style="padding:14px 16px;background:${C.alabaster};border-radius:4px;font-size:15px;line-height:22px;color:${C.black};white-space:pre-wrap;word-break:break-word"><b>${esc(item.from || who)}</b><br>${esc(body)}</div></td></tr>
+<tr><td style="padding:4px 24px 16px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="${C.orange}" style="${fill(C.orange)};border-radius:4px"><a href="${esc(url)}" style="display:inline-block;padding:14px 24px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">Open in Workspace</a></td></tr></table></td></tr>
+<tr><td style="padding:8px 24px 32px;font-size:13px;line-height:19px;color:${C.mute}">Sent automatically because you hadn’t seen this tag in Workspace after 5 minutes. Replies to this email are not seen by anyone.</td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject: headline, text, html };
+}
+
+async function mentionMail(d, s) {
+  const all = await d.rpc('ws_job_mention_mail');
+  const failed = [];
+  for (const item of all || []) {
+    if (item.devices?.length) {
+      await push(d, s, item.devices, {
+        title: `${first(item.from)} tagged you in ${item.title || 'Workspace'}`,
+        body: item.text || 'Open in Vernacular Workspace',
+        url: mentionUrl(item),
+        tag: `mention-${item.id}`,
+      }).catch(() => {});
+    }
+    if (process.env.RESEND_API_KEY) {
+      const m = mentionMailBody(item);
+      const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: FROM, to: [item.to], ...m }) }).catch((e) => ({ ok: false, status: e.message }));
+      if (!r.ok) { console.error('Mention email not sent', r.status); failed.push(item.id); }
+    }
+  }
+  if (failed.length) await d.rpc('ws_job_mention_mail_failed', { p_ids: failed }).catch(() => {});
+  return all?.length || 0;
+}
+
+export function groupDigestMailBody(item) {
+  const grp = item.group || 'your group';
+  const cnt = Number(item.count || 0);
+  const headline = `${cnt} new messages in ${grp} while you were away`;
+  const url = linkTo(item.g);
+  const senders = Array.isArray(item.senders) ? item.senders.slice(0, 4) : [];
+  const whoLine = senders.length ? `${senders.join(', ')}${item.senders.length > 4 ? ` and ${item.senders.length - 4} others` : ''}` : 'Your teammates';
+  const preview = Array.isArray(item.preview) ? item.preview.slice(0, 3) : [];
+  const text = `${headline}\n\n${whoLine} have been active in ${grp}.\n\n${preview.map((m) => `${m.from}: ${m.text || 'Shared a file'}`).join('\n')}\n\nCatch up in ${grp}:\n${url}\n\nYou weren’t tagged directly, so this digest arrived because the group has been busy while you were away.\n`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet"></head>
+<body style="margin:0;padding:0;background:${C.alabaster}"><div style="display:none;max-height:0;overflow:hidden">${esc(`${whoLine} sent ${cnt} messages in ${grp}`)}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;background:${C.alabaster}"><tr><td align="center" style="padding:24px 8px">
+<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%;max-width:600px;background:${C.white};font-family:${FONT};color:${C.black}">
+<tr><td bgcolor="${C.black}" style="${fill(C.black)};padding:0"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>
+<td style="padding:28px 24px;vertical-align:bottom"><img src="${SITE}/img/wordmark.png" width="167" height="40" alt="Vernacular" style="display:block;width:167px;height:auto;border:0"></td>
+<td align="right" style="padding:0;vertical-align:bottom">${stepMark()}</td></tr></table></td></tr>
+<tr><td style="padding:32px 24px 10px">
+<div style="font-size:13px;line-height:18px;font-weight:600;color:${C.orange}"><span style="display:inline-block;width:8px;height:8px;${fill(C.orange)};vertical-align:middle;margin-right:7px"></span>Group catch-up · ${esc(grp)}</div>
+<div style="margin-top:8px;font-size:28px;line-height:33px;font-weight:700;letter-spacing:-.5px;color:${C.black}">${esc(headline)}</div>
+<div style="margin-top:8px;font-size:15px;line-height:22px;color:${C.ink}">${esc(whoLine)} posted in <b>${esc(grp)}</b>. Here’s a quick peek at the latest messages:</div></td></tr>
+${preview.map((m) => `<tr><td style="padding:0 24px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr><td style="padding:12px 0;border-top:1px solid ${C.line}">
+<div style="font-size:13px;line-height:18px;color:${C.mute}"><b style="color:${C.black}">${esc(m.from)}</b> · ${time(m.at)}</div>
+<div style="margin-top:3px;font-size:15px;line-height:22px;color:${C.ink};white-space:pre-wrap;word-break:break-word">${esc(m.text || 'Shared a file')}</div></td></tr></table></td></tr>`).join('')}
+<tr><td style="padding:20px 24px 14px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="${C.orange}" style="${fill(C.orange)};border-radius:4px"><a href="${esc(url)}" style="display:inline-block;padding:14px 24px;font-family:${FONT};font-size:15px;font-weight:600;line-height:20px;color:${C.white};text-decoration:none">Catch up in ${esc(grp)}</a></td></tr></table></td></tr>
+<tr><td style="padding:8px 24px 32px;font-size:13px;line-height:19px;color:${C.mute}">You weren’t tagged directly — this digest was sent because ${cnt} messages piled up while you hadn’t visited ${esc(grp)}. Tagged messages still alert you by email after 5 minutes.</td></tr>
+</table></td></tr></table></body></html>`;
+  return { subject: headline, text, html };
+}
+
+async function groupDigestMail(d) {
+  const all = await d.rpc('ws_job_group_digest');
+  const failed = [];
+  for (const item of all || []) {
+    if (process.env.RESEND_API_KEY) {
+      const m = groupDigestMailBody(item);
+      const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: FROM, to: [item.to], ...m }) }).catch((e) => ({ ok: false, status: e.message }));
+      if (!r.ok) { console.error('Group digest email not sent', r.status); failed.push({ g: item.g, to: item.to }); }
+    }
+  }
+  if (failed.length) await d.rpc('ws_job_group_digest_failed', { p_items: failed }).catch(() => {});
+  return all?.length || 0;
+}
+
+function icsEsc(v) {
+  return String(v ?? '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+}
+function icsUtc(dt) {
+  const d = new Date(dt);
+  return d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+export function buildIcsCalendar(feed) {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Vernacular Studio//Workspace//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    `X-WR-CALNAME:Vernacular Workspace (${icsEsc(feed.name || 'Team')})`,
+    'X-WR-TIMEZONE:Africa/Lagos',
+  ];
+  for (const h of feed.hollers || []) {
+    const start = new Date(h.starts_at);
+    const end = new Date(start.getTime() + (Number(h.duration_mins) || 30) * 60000);
+    const joinUrl = `${SITE}/team?view=workspace&holler=${encodeURIComponent(h.code)}`;
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:holler-${h.id}@vernacularltd.com`,
+      `DTSTAMP:${icsUtc(new Date())}`,
+      `DTSTART:${icsUtc(start)}`,
+      `DTEND:${icsUtc(end)}`,
+      `SUMMARY:${icsEsc(h.title)}`,
+      `LOCATION:${icsEsc(joinUrl)}`,
+      `DESCRIPTION:${icsEsc(`${h.notes ? `${h.notes}\n\n` : ''}Join Vernacular Holler: ${joinUrl}`)}`,
+      `URL:${joinUrl}`,
+      'END:VEVENT',
+    );
+  }
+  for (const t of feed.tasks || []) {
+    const url = `${SITE}/team?view=workspace&v=office&t=${t.id}`;
+    lines.push('BEGIN:VEVENT', `UID:task-${t.id}@vernacularltd.com`, `DTSTAMP:${icsUtc(new Date())}`);
+    if (t.due_time && /^\d{2}:\d{2}$/.test(t.due_time)) {
+      const start = new Date(`${t.due}T${t.due_time}:00+01:00`);
+      const end = new Date(start.getTime() + 30 * 60000);
+      lines.push(`DTSTART:${icsUtc(start)}`, `DTEND:${icsUtc(end)}`);
+    } else {
+      const day = String(t.due).replace(/-/g, '');
+      const next = new Date(`${t.due}T12:00:00Z`);
+      next.setUTCDate(next.getUTCDate() + 1);
+      const nextDay = next.toISOString().slice(0, 10).replace(/-/g, '');
+      lines.push(`DTSTART;VALUE=DATE:${day}`, `DTEND;VALUE=DATE:${nextDay}`);
+    }
+    lines.push(
+      `SUMMARY:${icsEsc(`Task: ${t.title}`)}`,
+      `DESCRIPTION:${icsEsc(`${t.desc ? `${t.desc}\n\n` : ''}Open task: ${url}`)}`,
+      `URL:${url}`,
+      'END:VEVENT',
+    );
+  }
+  lines.push('END:VCALENDAR');
+  return `${lines.join('\r\n')}\r\n`;
+}
+
+function buildFallbackGcalUrl({ title, startsAt, durationMins = 30, details = '', location = '' }) {
+  const s = new Date(startsAt || Date.now());
+  const e = new Date(s.getTime() + (Number(durationMins) || 30) * 60000);
+  const fmt = (dt) => dt.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const u = new URL('https://calendar.google.com/calendar/render');
+  u.searchParams.set('action', 'TEMPLATE');
+  u.searchParams.set('text', title || 'Vernacular Holler');
+  u.searchParams.set('dates', `${fmt(s)}/${fmt(e)}`);
+  if (details) u.searchParams.set('details', details);
+  if (location) u.searchParams.set('location', location);
+  return u.toString();
+}
+
+async function userEmailFromToken(d, token) {
+  if (!token) return null;
+  const r = await fetch(`${d.url}/auth/v1/user`, { headers: { apikey: PUBLISHABLE, Authorization: `Bearer ${token}` } }).catch(() => null);
+  if (!r?.ok) return null;
+  const u = await r.json().catch(() => null);
+  return u?.email ? String(u.email).toLowerCase() : null;
+}
+
 async function job(d, s, b) {
   if (b.job === 'setup') { await setup(d, s); return 0; }
   if (b.job === 'mail') return mail(d);
+  if (b.job === 'group_digest') return groupDigestMail(d);
   if (b.job === 'holler_mail') return hollerMail(d);
   if (b.job === 'reminder_mail') return reminderMail(d, s);
+  if (b.job === 'mention_mail') return mentionMail(d, s);
   if (b.job === 'message') {
     const m = await d.rpc('ws_job_message', { p_id: b.id });
     if (!m) return 0;
@@ -437,9 +637,64 @@ export async function fetchLinkPreview(rawUrl) {
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
-  if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
   const d = db();
   if (!d) return res.status(503).json({ error: 'Not set up' });
+
+  // Allow GET strictly for live personal .ics calendar subscription & Google OAuth callback
+  if (req.method === 'GET') {
+    const q = req.query || Object.fromEntries(new URL(req.url || '/', SITE).searchParams);
+    if (q.action === 'ics' && q.token && /^[a-f0-9]{16,80}$/i.test(String(q.token))) {
+      try {
+        const feed = await d.rpc('ws_job_ics_feed', { p_token: String(q.token) });
+        if (!feed) return res.status(404).json({ error: 'Calendar feed not found' });
+        res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+        res.setHeader('Content-Disposition', 'inline; filename="vernacular-workspace.ics"');
+        return res.status(200).send(buildIcsCalendar(feed));
+      } catch (e) {
+        console.error('ICS feed error', e.message);
+        return res.status(500).json({ error: 'Could not build calendar feed' });
+      }
+    }
+    if (q.action === 'google_callback' && q.code && q.state) {
+      const cid = process.env.GOOGLE_CLIENT_ID;
+      const csec = process.env.GOOGLE_CLIENT_SECRET;
+      if (!cid || !csec) return res.status(503).json({ error: 'Google OAuth is not configured' });
+      try {
+        const state = JSON.parse(Buffer.from(String(q.state), 'base64url').toString('utf8'));
+        const redirectUri = `${SITE}/api/workspace?action=google_callback`;
+        const tr = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            code: String(q.code), client_id: cid, client_secret: csec,
+            redirect_uri: redirectUri, grant_type: 'authorization_code',
+          }),
+        });
+        const tok = await tr.json();
+        if (!tr.ok || !tok.access_token) throw new Error(tok.error || 'Token exchange failed');
+        const info = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+          headers: { Authorization: `Bearer ${tok.access_token}` },
+        }).then((r) => r.json()).catch(() => ({}));
+        const scopes = String(tok.scope || '').split(' ').filter(Boolean);
+        await d.rpc('ws_job_oauth_save', {
+          p_email: state.email,
+          p_provider: 'google_calendar',
+          p_label: info.email || state.email,
+          p_scopes: scopes,
+          p_tokens: { access_token: tok.access_token, refresh_token: tok.refresh_token || null, expires_at: Date.now() + (Number(tok.expires_in) || 3600) * 1000 },
+        });
+        res.setHeader('Location', `${SITE}/team?view=workspace&v=integrations&connected=google`);
+        return res.status(302).end();
+      } catch (e) {
+        console.error('Google callback error', e.message);
+        res.setHeader('Location', `${SITE}/team?view=workspace&v=integrations&connected=error`);
+        return res.status(302).end();
+      }
+    }
+    return res.status(405).json({ error: 'POST only' });
+  }
+
+  if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
   const b = req.body || {};
   try {
     if (b.action === 'ice') {
@@ -451,6 +706,95 @@ export default async function handler(req, res) {
       if (!await authWorkspace(d, token)) return res.status(401).json({ error: 'Sign in first' });
       const meta = await fetchLinkPreview(b.url);
       return meta ? res.status(200).json(meta) : res.status(400).json({ error: 'Invalid link' });
+    }
+    if (b.action === 'google_auth_url') {
+      const token = (req.headers.authorization || '').replace(/^Bearer /, '');
+      if (!await authWorkspace(d, token)) return res.status(401).json({ error: 'Sign in first' });
+      const cid = process.env.GOOGLE_CLIENT_ID;
+      const csec = process.env.GOOGLE_CLIENT_SECRET;
+      if (!cid || !csec) return res.status(200).json({ configured: false });
+      const email = await userEmailFromToken(d, token);
+      if (!email) return res.status(401).json({ error: 'Sign in first' });
+      const state = Buffer.from(JSON.stringify({ email, ts: Date.now() })).toString('base64url');
+      const u = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+      u.searchParams.set('client_id', cid);
+      u.searchParams.set('redirect_uri', `${SITE}/api/workspace?action=google_callback`);
+      u.searchParams.set('response_type', 'code');
+      u.searchParams.set('access_type', 'offline');
+      u.searchParams.set('prompt', 'consent');
+      u.searchParams.set('scope', 'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/userinfo.email');
+      u.searchParams.set('state', state);
+      return res.status(200).json({ configured: true, url: u.toString() });
+    }
+    if (b.action === 'gcal_sync_event') {
+      const token = (req.headers.authorization || '').replace(/^Bearer /, '');
+      if (!await authWorkspace(d, token)) return res.status(401).json({ error: 'Sign in first' });
+      const fallbackUrl = buildFallbackGcalUrl(b);
+      const cid = process.env.GOOGLE_CLIENT_ID;
+      const csec = process.env.GOOGLE_CLIENT_SECRET;
+      const email = await userEmailFromToken(d, token);
+      if (!cid || !csec || !email) return res.status(200).json({ synced: false, fallbackUrl });
+      const conn = await d.rpc('ws_job_oauth_get', { p_email: email, p_provider: 'google_calendar' });
+      if (!conn?.tokens?.access_token && !conn?.tokens?.refresh_token) {
+        return res.status(200).json({ synced: false, fallbackUrl });
+      }
+      let accessToken = conn.tokens.access_token;
+      if (conn.tokens.refresh_token && (!accessToken || (conn.tokens.expires_at && Date.now() > conn.tokens.expires_at - 60000))) {
+        const rr = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            client_id: cid, client_secret: csec,
+            refresh_token: conn.tokens.refresh_token, grant_type: 'refresh_token',
+          }),
+        }).then((r) => r.json()).catch(() => ({}));
+        if (rr.access_token) {
+          accessToken = rr.access_token;
+          await d.rpc('ws_job_oauth_save', {
+            p_email: email, p_provider: 'google_calendar', p_label: conn.account_label || email,
+            p_scopes: conn.scopes || [], p_tokens: { access_token: accessToken, expires_at: Date.now() + (Number(rr.expires_in) || 3600) * 1000 },
+          }).catch(() => {});
+        }
+      }
+      const start = new Date(b.startsAt || Date.now());
+      const end = new Date(start.getTime() + (Number(b.durationMins) || 30) * 60000);
+      const evBody = {
+        summary: b.title || 'Vernacular Holler',
+        description: b.details || '',
+        location: b.location || '',
+        start: { dateTime: start.toISOString(), timeZone: 'Africa/Lagos' },
+        end: { dateTime: end.toISOString(), timeZone: 'Africa/Lagos' },
+        attendees: Array.isArray(b.guests) ? b.guests.filter(Boolean).map((e) => ({ email: e })) : undefined,
+      };
+      const endpoint = b.eventId
+        ? `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(b.eventId)}`
+        : 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
+      const gr = await fetch(endpoint, {
+        method: b.eventId ? 'PATCH' : 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(evBody),
+      });
+      if (!gr.ok) return res.status(200).json({ synced: false, fallbackUrl });
+      const ev = await gr.json();
+      return res.status(200).json({ synced: true, eventId: ev.id, htmlLink: ev.htmlLink || fallbackUrl });
+    }
+    if (b.action === 'webhook_test') {
+      const token = (req.headers.authorization || '').replace(/^Bearer /, '');
+      if (!await authWorkspace(d, token)) return res.status(401).json({ error: 'Sign in first' });
+      let u; try { u = new URL(String(b.url || '').trim()); } catch { return res.status(400).json({ error: 'Invalid webhook URL' }); }
+      if (u.protocol !== 'https:' || !isSafePublicHost(u.hostname)) return res.status(400).json({ error: 'Use a public https:// webhook URL' });
+      const wr = await fetch(u.href, {
+        method: 'POST',
+        signal: AbortSignal.timeout(5000),
+        headers: { 'Content-Type': 'application/json', 'User-Agent': 'VernacularWorkspace/1.0' },
+        body: JSON.stringify({
+          event: b.event || 'workspace.test',
+          source: 'Vernacular Workspace',
+          sent_at: new Date().toISOString(),
+          message: 'Test event from Vernacular Workspace Integrations Hub.',
+        }),
+      }).catch((e) => ({ ok: false, status: e.message }));
+      return res.status(200).json({ ok: !!wr.ok, status: wr.status });
     }
     const s = await secrets(d);
     if (!same(req.headers['x-workspace-key'], s.job_key)) return res.status(401).json({ error: 'Not allowed' });

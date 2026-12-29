@@ -109,6 +109,36 @@ ok('holler email sent after 2 mins if not joined', hr.code === 200 && hr.body.do
 await call({ job: 'holler_mail' }, sign);
 ok('holler email never sent twice', emails.length === 3, emails.length);
 
+// 5-minute unseen @mention email fallback
+await as(V('chris'), 'ws_mention_ping', { p_to: V('ifeoma'), p_type: 'hq', p_target: 'hq', p_title: 'Vernacular HQ', p_text: 'Please review the Q1 plan @Ifeoma Nwosu' });
+await db.query("update ws_mention_alerts set created_at = now() - interval '5 minutes 10 seconds'");
+const mr = await call({ job: 'mention_mail' }, sign);
+ok('unseen @mention email sent after 5 mins via Resend', mr.code === 200 && mr.body.done === 1 && emails.length === 4 && /tagged you/i.test(emails[3].subject) && emails[3].html.includes('Please review the Q1 plan') && emails[3].html.includes('after 5 minutes'), emails[3]?.subject);
+await call({ job: 'mention_mail' }, sign);
+ok('unseen @mention email never sent twice', emails.length === 4, emails.length);
+
+// Live .ics calendar feed (GET ?action=ics&token=...)
+const chrisInt = await as(V('chris'), 'ws_integrations_list');
+await as(V('chris'), 'ws_holler_schedule_save', { p: { title: 'Weekly Creative Standup', starts_at: new Date(Date.now() + 2 * 3600e3).toISOString(), duration_mins: 30, invitees: [V('ifeoma')], open_to_team: true } });
+let icsStatus = 0, icsBody = '', icsType = '';
+const icsRes = { setHeader(k, v) { if (k.toLowerCase() === 'content-type') icsType = v; }, status(c) { icsStatus = c; return icsRes; }, send(t) { icsBody = String(t); return icsRes; } };
+await handler({ method: 'GET', query: { action: 'ics', token: chrisInt.ical_token }, headers: {} }, icsRes);
+ok('GET ?action=ics returns valid RFC 5545 VCALENDAR with scheduled Holler',
+  icsStatus === 200 && /text\/calendar/i.test(icsType) && icsBody.includes('BEGIN:VCALENDAR') && icsBody.includes('Weekly Creative Standup'), icsStatus);
+
+// Busy-group catch-up digest email
+const dg = await as(V('chris'), 'ws_group_save', { p_id: null, p: { name: 'Digest Room', client: 'Studio', services: ['Chorus'], who: [V('chris'), V('ifeoma')], role: 'Lead' } });
+await db.query("update ws_members set last_read = now() - interval '4 hours', last_digest_at = null where group_id = $1 and email = $2", [dg, V('ifeoma')]);
+for (let i = 1; i <= 5; i++) {
+  await as(V('chris'), 'ws_send', { p_id: crypto.randomUUID(), p_group: dg, p_body: `Update #${i} in group` });
+}
+await db.query("update ws_messages set created_at = now() - interval '2 hours 30 minutes' where group_id = $1", [dg]);
+const dr = await call({ job: 'group_digest' }, sign);
+ok('busy-group catch-up digest email sent after 5+ messages aged >= 2h',
+  dr.code === 200 && dr.body.done === 1 && emails.length === 5 && /5 new messages in Digest Room/i.test(emails[4].subject) && emails[4].html.includes('Catch up in Digest Room'), emails[4]?.subject);
+await call({ job: 'group_digest' }, sign);
+ok('group digest email never sent twice', emails.length === 5, emails.length);
+
 // Link preview endpoint
 ok('preview needs sign-in', (await call({ action: 'preview', url: 'https://docs.google.com/document/d/abc123/edit' })).code === 401);
 const prBad = await call({ action: 'preview', url: 'http://127.0.0.1:8080/secret' }, { authorization: `Bearer ${V('chris')}` });

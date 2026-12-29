@@ -26,6 +26,7 @@ import { Popover } from '@base-ui/react/popover';
 import { Av, Icon, Rich, Time, cx, dayName, iso, useStore } from './kit.jsx';
 import { HoldButton } from '../BrandArt.jsx';
 import { DateRemindPanel, PeoplePopover, ProjectPopover, shortDate } from './TaskCells.jsx';
+import { InlineCommentsDrawer, MentionInput, groupThreads } from './InlineComments.jsx';
 import { createPageCollab } from './collab.js';
 import DatabaseView, { DbCell } from './DatabaseView.jsx';
 import {
@@ -35,6 +36,8 @@ import {
   CalloutBlock,
   ColumnCell,
   ColumnsBlock,
+  CommentMark,
+  MentionMark,
   DatabaseBlock,
   EditorHostCtx,
   PageLinkBlock,
@@ -245,7 +248,7 @@ async function turnBlockInto(editor, pos, node, target, onCreateSubpageFromText)
 }
 
 // ── Floating Selection Bubble Toolbar (appears ONLY when text is highlighted) ──
-function SelectionBubble({ editor, onTurnInto }) {
+function SelectionBubble({ editor, onTurnInto, onStartComment }) {
   const [sub, setSub] = useState(null); // null | 'turn' | 'color' | 'link'
   const [linkUrl, setLinkUrl] = useState('');
 
@@ -289,6 +292,20 @@ function SelectionBubble({ editor, onTurnInto }) {
           <span>{curBlockLabel}</span>
           <Icon n="caret-down" />
         </button>
+        {onStartComment && (
+          <>
+            <span className="vp-bub-sep" />
+            <button
+              type="button"
+              className="vp-bub-com"
+              title="Comment on highlighted text"
+              onClick={() => { setSub(null); onStartComment(); }}
+            >
+              <Icon n="chat-teardrop-text" />
+              <span>Comment</span>
+            </button>
+          </>
+        )}
         <span className="vp-bub-sep" />
         <button type="button" className={cx(editor.isActive('bold') && 'on')} title="Bold (Ctrl+B)" onClick={() => editor.chain().focus().toggleBold().run()}><b>B</b></button>
         <button type="button" className={cx(editor.isActive('italic') && 'on')} title="Italic (Ctrl+I)" onClick={() => editor.chain().focus().toggleItalic().run()}><i>I</i></button>
@@ -394,9 +411,11 @@ function CollaborativeCanvas({
   onOpenPage,
   onPeersChange,
   onStateChange,
+  onOpenCommentAnchor,
 }) {
   const s = useStore();
   const [slash, setSlash] = useState(null); // { query, idx, from, to, top, left, mode: 'cmds'|'linked'|'image', linkQ, imgUrl }
+  const [comDraft, setComDraft] = useState(null); // { from, to, quote, top, left, text, busy }
   const [hoveredBlock, setHoveredBlock] = useState({ node: null, pos: -1 });
   const [blockMenuOpen, setBlockMenuOpen] = useState(false);
   const [blockMenuSub, setBlockMenuSub] = useState('main'); // 'main' | 'turn' | 'color'
@@ -605,6 +624,8 @@ function CollaborativeCanvas({
       TextStyle,
       Color,
       Highlight.configure({ multicolor: true }),
+      CommentMark,
+      MentionMark,
       Underline,
       Link.configure({ openOnClick: true, autolink: true, HTMLAttributes: { rel: 'noopener noreferrer', target: '_blank' } }),
       Image.configure({ inline: false, allowBase64: true }),
@@ -623,6 +644,14 @@ function CollaborativeCanvas({
     ],
     editorProps: {
       attributes: { class: 'vp-prose', 'aria-label': 'Page content' },
+      handleClick: (_view, _pos, event) => {
+        const mark = event.target?.closest?.('mark[data-comment-id]');
+        if (mark) {
+          const cid = mark.getAttribute('data-comment-id');
+          if (cid) { onOpenCommentAnchor?.(cid); return true; }
+        }
+        return false;
+      },
       handleKeyDown: (_view, e) => {
         if (!slash) return false;
         if (e.key === 'Escape') { e.preventDefault(); setSlash(null); return true; }
@@ -742,11 +771,71 @@ function CollaborativeCanvas({
     return !ql ? list : list.filter((x) => `${x.label} ${x.sub || ''}`.toLowerCase().includes(ql));
   }, [blockMenuQ]);
 
+  const startHighlightComment = () => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const { from, to, empty } = ed.state.selection;
+    if (empty) return;
+    const quote = ed.state.doc.textBetween(from, to, ' ').trim().replace(/\s+/g, ' ').slice(0, 260);
+    if (!quote) return;
+    const pos = caretCoords(ed, to);
+    setComDraft({ from, to, quote, top: pos.top, left: pos.left, text: '', busy: false });
+  };
+
+  const submitHighlightComment = async (e) => {
+    e.preventDefault();
+    const ed = editorRef.current;
+    if (!ed || !comDraft || !comDraft.text.trim() || comDraft.busy) return;
+    setComDraft((cur) => (cur ? { ...cur, busy: true } : null));
+    const anchor = `hl_${crypto.randomUUID().slice(0, 10)}`;
+    const out = await s.addInlineComment('page', page.id, comDraft.text, {
+      anchor,
+      kind: 'text',
+      quote: comDraft.quote,
+    });
+    if (out) {
+      ed.chain().focus().setTextSelection({ from: comDraft.from, to: comDraft.to }).setMark('wsComment', { commentId: anchor }).run();
+      dirtyRef.current = true;
+      await flushSave();
+      setComDraft(null);
+      s.say('Comment added');
+      onOpenCommentAnchor?.(anchor);
+    } else {
+      setComDraft((cur) => (cur ? { ...cur, busy: false } : null));
+    }
+  };
+
   return (
     <div className="vp-ed-wrap">
       <div className="vp-canvas-box" ref={canvasRef}>
         {/* Floating Selection Bubble Toolbar */}
-        <SelectionBubble editor={editor} onTurnInto={turnSelectionInto} />
+        <SelectionBubble editor={editor} onTurnInto={turnSelectionInto} onStartComment={startHighlightComment} />
+
+        {/* Inline Highlight Comment Popover */}
+        {comDraft && (
+          <div className="vic-ed-pop" style={{ top: comDraft.top, left: comDraft.left }} onMouseDown={(e) => e.stopPropagation()}>
+            <div className="vic-float-card">
+              <div className="vic-float-q">
+                <i aria-hidden="true" />
+                <span className="trunc">“{comDraft.quote}”</span>
+                <button type="button" className="vt-ic-btn" aria-label="Cancel" onClick={() => setComDraft(null)}>
+                  <Icon n="x" />
+                </button>
+              </div>
+              <MentionInput
+                value={comDraft.text}
+                onChange={(v) => setComDraft((cur) => (cur ? { ...cur, text: v } : null))}
+                onSubmit={submitHighlightComment}
+                placeholder="Ask why or @mention someone…"
+                submitLabel="Comment"
+                autoFocus
+                busy={comDraft.busy}
+                compact
+                onCancel={() => setComDraft(null)}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Left-Gutter Notion + and ⋮⋮ Drag Handle */}
         {editor && (
@@ -1083,9 +1172,13 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
   const [busyAct, setBusyAct] = useState(false);
   const [comText, setComText] = useState('');
   const [busyCom, setBusyCom] = useState(false);
+  const [comDrawer, setComDrawer] = useState(null); // null | { anchor }
   const actInpRef = useRef(null);
 
-  useEffect(() => { s.loadPage(pageId); }, [pageId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    s.loadPage(pageId);
+    s.loadInlineComments('page', pageId);
+  }, [pageId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (page) setTitle(page.title || ''); }, [page?.id, page?.title]);
 
   const renderRowBody = useCallback((rowId) => (
@@ -1323,6 +1416,20 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
               </div>
             )}
             <span className="vp-sync-st">{saveState === 'saving' ? 'Saving…' : 'Live · Saved'}</span>
+            {(() => {
+              const openInline = groupThreads(s.getInlineComments('page', page.id)).filter((t) => !t.resolved).length;
+              return (
+                <button
+                  type="button"
+                  className={cx('vt-ctl', openInline > 0 && 'pick')}
+                  title="Inline highlight comments"
+                  onClick={() => setComDrawer({ anchor: null })}
+                >
+                  <Icon n="chat-teardrop-text" />
+                  <span>Comments{openInline > 0 ? ` · ${openInline}` : ''}</span>
+                </button>
+              );
+            })()}
             <button type="button" className="vt-ctl pick" onClick={addSubpage}>
               <Icon n="plus" /><span>Subpage</span>
             </button>
@@ -1416,6 +1523,7 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
               onOpenPage={onOpenPage}
               onPeersChange={setPeers}
               onStateChange={setSaveState}
+              onOpenCommentAnchor={(anchor) => setComDrawer({ anchor })}
             />
 
             {/* Action Points <-> Tasks Two-Way Sync */}
@@ -1488,17 +1596,14 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
                     </div>
                   </div>
                 ))}
-                <form className="vt-com-form" onSubmit={postComment}>
-                  <input
-                    className="vt-com-inp"
-                    value={comText}
-                    maxLength={2000}
-                    placeholder="Add a comment or @mention a teammate…"
-                    aria-label="Comment on page"
-                    onChange={(e) => setComText(e.target.value)}
-                  />
-                  <button className="btn dark" disabled={!comText.trim() || busyCom}>Send</button>
-                </form>
+                <MentionInput
+                  value={comText}
+                  onChange={setComText}
+                  onSubmit={postComment}
+                  placeholder="Add a comment or @mention a teammate…"
+                  submitLabel="Send"
+                  busy={busyCom}
+                />
               </div>
             </section>
 
@@ -1517,6 +1622,20 @@ export default function PageEditor({ pageId, embedded = false, treeOpen, onToggl
             </footer>
           </article>
         </div>
+        {comDrawer && (
+          <InlineCommentsDrawer
+            type="page"
+            target={page.id}
+            title={page.title}
+            focusAnchor={comDrawer.anchor}
+            onJumpAnchor={(anchor) => {
+              setComDrawer(null);
+              const el = document.querySelector(`mark[data-comment-id="${anchor}"]`);
+              el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }}
+            onClose={() => setComDrawer(null)}
+          />
+        )}
       </div>
     </EditorHostCtx.Provider>
   );

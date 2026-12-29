@@ -7,7 +7,7 @@
 // - TocBlock (Live auto-updating Table of Contents)
 // - DatabaseBlock (Atomic inline Database NodeView)
 import { createContext, useContext, useEffect, useState } from 'react';
-import { Extension, Node } from '@tiptap/core';
+import { Extension, Mark, Node } from '@tiptap/core';
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react';
 import { Details } from '@tiptap/extension-details';
 import { Popover } from '@base-ui/react/popover';
@@ -45,6 +45,49 @@ export const TEXT_TINTS = [
 ];
 
 export const CALLOUT_ICONS = ['💡', '📌', '⚡', '🎯', '🔥', '✅', '⚠️', '📣', '📝', '🎬', '🎨', '🔒', '📅', '💬', '🚀', '✨'];
+
+// ── 0. Notion-style Inline Comment Highlight Mark (<mark data-comment-id="...">) ──
+export const CommentMark = Mark.create({
+  name: 'wsComment',
+  inclusive: false,
+  spanning: true,
+  addAttributes() {
+    return {
+      commentId: {
+        default: null,
+        parseHTML: (el) => el.getAttribute('data-comment-id'),
+        renderHTML: (attrs) => (attrs.commentId ? { 'data-comment-id': attrs.commentId } : {}),
+      },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'mark[data-comment-id]' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['mark', { ...HTMLAttributes, class: 'vp-cm-hl' }, 0];
+  },
+});
+
+// ── 0b. Active Orange @Mention Mark (<span data-mention="email" class="tag vp-mention">) ──
+export const MentionMark = Mark.create({
+  name: 'wsMention',
+  inclusive: false,
+  addAttributes() {
+    return {
+      email: {
+        default: null,
+        parseHTML: (el) => el.getAttribute('data-mention'),
+        renderHTML: (attrs) => (attrs.email ? { 'data-mention': attrs.email } : {}),
+      },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-mention]' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['span', { ...HTMLAttributes, class: 'tag vp-mention' }, 0];
+  },
+});
 
 // ── 1. BlockStyle: Global bgTint & textTint attributes on all primary block nodes ──
 export const BlockStyle = Extension.create({

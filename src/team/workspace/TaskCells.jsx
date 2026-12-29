@@ -556,8 +556,8 @@ export function DueDatePopover({
   );
 }
 
-// ── Inline Multi-Person Picker Popover (Responsible / Informed) ──
-export function PeoplePopover({ value = [], onChange, label = 'Assign', align = 'end', emptyText = 'Unassigned' }) {
+// ── Inline Multi-Person Picker Popover (Responsible / Informed / Managers Assigned) ──
+export function PeoplePopover({ value = [], onChange, label = 'Assign', align = 'end', emptyText = 'Unassigned', canEdit = true }) {
   const s = useStore();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
@@ -566,6 +566,22 @@ export function PeoplePopover({ value = [], onChange, label = 'Assign', align = 
   const toggle = (email) => {
     onChange(value.includes(email) ? value.filter((x) => x !== email) : [...value, email]);
   };
+
+  if (!canEdit) {
+    return (
+      <span className={cx('vt-stage-ro', !value.length && 'empty')}>
+        {value.length > 0 ? (
+          <>
+            <Faces who={value.slice(0, 3).map((e) => s.person(e))} size={22} />
+            {value.length === 1 && <span className="trunc">{s.first(value[0])}</span>}
+            {value.length > 3 && <small className="num">+{value.length - 3}</small>}
+          </>
+        ) : (
+          <span>—</span>
+        )}
+      </span>
+    );
+  }
 
   return (
     <Popover.Root open={open} onOpenChange={(o) => { setOpen(o); if (!o) setQ(''); }}>
@@ -741,5 +757,247 @@ export function FieldsPopover({ value = [], onChange, align = 'end' }) {
         </Popover.Positioner>
       </Popover.Portal>
     </Popover.Root>
+  );
+}
+
+// ── Shared helpers & bespoke panel for Chat & Comment Reminders (Just me vs Remind us) ──
+export function formatRemindShort(isoTs) {
+  if (!isoTs) return '';
+  const d = new Date(isoTs);
+  if (Number.isNaN(d.getTime())) return '';
+  const ymd = iso(d);
+  const today = iso();
+  const timeStr = d.toLocaleTimeString('en-GB', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Africa/Lagos' }).replace(/\s/g, ' ').toLowerCase();
+  if (ymd === today) return `Today, ${timeStr}`;
+  if (ymd === addDays(today, 1)) return `Tomorrow, ${timeStr}`;
+  const dateStr = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Africa/Lagos' });
+  return `${dateStr}, ${timeStr}`;
+}
+
+export function remindWhoLabel(recipients, s) {
+  const uniq = [...new Set((recipients || []).filter(Boolean))];
+  if (!uniq.length || (uniq.length === 1 && uniq[0] === s.me)) return 'Just me';
+  const hasMe = uniq.includes(s.me);
+  const others = uniq.filter((e) => e !== s.me).map((e) => s.first(e));
+  if (hasMe) {
+    if (others.length === 1) return `Me & ${others[0]}`;
+    if (others.length === 2) return `Me, ${others[0]} & ${others[1]}`;
+    return `Me & ${others.length} others`;
+  }
+  if (others.length === 1) return others[0];
+  if (others.length === 2) return `${others[0]} & ${others[1]}`;
+  return `${others[0]} & ${others.length - 1} others`;
+}
+
+export function remindWhoInline(recipients, s) {
+  const lbl = remindWhoLabel(recipients, s);
+  return lbl.replace(/^(Just|Me)\b/, (m) => m.toLowerCase());
+}
+
+export function buildQuickRemindPresets() {
+  const nowMs = Date.now();
+  const today = iso(nowMs);
+  const lagosParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(nowMs)).split(':').map(Number);
+  const lagosMins = lagosParts[0] * 60 + lagosParts[1];
+  const presets = [
+    {
+      id: '30m',
+      title: 'In 30 minutes',
+      remind_at: new Date(nowMs + 30 * 60e3).toISOString(),
+    },
+    {
+      id: '2h',
+      title: 'In 2 hours',
+      remind_at: new Date(nowMs + 120 * 60e3).toISOString(),
+    },
+  ];
+  if (lagosMins < 16 * 60 + 45) {
+    presets.push({
+      id: 'today5',
+      title: 'Today, 5:00 pm',
+      remind_at: new Date(`${today}T17:00:00+01:00`).toISOString(),
+    });
+  }
+  const tomorrow = addDays(today, 1);
+  presets.push({
+    id: 'tom9',
+    title: 'Tomorrow, 9:00 am',
+    remind_at: new Date(`${tomorrow}T09:00:00+01:00`).toISOString(),
+  });
+  const mon = nextMonday(today);
+  if (mon !== tomorrow) {
+    presets.push({
+      id: 'mon9',
+      title: 'Next Monday, 9:00 am',
+      remind_at: new Date(`${mon}T09:00:00+01:00`).toISOString(),
+    });
+  }
+  return presets.map((p) => ({ ...p, sub: formatRemindShort(p.remind_at) }));
+}
+
+export function MessageRemindPanel({
+  members = [],
+  initialMode = 'me',
+  initialRecipients = null,
+  initialView = 'quick',
+  showNote = true,
+  submitLabel = 'Set reminder',
+  onSubmit,
+  onCancel,
+}) {
+  const s = useStore();
+  const others = members.filter((p) => p && p.e && p.e !== s.me && p.active !== false);
+  const initExtras = Array.isArray(initialRecipients)
+    ? initialRecipients.filter((e) => e !== s.me && others.some((p) => p.e === e))
+    : [];
+  const [mode, setMode] = useState(initExtras.length ? 'us' : initialMode); // 'me' | 'us'
+  const [picked, setPicked] = useState(initExtras);
+  const [view, setView] = useState(initialView); // 'quick' | 'custom'
+  const [note, setNote] = useState('');
+  const [q, setQ] = useState('');
+
+  const finalRecipients = mode === 'us' ? [s.me, ...picked] : [s.me];
+  const whoText = remindWhoLabel(finalRecipients, s);
+  const presets = buildQuickRemindPresets();
+
+  const togglePerson = (email) => {
+    setPicked((cur) => (cur.includes(email) ? cur.filter((x) => x !== email) : [...cur, email]));
+  };
+  const allOthersOn = others.length > 0 && others.every((p) => picked.includes(p.e));
+  const toggleEveryone = () => {
+    setPicked(allOthersOn ? [] : others.map((p) => p.e));
+  };
+
+  const shownOthers = q.trim()
+    ? others.filter((p) => p.name.toLowerCase().includes(q.trim().toLowerCase()) || p.e.toLowerCase().includes(q.trim().toLowerCase()))
+    : others;
+
+  const commit = (remindAt, label) => {
+    if (!remindAt) return;
+    onSubmit({
+      remind_at: remindAt,
+      label: label || formatRemindShort(remindAt),
+      recipients: finalRecipients,
+      note: note.trim(),
+      whoLabel: whoText,
+    });
+  };
+
+  const handleCustomSubmit = ({ due, due_time, remind }) => {
+    const eff = remind && remind !== 'none' ? remind : (due_time ? 'at_time' : 'on_day');
+    const remindAt = computeLagosRemindIso(due, due_time, eff);
+    if (!remindAt) return;
+    commit(remindAt, formatRemindShort(remindAt));
+  };
+
+  return (
+    <div className="v-mr" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+      {/* Header + Just me / Remind us segmented switch */}
+      <div className="v-mr-top">
+        <div className="v-mr-title">
+          <Icon n="bell" />
+          <span>Remind</span>
+        </div>
+        {others.length > 0 ? (
+          <div className="v-mr-seg" role="group" aria-label="Who to remind">
+            <button type="button" className={cx(mode === 'me' && 'on')} onClick={() => setMode('me')}>Just me</button>
+            <button type="button" className={cx(mode === 'us' && 'on')} onClick={() => setMode('us')}>Remind us</button>
+          </div>
+        ) : (
+          <span className="v-mr-only">Just you</span>
+        )}
+      </div>
+
+      {/* Teammate picker when "Remind us" is chosen */}
+      {mode === 'us' && others.length > 0 && (
+        <div className="v-mr-us">
+          <div className="v-mr-us-h">
+            <span>Add people to remind with you</span>
+            {others.length > 1 && (
+              <button type="button" className="v-mr-all" onClick={toggleEveryone}>
+                {allOthersOn ? 'Only me' : 'Everyone'}
+              </button>
+            )}
+          </div>
+          {others.length > 5 && (
+            <div className="v-mr-search">
+              <Icon n="magnifying-glass" />
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter teammates…" aria-label="Filter teammates" />
+            </div>
+          )}
+          <div className="v-mr-chips">
+            <span className="v-mr-chip is-me" title="Always includes you">
+              <Av p={s.mine} size={16} status={false} />
+              <span>You</span>
+            </span>
+            {shownOthers.map((p) => {
+              const on = picked.includes(p.e);
+              return (
+                <button
+                  key={p.e}
+                  type="button"
+                  className={cx('v-mr-chip', on && 'on')}
+                  aria-pressed={on}
+                  onClick={() => togglePerson(p.e)}
+                >
+                  <Av p={p} size={16} status={false} />
+                  <span className="trunc">{s.first(p.e)}</span>
+                  {on && <Icon n="check" className="v-mr-ck" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {view === 'custom' ? (
+        <div className="v-mr-cal">
+          <DateRemindPanel
+            initialDate={iso()}
+            initialTime="09:00"
+            initialRemind="at_time"
+            requireRemind
+            submitLabel={submitLabel}
+            onSubmit={handleCustomSubmit}
+            onCancel={() => setView('quick')}
+          />
+        </div>
+      ) : (
+        <>
+          <div className="vt-pop-div" />
+          <div className="vt-pop-head">When (Lagos WAT)</div>
+          <div className="v-mr-list">
+            {presets.map((pr) => (
+              <button key={pr.id} type="button" className="vt-pop-item" onClick={() => commit(pr.remind_at, pr.sub)}>
+                <span className="trunc">{pr.title}</span>
+                <small className="num">{pr.sub}</small>
+              </button>
+            ))}
+            <button type="button" className="vt-pop-item v-mr-custom-btn" onClick={() => setView('custom')}>
+              <Icon n="bell" className="vt-at-ic" />
+              <span>Pick date &amp; time…</span>
+              <Icon n="caret-right" className="vt-pop-ck" />
+            </button>
+          </div>
+          {showNote && (
+            <>
+              <div className="vt-pop-div" />
+              <input
+                className="v-mr-note"
+                value={note}
+                maxLength={200}
+                placeholder="Optional note (defaults to message text)…"
+                aria-label="Optional reminder note"
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </>
+          )}
+          <div className="v-mr-foot">
+            <span className="trunc">Alerts <strong>{remindWhoInline(finalRecipients, s)}</strong> in Workspace &amp; email</span>
+            {onCancel && <button type="button" className="v-mr-cancel" onClick={onCancel}>Close</button>}
+          </div>
+        </>
+      )}
+    </div>
   );
 }

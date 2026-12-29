@@ -10,12 +10,18 @@ import GroupForm, { FormHead } from './Group.jsx';
 import Me, { PersonPanel } from './Profile.jsx';
 import Todo from './Todo.jsx';
 import { AllTasks, Office, TaskPeek } from './Tasks.jsx';
+import { GoalPeek, GoalsHub } from './Goals.jsx';
+import { HollerLobby, HollersHub, ScheduleHollerModal } from './ScheduleHoller.jsx';
+import IntegrationsHub from './Integrations.jsx';
 import { ProjectHubBar, ProjectPage, ProjectsDirectory } from './Projects.jsx';
 import { DocsHub, LockedSpace, VernacularHQ } from './Docs.jsx';
+import { UniversalAtOverlay, UniversalHighlightComment } from './InlineComments.jsx';
 import Find, { Closed, Info, Jump } from './Find.jsx';
 import Holler, { CallBar, Ringing } from './Holler.jsx';
 import Ask from './Reach.jsx';
+import { applyWsTheme, clearWsTheme, useWsTheme } from './theme.js';
 import './workspace.css';
+import './theme.css';
 
 const LAST = 'vws-last';
 const SIDE_OPEN = 'vws-side-open';
@@ -43,7 +49,12 @@ export default function Workspace({ client, onDashboard, onSignOut }) {
 
 function Shell({ onDashboard, onSignOut }) {
   const s = useStore(), phone = useMedia(PHONE), narrow = useMedia(NARROW);
-  const [route, setRoute] = useState(readRoute), [panel, setPanelNow] = useState(null), [jump, setJump] = useState(false), [taskCmd, setTaskCmd] = useState({ n: 0, a: 0 }), prev = useRef(null);
+  const { resolved: themeResolved } = useWsTheme();
+  useEffect(() => {
+    applyWsTheme(themeResolved);
+  }, [themeResolved]);
+  useEffect(() => () => clearWsTheme(), []);
+  const [route, setRoute] = useState(readRoute), [panel, setPanelNow] = useState(null), [jump, setJump] = useState(false), [taskCmd, setTaskCmd] = useState({ n: 0, a: 0 }), [goalCmd, setGoalCmd] = useState(0), [hollerCmd, setHollerCmd] = useState(0), [schGroup, setSchGroup] = useState(null), prev = useRef(null);
   const [sideOpen, setSideOpen] = useState(readSideOpen);
   const toggleSide = useCallback(() => setSideOpen((v) => {
     const next = !v;
@@ -51,12 +62,14 @@ function Shell({ onDashboard, onSignOut }) {
     return next;
   }), []);
   const clearTaskCmd = useCallback(() => setTaskCmd({ n: 0, a: 0 }), []);
+  const clearGoalCmd = useCallback(() => setGoalCmd(0), []);
+  const clearHollerCmd = useCallback(() => setHollerCmd(0), []);
 
   const go = useCallback((r, replace) => {
     const url = routeUrl(r);
     if (url !== window.location.pathname + window.location.search) window.history[replace ? 'replaceState' : 'pushState']({ ws: 1 }, '', url);
     setRoute(r); prev.current = null;
-    setPanelNow((p) => { const g = s.groups[r.g]; return r.t ? { task: r.t } : r.thread ? { thread: r.thread, at: r.at } : is(NARROW) || r.v || g?.kind === 'dm' ? null : p?.people === false ? p : { people: true }; });
+    setPanelNow((p) => { const g = s.groups[r.g]; return r.t ? { task: r.t } : r.gl ? { goal: r.gl } : r.thread ? { thread: r.thread, at: r.at } : is(NARROW) || r.v || g?.kind === 'dm' ? null : p?.people === false ? p : { people: true }; });
   }, [s]);
   useEffect(() => {
     const f = () => { const r = readRoute(); setRoute(r); setPanelNow(is(NARROW) || r.v || s.groups[r.g]?.kind === 'dm' ? null : { people: true }); };
@@ -72,6 +85,7 @@ function Shell({ onDashboard, onSignOut }) {
     setPanel(p, back) { const b = back ? prev.current : null; prev.current = null; setPanelNow(p || b); },
     person(e) { if (e === s.me) { go({ v: 'me' }); return; } setPanelNow((p) => { if (!p?.person) prev.current = p; return { person: e }; }); },
     task(id) { setPanelNow((p) => { if (!p?.task) prev.current = p; return { task: id }; }); },
+    goal(id, focusCheckin = false) { setPanelNow((p) => { if (!p?.goal) prev.current = p; return { goal: id, focusCheckin }; }); },
     // opens the chat at that message, with the thread beside it when there is one
     message({ g, id, p }) { if (!g) { go({ v: 'act' }); return; } go({ g, m: p || id, ...(p && { thread: p, at: id }) }); },
     reopen: async (g) => { if (await s.run(s.rpc('ws_close', { p_group: g.id, p_closed: false }).then(() => s.boot()).then(() => true))) { go({ g: g.id }); s.say(`${g.name} is open again`); } },
@@ -80,7 +94,7 @@ function Shell({ onDashboard, onSignOut }) {
   // where to start: the address, or Vernacular HQ (the front door of Vernacular Workspace)
   const v = route.v === 'hist' ? undefined : route.v, wanted = s.groups[route.g];
   const g = wanted || null, view = v || (g ? 'chat' : phone ? 'list' : 'hq');
-  useEffect(() => { if (s.ready) { if (route.t) setPanelNow({ task: route.t }); else if (!narrow && view === 'chat' && g?.kind !== 'dm' && !panel) setPanelNow({ people: true }); refresh(s); } }, [s.ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (s.ready) { if (route.t) setPanelNow({ task: route.t }); else if (route.gl) setPanelNow({ goal: route.gl }); else if (!narrow && view === 'chat' && g?.kind !== 'dm' && !panel) setPanelNow({ people: true }); refresh(s); } }, [s.ready]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (view === 'chat' && g) { try { localStorage.setItem(LAST, g.id); } catch { /* private window */ } } }, [view, g?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const waiting = s.waiting.length;
   useEffect(() => { document.title = `${waiting ? `(${waiting}) ` : ''}Vernacular workspace`; if (waiting) navigator.setAppBadge?.(waiting).catch(() => {}); else navigator.clearAppBadge?.().catch(() => {}); }, [waiting]);
@@ -90,10 +104,19 @@ function Shell({ onDashboard, onSignOut }) {
     const m = s.msgs[g.id]?.list.find((x) => x.thr?.some((y) => y.id === route.m)); if (m) setPanelNow({ thread: m.id, at: route.m });
   }, [s.msgs[g?.id], route.m]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const fallbackCm = useMemo(() => {
+    if (panel?.goal) return { type: 'goal', target: panel.goal };
+    if (panel?.task) return { type: 'task', target: panel.task };
+    if (view === 'hq') return { type: 'hq', target: 'hq' };
+    if (view === 'projects' && route.pr && s.groups[route.pr]) return { type: 'project', target: route.pr };
+    if (view === 'docs' && route.pg) return { type: 'page', target: route.pg };
+    return null;
+  }, [panel?.goal, panel?.task, view, route.pr, route.pg, s.groups]);
+
   if (s.denied) return <DeniedWorkspaceGate s={s} onDashboard={onDashboard} />;
   if (!s.ready) {
     return (
-      <div className="vws">
+      <div className="vws" data-ws-theme={themeResolved}>
         <div className="boot">
           <svg className="boot-step" width="60" height="48" viewBox="0 0 60 48" aria-hidden="true">
             <rect className="bs s1" x="0" y="36" width="10" height="12" fill="#F2EEE3" />
@@ -108,18 +131,22 @@ function Shell({ onDashboard, onSignOut }) {
     );
   }
   const ask = s.reach.find((r) => r.to === s.me && r.state === 'asked');
-  const ok = { chat: !!g, info: !!g && g.kind !== 'dm', edit: !!g && s.manager && !g.closed, new: s.manager, me: true, act: true, hq: true, docs: true, office: true, tasks: true, projects: true, closed: true, find: true }[view] ? view : phone ? 'list' : 'lost';
+  const ok = { chat: !!g, info: !!g && g.kind !== 'dm', edit: !!g && s.manager && !g.closed, new: s.manager, me: true, act: true, hq: true, docs: true, office: true, goals: true, hollers: true, integrations: true, tasks: true, projects: true, closed: true, find: true }[view] ? view : phone ? 'list' : 'lost';
   const activeProj = ok === 'projects' && route.pr ? s.groups[route.pr] : null;
   const openTaskId = panel?.task || null;
+  const openGoalId = panel?.goal || null;
   const show = (['chat', 'info'].includes(ok)) || panel?.person ? panel : null;
-  const aside = !show || show.task ? null : show.person ? <PersonPanel key={show.person} e={show.person} g={ok === 'chat' || ok === 'info' ? g : null} /> : ok !== 'chat' ? null : show.thread ? <ThreadPanel key={show.thread} g={g} id={show.thread} at={show.at} /> : g.kind !== 'dm' && show.people ? <PeoplePanel g={g} /> : null;
+  const aside = !show || show.task || show.goal ? null : show.person ? <PersonPanel key={show.person} e={show.person} g={ok === 'chat' || ok === 'info' ? g : null} /> : ok !== 'chat' ? null : show.thread ? <ThreadPanel key={show.thread} g={g} id={show.thread} at={show.at} /> : g.kind !== 'dm' && show.people ? <PeoplePanel g={g} /> : null;
   const inCall = s.call.group && s.call.full;
   const body = {
     chat: () => <Chat key={g.id + (route.m || '')} g={g} at={route.m} />,
     info: () => <Info key={g.id} g={g} />, edit: () => <GroupForm key={g.id} g={g} />, new: () => <GroupForm />, me: () => <Me />, act: () => <Todo />,
     hq: () => <VernacularHQ onOpenTask={(tid) => nav.task(tid)} />,
     docs: () => <DocsHub scope={route.scope} pageId={route.pg || null} onNav={(r) => nav.go(r)} onOpenTask={(tid) => nav.task(tid)} />,
-    office: () => <Office openTaskId={openTaskId} onOpenTask={(tid) => nav.task(tid)} triggerNew={taskCmd.n} onClearTriggers={clearTaskCmd} />,
+    office: () => <Office openTaskId={openTaskId} onOpenTask={(tid) => nav.task(tid)} triggerNew={taskCmd.n} triggerAuto={taskCmd.a} onClearTriggers={clearTaskCmd} />,
+    goals: () => <GoalsHub openGoalId={openGoalId} onOpenGoal={(gid, chk) => nav.goal(gid, chk)} triggerNew={goalCmd} onClearTrigger={clearGoalCmd} />,
+    hollers: () => <HollersHub triggerNew={hollerCmd} onClearTrigger={clearHollerCmd} />,
+    integrations: () => <IntegrationsHub />,
     tasks: () => (s.hasSpace('all_tasks')
       ? <AllTasks openTaskId={openTaskId} onOpenTask={(tid) => nav.task(tid)} triggerNew={taskCmd.n} triggerAuto={taskCmd.a} onClearTriggers={clearTaskCmd} />
       : <LockedSpace spaceId="all_tasks" />),
@@ -134,7 +161,7 @@ function Shell({ onDashboard, onSignOut }) {
   const toast = <div className={cx('toast', s.toast && 'show')} role="status">{s.toast?.text}</div>;
   return (
     <Nav.Provider value={nav}>
-      <div className="vws">
+      <div className="vws" data-ws-theme={themeResolved}>
         <div className={cx('app', aside && 'has-panel', !sideOpen && 'side-collapsed')} data-view={ok === 'list' ? 'list' : 'chat'} inert={inCall || undefined}>
           <Side view={ok} g={g} activeProj={activeProj} onJump={() => setJump(true)} onDashboard={onDashboard} onSignOut={onSignOut} onCollapse={toggleSide} />
           <main className="main">
@@ -149,7 +176,7 @@ function Shell({ onDashboard, onSignOut }) {
               >
                 <SidebarGlyph collapsed={!sideOpen} />
               </button>
-              <Head view={ok} g={g} activeProj={activeProj} panel={panel} onNewTask={() => setTaskCmd((c) => ({ ...c, n: c.n + 1 }))} onAuto={() => setTaskCmd((c) => ({ ...c, a: c.a + 1 }))} />
+              <Head view={ok} g={g} activeProj={activeProj} panel={panel} onNewTask={() => setTaskCmd((c) => ({ ...c, n: c.n + 1 }))} onAuto={() => setTaskCmd((c) => ({ ...c, a: c.a + 1 }))} onNewGoal={() => setGoalCmd((n) => n + 1)} onScheduleHoller={(gid) => (gid ? setSchGroup(gid) : setHollerCmd((n) => n + 1))} />
             </header>
             {ok === 'chat' && g?.kind === 'project' && <ProjectHubBar g={g} />}
             <CallBar g={ok === 'chat' ? g : null} />
@@ -160,7 +187,12 @@ function Shell({ onDashboard, onSignOut }) {
           {aside && <aside className="panel" aria-label="Details">{aside}</aside>}
         </div>
         {openTaskId && <TaskPeek key={openTaskId} id={openTaskId} onOpen={(tid) => nav.task(tid)} onClose={() => nav.setPanel(null, true)} />}
+        {openGoalId && <GoalPeek key={openGoalId} id={openGoalId} focusCheckin={!!panel?.focusCheckin} onOpenGoal={(gid) => nav.goal(gid)} onClose={() => nav.setPanel(null, true)} />}
+        <UniversalHighlightComment fallbackContext={fallbackCm} />
+        <UniversalAtOverlay fallbackContext={fallbackCm} />
         {inCall && <Holler />}
+        {route.holler && !inCall && <HollerLobby code={route.holler} onClose={() => nav.go({ v: 'hollers' })} />}
+        {schGroup && <ScheduleHollerModal defaultGroupId={schGroup} onClose={() => setSchGroup(null)} />}
         {jump && <Jump onClose={() => setJump(false)} />}
         {s.ring && !s.call.group && s.groups[s.ring.g] && <Ringing key={s.ring.id} onJoin={(x) => { go({ g: x.id }); s.call.join(x); }} />}
         {s.ring && s.call.group && s.ring.g !== s.call.group && s.groups[s.ring.g] && <Ringing key={s.ring.id} onJoin={(x) => { go({ g: x.id }); s.call.join(x); }} />}
@@ -172,30 +204,54 @@ function Shell({ onDashboard, onSignOut }) {
   );
 }
 
-// ── the top line of each screen ──
-function Head({ view, g, activeProj, panel, onNewTask, onAuto }) {
+// ── the top line of each screen (clean 48px translucent breadcrumb bar) ──
+function Crumb({ root = 'Workspace', title, meta, onBack, backLabel = 'Back to groups' }) {
+  return (
+    <>
+      {onBack && <button type="button" className="back" aria-label={backLabel} onClick={onBack}><Icon n="caret-left" /></button>}
+      <div className="t ws-crumb">
+        {root && <><span className="ws-c-root">{root}</span><span className="ws-c-sep">/</span></>}
+        <h1 className="trunc">{title}</h1>
+        {meta != null && meta !== '' && <span className="ws-c-meta num">{meta}</span>}
+      </div>
+    </>
+  );
+}
+
+function Head({ view, g, activeProj, panel, onNewTask, onAuto, onNewGoal, onScheduleHoller }) {
   const s = useStore(), nav = useNavIn();
-  if (view === 'act') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Activity</h1><p className="trunc">What needs you, from every group</p></div></>;
-  if (view === 'hq') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Vernacular HQ</h1><p className="trunc">Studio entrance, everyday doors, and access-controlled spaces</p></div></>;
-  if (view === 'docs') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Playbook &amp; Docs</h1><p className="trunc">Live collaborative pages, SOPs, meeting notes &amp; resources</p></div></>;
-  if (view === 'office') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Office</h1><p className="trunc">Your personal desk — tasks tagged to you</p></div><button type="button" className="btn orange" aria-label="New task" onClick={onNewTask}><Icon n="plus" /><span className="lab">New task</span></button></>;
-  if (view === 'tasks') return <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>All Tasks</h1><p className="trunc">Company sheet, subtasks, and deadline accountability</p></div>{s.hasSpace('all_tasks') && <><button type="button" className="btn" aria-label="Automations" onClick={onAuto}><Icon n="arrow-clockwise" /><span className="lab">Automations</span></button><button type="button" className="btn orange" aria-label="New task" onClick={onNewTask}><Icon n="plus" /><span className="lab">New task</span></button></>}</>;
+  if (view === 'act') return <Crumb title="Activity" meta={s.waiting.length ? `${s.waiting.length} waiting` : ''} onBack={() => nav.go({})} />;
+  if (view === 'hq') return <Crumb title="Vernacular HQ" onBack={() => nav.go({})} />;
+  if (view === 'docs') return <Crumb title="Playbook & Docs" onBack={() => nav.go({})} />;
+  if (view === 'hollers') return <><Crumb title="Hollers" meta={s.scheduledHollers?.length ? `${s.scheduledHollers.length} scheduled` : ''} onBack={() => nav.go({})} /><button type="button" className="btn orange" aria-label="Schedule a Holler" onClick={() => onScheduleHoller?.(null)}><Icon n="calendar" /><span className="lab">Schedule Holler</span></button></>;
+  if (view === 'integrations') return <Crumb title="Integrations" onBack={() => nav.go({})} />;
+  if (view === 'office') return <><Crumb title="Office" meta={s.myOpenTasks.length ? `${s.myOpenTasks.length} open` : ''} onBack={() => nav.go({})} />{s.hasSpace('all_tasks') && <button type="button" className="btn" aria-label="Automations" onClick={onAuto}><Icon n="arrow-clockwise" /><span className="lab">Automations</span></button>}<button type="button" className="btn orange" aria-label="New task" onClick={onNewTask}><Icon n="plus" /><span className="lab">New task</span></button></>;
+  if (view === 'goals') return <><Crumb title="Goal Tracker" meta={s.myActiveGoals.length ? `${s.myActiveGoals.length} active` : ''} onBack={() => nav.go({})} /><button type="button" className="btn orange" aria-label="New goal" onClick={onNewGoal}><Icon n="plus" /><span className="lab">New goal</span></button></>;
+  if (view === 'tasks') return <><Crumb title="All Tasks" onBack={() => nav.go({})} />{s.hasSpace('all_tasks') && <><button type="button" className="btn" aria-label="Automations" onClick={onAuto}><Icon n="arrow-clockwise" /><span className="lab">Automations</span></button><button type="button" className="btn orange" aria-label="New task" onClick={onNewTask}><Icon n="plus" /><span className="lab">New task</span></button></>}</>;
   if (view === 'projects') return activeProj
-    ? <><button type="button" className="back" aria-label="Back to projects" onClick={() => nav.go({ v: 'projects' })}><Icon n="caret-left" /></button><div className="t"><h1 className="trunc">{activeProj.name}</h1><p className="trunc">Project page · tasks, deliverables &amp; studio docs</p></div></>
-    : <><button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button><div className="t"><h1>Projects</h1><p className="trunc">All client projects, leads, timelines, and deliverables</p></div>{s.hasSpace('projects') && s.manager && <button type="button" className="btn orange" aria-label="New project" onClick={() => nav.go({ v: 'new' })}><Icon n="plus" /><span className="lab">New project</span></button>}</>;
-  if (view === 'new') return <FormHead title="New group" sub="Only line managers can create groups" onBack={nav.home} />;
+    ? <Crumb root="Projects" title={activeProj.name} onBack={() => nav.go({ v: 'projects' })} backLabel="Back to projects" />
+    : <><Crumb title="Projects" onBack={() => nav.go({})} />{s.hasSpace('projects') && s.manager && <button type="button" className="btn orange" aria-label="New project" onClick={() => nav.go({ v: 'new' })}><Icon n="plus" /><span className="lab">New project</span></button>}</>;
+  if (view === 'new') return <FormHead title="New group" sub="Line managers" onBack={nav.home} />;
   if (view === 'edit') return <FormHead title="Edit details" sub={g.name} onBack={() => nav.go({ g: g.id, v: 'info' })} />;
-  if (view === 'me') return <FormHead title="Your profile" sub="This is what the team sees" onBack={nav.home} />;
-  if (view === 'closed') return <FormHead title="Closed projects" sub="Finished work, kept to read and search" onBack={nav.home} />;
-  if (view === 'find') return <FormHead title="Search" sub="Messages in every group you are in, and your direct messages" onBack={nav.home} />;
-  if (view === 'info') return <><button type="button" className="back keep" aria-label="Back to the chat" onClick={() => nav.go({ g: g.id })}><Icon n="caret-left" /></button><div className="t"><h1 className="trunc">{g.name}</h1><p className="trunc">{g.kind === 'project' ? 'Project details' : 'Group details'}</p></div><button type="button" className="x close" aria-label="Close" onClick={() => nav.go({ g: g.id })}><Icon n="x" /></button></>;
-  if (view !== 'chat') return <div className="t"><h1>Not found</h1></div>;
+  if (view === 'me') return <FormHead title="General settings & profile" sub="Appearance, photo & team details" onBack={nav.home} />;
+  if (view === 'closed') return <FormHead title="Closed projects" sub="Archive" onBack={nav.home} />;
+  if (view === 'find') return <FormHead title="Search" sub="Messages & files" onBack={nav.home} />;
+  if (view === 'info') return <><button type="button" className="back keep" aria-label="Back to the chat" onClick={() => nav.go({ g: g.id })}><Icon n="caret-left" /></button><div className="t ws-crumb"><span className="ws-c-root">{g.kind === 'project' ? 'Project' : 'Channel'}</span><span className="ws-c-sep">/</span><h1 className="trunc">{g.name}</h1></div><button type="button" className="x close" aria-label="Close" onClick={() => nav.go({ g: g.id })}><Icon n="x" /></button></>;
+  if (view !== 'chat') return <Crumb root="" title="Not found" />;
   const who = g.who.map((x) => s.person(x.e)), inn = who.filter((x) => x.status !== 'off').length, joining = s.joining(g), live = s.hollers[g.id]?.length, other = g.kind === 'dm' && s.other(g);
   return (
     <>
       <button type="button" className="back" aria-label="Back to groups" onClick={() => nav.go({})}><Icon n="caret-left" /></button>
-      <div className="t">{other || joining ? <h1 className="trunc">{s.title(g)}</h1> : <button type="button" className="tt" aria-label={`${g.name}, details`} onClick={() => nav.go({ g: g.id, v: 'info' })}><h1 className="trunc">{g.name}</h1><Icon n="caret-right" /></button>}<p className="trunc">{g.closed ? closedLine(g, s) : subOf(g, s)}</p></div>
-      {!g.closed && !joining && s.call.group !== g.id && !(live && !s.call.group) && !(other && !other.active) && <button type="button" className="btn orange" aria-label="Start a Holler" onClick={() => s.call.join(g)}><Icon n="headphones" /><span className="lab">Holler</span></button>}
+      <div className="t ws-crumb ws-crumb-chat">
+        {other || joining ? <h1 className="trunc">{s.title(g)}</h1> : <button type="button" className="tt" aria-label={`${g.name}, details`} onClick={() => nav.go({ g: g.id, v: 'info' })}><h1 className="trunc">{g.name}</h1><Icon n="caret-right" /></button>}
+        <p className="trunc">{g.closed ? closedLine(g, s) : subOf(g, s)}</p>
+      </div>
+      {!g.closed && !joining && s.call.group !== g.id && !(live && !s.call.group) && !(other && !other.active) && (
+        <>
+          <button type="button" className="btn" aria-label="Schedule a Holler" title="Schedule a Holler ahead of time" onClick={() => onScheduleHoller?.(g.id)}><Icon n="calendar" /><span className="lab">Schedule</span></button>
+          <button type="button" className="btn orange" aria-label="Start a Holler" onClick={() => s.call.join(g)}><Icon n="headphones" /><span className="lab">Holler</span></button>
+        </>
+      )}
       {other ? <button type="button" className="btn" onClick={() => nav.person(other.e)}>Profile</button> : <>{!joining && <button type="button" className="btn det" onClick={() => nav.go({ g: g.id, v: 'info' })}>Details</button>}<button type="button" className="btn" aria-pressed={!!panel?.people} aria-label={`People, ${inn} of ${who.length} in`} onClick={() => nav.setPanel(panel?.people ? null : { people: true })}><span className="lab"><Faces who={who.filter((x) => x.e !== s.me).slice(0, 3)} /></span><span className="num">{inn} of {who.length} in</span></button></>}
     </>
   );
@@ -206,8 +262,14 @@ const useNavIn = () => useContext(Nav);
 // a message for me that came while I was looking at something else
 function Notice({ n }) {
   const s = useStore(), nav = useNavIn();
-  const shut = () => { s.notice = null; s.bump(); };
-  return <div className="notice" role="status"><button type="button" className="nt" onClick={() => { if (n.hq) { shut(); nav.go({ v: 'hq' }); return; } if (n.task) { shut(); nav.go({ v: s.allTasks ? 'tasks' : 'office', t: n.task }); return; } if (n.page) { shut(); nav.go({ v: 'docs', pg: n.page }); return; } const here = s.call.full && n.g === s.call.group; if (here) s.call.side = 'chat'; else s.call.full = false; shut(); if (!here) nav.message({ g: n.g, id: n.m, p: n.p }); }}><Av p={s.person(n.from)} size={36} status={false} /><span><strong className="trunc">{s.person(n.from).name}{n.where && ` in ${n.where}`}</strong><span className="trunc">{n.text}</span></span></button><button type="button" className="x" aria-label="Close" onClick={shut}><Icon n="x" /></button></div>;
+  const shut = () => {
+    if (n.alertId) s.markMentionSeen({ id: n.alertId });
+    else if (n.inline) s.markMentionSeen({ type: n.inline.type, target: n.inline.target });
+    else if (n.goal) s.markMentionSeen({ type: 'goal', target: n.goal });
+    else if (n.task) s.markMentionSeen({ type: 'task', target: n.task });
+    s.notice = null; s.bump();
+  };
+  return <div className="notice" role="status"><button type="button" className="nt" onClick={() => { if (n.holler) { shut(); nav.go({ holler: n.holler }); return; } if (n.hq) { shut(); nav.go({ v: 'hq' }); return; } if (n.goal) { shut(); nav.go({ v: 'goals', gl: n.goal }); return; } if (n.inline) { shut(); const { type, target, g: pg } = n.inline; if (type === 'hq') nav.go({ v: 'hq' }); else if (type === 'goal') nav.go({ v: 'goals', gl: target }); else if (type === 'task') nav.task(target); else if (type === 'message' && pg) nav.message({ g: pg, id: target }); else if (type === 'project') nav.go({ v: 'projects', pr: target }); else if (type === 'page') { if (pg) nav.go({ v: 'projects', pr: pg, tab: 'docs', pg: target }); else nav.go({ v: 'docs', pg: target }); } return; } if (n.task) { shut(); nav.go({ v: s.allTasks ? 'tasks' : 'office', t: n.task }); return; } if (n.page) { shut(); nav.go({ v: 'docs', pg: n.page }); return; } const here = s.call.full && n.g === s.call.group; if (here) s.call.side = 'chat'; else s.call.full = false; shut(); if (!here) nav.message({ g: n.g, id: n.m, p: n.p }); }}><Av p={s.person(n.from)} size={36} status={false} /><span><strong className="trunc">{s.person(n.from).name}{n.where && ` in ${n.where}`}</strong><span className="trunc">{n.text}</span></span></button><button type="button" className="x" aria-label="Close" onClick={shut}><Icon n="x" /></button></div>;
 }
 function Strip() {
   const s = useStore(), [st, setSt] = useState(alertState), [hid, setHid] = useState(false), p = s.mine, now = mins(Date.now());
@@ -217,7 +279,7 @@ function Strip() {
   const askNow = !hid && ['ask', 'install'].includes(st) && !(st === 'install' && sessionStorage.getItem('vws-install'));
   if (askNow && st === 'install') return <div className="strip"><p><strong>To get alerts on your iPhone,</strong> tap Share, then Add to Home Screen, and open it from there.</p><button type="button" className="btn" onClick={no}>Not now</button></div>;
   if (askNow) return <div className="strip"><p><strong>Turn on alerts on this device.</strong> You’ll hear about tags, direct messages and Hollers.</p><button type="button" className="btn" onClick={no}>Not now</button><button type="button" className="btn dark" onClick={async () => { await turnOn(s); setSt(alertState()); }}>Turn on</button></div>;
-  if (work && fresh && p.status === 'off' && !p.leave) return <div className="strip"><p><strong>You are not marked in yet.</strong> The team sees you as out.</p><button type="button" className="btn" onClick={() => s.status('in', true)}>I’m on site</button><button type="button" className="btn dark" onClick={() => s.status('in')}>I’m in</button></div>;
+  if (work && fresh && p.status === 'off' && !p.leave) return <div className="strip"><p><strong>You are not marked in yet.</strong> The team sees you as out.</p><button type="button" className="btn dark" onClick={() => s.status('in')}>I’m in</button></div>;
   return null;
 }
 
@@ -241,7 +303,9 @@ function Side({ view, g, activeProj, onJump, onDashboard, onSignOut, onCollapse 
   const dmGroups = s.dms();
   const chatUnread = groups.reduce((acc, x) => acc + (x.tags || x.unread || 0), 0);
   const wsBadge = waiting + myTasks;
-  const anyDocAccess = ['playbook', 'meetings', 'news', 'hr_legal', 'ideas', 'trends', 'resources', 'shared'].some((id) => s.hasSpace(id));
+  const anyDocAccess = (s.spaceCatalog?.length
+    ? s.spaceCatalog.filter((x) => x.kind === 'docs').map((x) => x.id)
+    : ['playbook', 'meetings', 'news', 'hr', 'legal', 'ideas', 'trends', 'resources', 'shared']).some((id) => s.hasSpace(id));
 
   const order = (a, b) => !!b.auto - !!a.auto || (a.auto && b.auto ? (a.auto === 'all' ? -1 : 1) : new Date(b.at) - new Date(a.at));
   const row = (x) => {
@@ -299,6 +363,7 @@ function Side({ view, g, activeProj, onJump, onDashboard, onSignOut, onCollapse 
               <>
                 <button type="button" className={cx('row act-row', waiting > 0 && 'unread', view === 'act' && 'on')} aria-current={view === 'act' ? 'page' : undefined} onClick={() => nav.go({ v: 'act' })}><Icon n="bell" className="nav-ic" /><span className="trunc">Activity</span>{waiting > 0 && <b className="num" aria-label={`${waiting} waiting for you`}>{waiting}</b>}</button>
                 <button type="button" className={cx('row act-row', view === 'office' && 'on')} aria-current={view === 'office' ? 'page' : undefined} onClick={() => nav.go({ v: 'office' })}><Icon n="briefcase" className="nav-ic" /><span className="trunc">Office</span>{myTasks > 0 && <b className="num" aria-label={`${myTasks} open on your desk`}>{myTasks}</b>}</button>
+                <button type="button" className={cx('row act-row', view === 'goals' && 'on')} aria-current={view === 'goals' ? 'page' : undefined} onClick={() => nav.go({ v: 'goals' })}><Icon n="target" className="nav-ic" /><span className="trunc">Goal Tracker</span>{s.myActiveGoals.length > 0 && <b className="num" aria-label={`${s.myActiveGoals.length} active goals`}>{s.myActiveGoals.length}</b>}</button>
                 <button type="button" className={cx('row act-row', view === 'projects' && !activeProj && 'on')} aria-current={view === 'projects' && !activeProj ? 'page' : undefined} onClick={() => nav.go({ v: 'projects' })}><Icon n="squares-four" className="nav-ic" /><span className="trunc">Projects</span>{!s.hasSpace('projects') && <Icon n="lock-simple" className="lock" />}</button>
                 {s.hasSpace('projects') && projGroups.length > 0 && projGroups.slice(0, 8).map((p) => (
                   <button type="button" key={`pg-${p.id}`} className={cx('row side-sub', view === 'projects' && activeProj?.id === p.id && 'on')} onClick={() => nav.go({ v: 'projects', pr: p.id })}>
@@ -307,6 +372,8 @@ function Side({ view, g, activeProj, onJump, onDashboard, onSignOut, onCollapse 
                 ))}
                 <button type="button" className={cx('row act-row', view === 'tasks' && 'on')} aria-current={view === 'tasks' ? 'page' : undefined} onClick={() => nav.go({ v: 'tasks' })}><Icon n="check-square" className="nav-ic" /><span className="trunc">All Tasks</span>{!s.hasSpace('all_tasks') && <Icon n="lock-simple" className="lock" />}</button>
                 <button type="button" className={cx('row act-row', view === 'docs' && 'on')} aria-current={view === 'docs' ? 'page' : undefined} onClick={() => nav.go({ v: 'docs' })}><Icon n="file-text" className="nav-ic" /><span className="trunc">Playbook &amp; Docs</span>{!anyDocAccess && <Icon n="lock-simple" className="lock" />}</button>
+                <button type="button" className={cx('row act-row', view === 'hollers' && 'on')} aria-current={view === 'hollers' ? 'page' : undefined} onClick={() => nav.go({ v: 'hollers' })}><Icon n="headphones" className="nav-ic" /><span className="trunc">Hollers</span>{s.scheduledHollers?.length > 0 && <b className="num">{s.scheduledHollers.length}</b>}</button>
+                <button type="button" className={cx('row act-row', view === 'integrations' && 'on')} aria-current={view === 'integrations' ? 'page' : undefined} onClick={() => nav.go({ v: 'integrations' })}><Icon n="plugs" className="nav-ic" /><span className="trunc">Integrations</span></button>
               </>
             )}
           </div>
@@ -424,17 +491,19 @@ function DeniedWorkspaceGate({ s, onDashboard }) {
   );
 }
 
-const ST = [['in', false, 'In', 'in'], ['in', true, 'On site', 'in'], ['busy', false, 'In a meeting', 'busy'], ['brk', false, 'On a break', 'busy'], ['off', false, 'Finished for today', 'off']];
+const ST = [['in', 'In', 'in'], ['busy', 'In a meeting', 'busy'], ['brk', 'On a break', 'busy'], ['off', 'Finished for today', 'off']];
 function StatusMenu({ close, onDashboard, onSignOut }) {
   const s = useStore(), nav = useNavIn(), p = s.mine, [leave, setLeave] = useState(null), al = alertState();
+  const { pref: themePref } = useWsTheme();
+  const themeLabel = themePref === 'dark' ? 'Dark' : themePref === 'light' ? 'Light' : 'System';
   const opt = (t, f, extra) => <button type="button" className="opt" role="menuitem" onClick={() => { close(); f(); }}>{t}{extra}</button>;
   if (leave !== null) return <form className="pop stat lv-form" onSubmit={async (e) => { e.preventDefault(); if (!leave) return; close(); if (await s.run(s.rpc('ws_go_on_leave', { p_to: leave }).then(() => true))) s.say('Enjoy your leave'); }}>
     <label className="sl">Last day of your leave<input type="date" className="inp" autoFocus min={iso()} max={addDays(iso(), 120)} value={leave} onChange={(e) => setLeave(e.target.value)} /></label><p className="hint">You show as out until then. Messages for you come by email.</p><div className="lb"><button type="button" className="btn" onClick={() => setLeave(null)}>Back</button><button className="btn dark" disabled={!leave}>Start leave</button></div></form>;
   return (
     <div className="pop stat" role="menu">
-      {ST.map(([st, site, t, c]) => <button type="button" key={t} role="menuitem" className={cx('opt', p.status === st && !!p.site === site && !p.back && (st !== 'off' || statusText(p) === t) && 'cur')} onClick={() => { close(); s.status(st, site); }}><span className={cx('sq', c)} />{t}</button>)}
+      {ST.map(([st, t, c]) => <button type="button" key={t} role="menuitem" className={cx('opt', p.status === st && !p.back && (st !== 'off' || statusText(p) === t) && 'cur')} onClick={() => { close(); s.status(st, false); }}><span className={cx('sq', c)} />{t}</button>)}
       <button type="button" role="menuitem" className={cx('opt', p.leave && 'cur')} onClick={() => setLeave('')}><span className="sq off" />On leave</button>
-      <hr />{opt('Your profile', () => nav.go({ v: 'me' }))}
+      <hr />{opt('General settings & profile', () => nav.go({ v: 'me' }), <small>{themeLabel}</small>)}
       {['on', 'off', 'ask'].includes(al) && opt('Alerts on this device', () => (al === 'on' ? turnOff(s) : turnOn(s)), <small>{al === 'on' ? 'On' : 'Off'}</small>)}
       {al === 'blocked' && opt('Alerts on this device', () => s.say('Alerts are blocked for this site. Allow them in your browser settings.'), <small>Blocked</small>)}
       <hr />{onDashboard && opt('Team dashboard', onDashboard)}{onSignOut && opt('Sign out', onSignOut)}

@@ -84,6 +84,23 @@ export function liveClient(sb, me) {
       if (!r.ok) return null;
       return r.json();
     },
+    async googleAuthUrl() {
+      const { data } = await sb.auth.getSession();
+      const r = await fetch('/api/workspace', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token}` }, body: JSON.stringify({ action: 'google_auth_url' }) });
+      if (!r.ok) return { configured: false };
+      return r.json();
+    },
+    async gcalSyncEvent(payload) {
+      const { data } = await sb.auth.getSession();
+      const r = await fetch('/api/workspace', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token}` }, body: JSON.stringify({ action: 'gcal_sync_event', ...payload }) });
+      if (!r.ok) return { synced: false };
+      return r.json();
+    },
+    async webhookTest(url, event = 'workspace.test') {
+      const { data } = await sb.auth.getSession();
+      const r = await fetch('/api/workspace', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token}` }, body: JSON.stringify({ action: 'webhook_test', url, event }) });
+      return r.json();
+    },
   };
 }
 
@@ -123,5 +140,8 @@ export function localClient(me) {
     remove: (paths) => { paths.forEach((p) => fetch(`${base}/file/${encodeURIComponent(p)}${q}`, { method: 'DELETE' })); },
     ice: async () => [],
     preview: (url) => json(`${base}/preview${q}`, { url }).catch(() => null),
+    googleAuthUrl: async () => ({ configured: false }),
+    gcalSyncEvent: async () => ({ synced: false }),
+    webhookTest: async (url) => ({ ok: /^https:\/\//i.test(url || ''), status: /^https:\/\//i.test(url || '') ? 200 : 'Use an https:// URL' }),
   };
 }

@@ -13,9 +13,14 @@ export class Store {
     this.api = api; this.me = api.me;
     this.ready = false; this.error = ''; this.online = true;
     this.people = {}; this.groups = {}; this.msgs = {}; this.hollers = {}; this.reach = []; this.activity = null;
+    this.msgReminders = [];
     this.tasks = null; this.taskDetails = {}; this.taskRules = null; this.deliverables = null;
     this.pages = null; this.pageDetails = {}; this.dbs = {}; this.hq = null;
-    this.spaces = []; this.myRequests = []; this.accessRequests = []; this.teamSpaces = [];
+    this.goals = null; this.goalDetails = {};
+    this.scheduledHollers = [];
+    this.integrations = { mine: [], workspace: [], ical_token: '' };
+    this.inlineComments = {};
+    this.spaces = []; this.spaceCatalog = []; this.myRequests = []; this.accessRequests = []; this.teamSpaces = [];
     this.drafts = {}; this.newFrom = {}; this.toast = null; this.ring = null; this.skew = 0;
     this.open = null; // the group on screen
     this.v = 0; this.subs = new Set();
@@ -72,16 +77,18 @@ export class Store {
     this.last = Date.now(); this.skew = new Date(b.now) - Date.now();
     this.manager = b.manager; this.admin = b.admin; this.allTasks = !!b.all_tasks; this.history = b.history; this.pushKey = b.push;
     this.spaces = Array.isArray(b.spaces) ? b.spaces : [];
+    this.spaceCatalog = Array.isArray(b.space_catalog) ? b.space_catalog : [];
     this.myRequests = Array.isArray(b.my_requests) ? b.my_requests : [];
     this.accessRequests = Array.isArray(b.access_requests) ? b.access_requests : [];
     this.teamSpaces = Array.isArray(b.team_spaces) ? b.team_spaces : [];
     this.people = Object.fromEntries(b.people.map((p) => [p.e, p]));
     this.groups = Object.fromEntries(b.groups.map((g) => [g.id, g]));
     this.hollers = b.hollers; this.reach = b.reach;
+    this.msgReminders = Array.isArray(b.msg_reminders) ? b.msg_reminders : [];
     for (const k in this.msgs) if (!this.groups[k]) delete this.msgs[k];
     if (this.call.group && !this.groups[this.call.group]) this.call.leave();
     this.ready = true; this.denied = false; this.error = ''; this.bump();
-    this.reActivity(); this.loadPhotos(); this.loadTasks(); this.loadDeliverables(); this.loadPages();
+    this.reActivity(); this.loadPhotos(); this.loadTasks(); this.loadDeliverables(); this.loadPages(); this.loadGoals(); this.loadScheduledHollers(); this.loadIntegrations();
   }
   async loadPhotos() {
     const need = Object.values(this.people).filter((p) => p.ph && this.photos[p.e]?.ph !== p.ph);
@@ -134,8 +141,78 @@ export class Store {
         if (document.hasFocus() || alertState() !== 'on') chime();
         this.bump();
       }
+    } else if (event === 'inline_comment') {
+      const k = `${d.type}:${d.target}`;
+      const cur = this.inlineComments[k] || [];
+      const next = d.gone ? cur.filter((c) => c.id !== d.id && c.p !== d.id) : [...cur.filter((c) => c.id !== d.id), d];
+      this.inlineComments = { ...this.inlineComments, [k]: next };
+      this.bump();
+    } else if (event === 'inline_ping') {
+      if (d.by && d.by !== this.me) {
+        const id = Math.random();
+        this.notice = {
+          id,
+          inline: { type: d.type, target: d.target, g: d.g || null, anchor: d.anchor || '' },
+          from: d.by,
+          where: d.title || 'Comment',
+          text: d.quote ? `“${d.quote}” — ${d.text}` : d.text,
+        };
+        clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
+        if (document.hasFocus() || alertState() !== 'on') chime();
+        this.bump();
+      }
+    } else if (event === 'mention_ping') {
+      if (d.by && d.by !== this.me) {
+        const id = Math.random();
+        this.notice = {
+          id,
+          alertId: d.id,
+          inline: { type: d.type, target: d.target, g: d.g || null },
+          from: d.by,
+          where: d.title ? `Tagged you · ${d.title}` : 'Tagged you',
+          text: d.text || 'Tagged you in Workspace',
+        };
+        clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
+        if (document.hasFocus() || alertState() !== 'on') chime();
+        this.bump();
+      }
     } else if (event === 'hq') {
       this.loadHq();
+    } else if (event === 'goal') {
+      this.putGoal(d);
+    } else if (event === 'scheduled_holler') {
+      if (d.cancelled) this.scheduledHollers = (this.scheduledHollers || []).filter((h) => h.id !== d.id);
+      else this.scheduledHollers = [...(this.scheduledHollers || []).filter((h) => h.id !== d.id), d].sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
+      this.bump();
+    } else if (event === 'holler_invite') {
+      if (d.by && d.by !== this.me) {
+        const id = Math.random();
+        this.notice = { id, holler: d.code, from: d.by, where: 'Scheduled Holler', text: `Invited you to ${d.title}` };
+        clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
+        if (document.hasFocus() || alertState() !== 'on') chime();
+        this.bump();
+      }
+    } else if (event === 'goal_checkin') {
+      const det = this.goalDetails[d.goal];
+      if (det) {
+        const list = d.gone ? (det.checkins || []).filter((c) => c.id !== d.id) : [d, ...(det.checkins || []).filter((c) => c.id !== d.id)];
+        this.goalDetails = { ...this.goalDetails, [d.goal]: { ...det, checkins: list } };
+        this.bump();
+      }
+    } else if (event === 'goal_ping') {
+      if (d.by && d.by !== this.me) {
+        const id = Math.random();
+        this.notice = {
+          id,
+          goal: d.id,
+          from: d.by,
+          where: d.kind === 'assigned' ? 'Goal assigned' : 'Goal check-in',
+          text: d.text ? `${d.title}: ${d.text}` : d.title,
+        };
+        clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 9000);
+        if (document.hasFocus() || alertState() !== 'on') chime();
+        this.bump();
+      }
     } else if (event === 'access_request') {
       if (this.admin) {
         this.accessRequests = [d, ...this.accessRequests.filter((r) => r.id !== d.id)];
@@ -162,14 +239,40 @@ export class Store {
     } else if (event === 'task_ping') {
       if (d.by && d.by !== this.me) {
         const id = Math.random();
-        this.notice = { id, task: d.id, from: d.by, where: d.kind === 'comment' ? 'Task comment' : 'Assigned task', text: d.text ? `${d.title}: ${d.text}` : d.title };
+        const where = d.kind === 'comment' ? 'Task comment' : d.kind === 'informed' ? 'Informed on task' : 'Assigned task';
+        this.notice = { id, task: d.id, from: d.by, where, text: d.text ? `${d.title}: ${d.text}` : d.title };
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 8000);
         if (document.hasFocus() || alertState() !== 'on') chime();
         this.bump();
       }
+    } else if (event === 'message_reminders') {
+      this.loadMsgReminders();
     } else if (event === 'reminder_ping') {
       const id = Math.random();
-      this.notice = { id, task: d.task, from: d.by || this.me, where: 'Reminder', text: d.kind === 'comment' && d.note ? `${d.title} — ${d.note}` : `${d.title}${d.label ? ` · ${d.label}` : ''}` };
+      if (d.kind === 'message') {
+        this.notice = {
+          id, g: d.g, m: d.m, p: d.p,
+          from: d.by || this.me,
+          where: d.group ? `Reminder · ${d.group}` : 'Message reminder',
+          text: d.note || d.title || 'Scheduled message reminder',
+        };
+        this.loadMsgReminders();
+      } else if (d.kind === 'note') {
+        this.notice = {
+          id,
+          ...(d.target_type === 'hq' ? { hq: true }
+            : d.target_type === 'goal' && d.target_id ? { goal: d.target_id }
+            : d.target_type === 'task' && d.target_id ? { task: d.target_id }
+            : d.target_type === 'page' && d.target_id ? { page: d.target_id }
+            : d.target_type === 'project' && d.target_id ? { inline: { type: 'project', target: d.target_id } }
+            : { hq: true }),
+          from: d.by || this.me,
+          where: d.label || 'Reminder',
+          text: d.note || d.title || 'Scheduled workspace reminder',
+        };
+      } else {
+        this.notice = { id, task: d.task, from: d.by || this.me, where: 'Reminder', text: d.kind === 'comment' && d.note ? `${d.title} — ${d.note}` : `${d.title}${d.label ? ` · ${d.label}` : ''}` };
+      }
       clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 12000);
       if (document.hasFocus() || alertState() !== 'on') chime();
       this.bump();
@@ -325,7 +428,7 @@ export class Store {
   }
   async loadTaskDetail(id) {
     const d = await this.run(this.rpc('ws_task_detail', { p_id: id }));
-    if (d) { this.taskDetails = { ...this.taskDetails, [id]: d }; this.putTask(d.task); }
+    if (d) { this.taskDetails = { ...this.taskDetails, [id]: d }; this.putTask(d.task); this.markMentionSeen({ type: 'task', target: id }); }
     return d;
   }
   async saveTask(id, patch) {
@@ -595,6 +698,100 @@ export class Store {
     }
     return ok;
   }
+  encodeTeamMentions(text) {
+    const people = Object.values(this.people).sort((a, b) => b.name.length - a.name.length);
+    return people.reduce((t, p) => t.replace(new RegExp(`@${esc(p.name)}(?![\\p{L}\\p{M}])`, 'gu'), () => `@[${p.e}]`), (text || '').trim());
+  }
+  inlineKey(type, target) { return `${type}:${target}`; }
+  getInlineComments(type, target) { return this.inlineComments[this.inlineKey(type, target)] || []; }
+  async loadInlineComments(type, target) {
+    if (!type || !target) return [];
+    const list = await this.rpc('ws_inline_comments_list', { p_type: type, p_target: String(target) }).catch(() => null);
+    if (Array.isArray(list)) {
+      this.inlineComments = { ...this.inlineComments, [this.inlineKey(type, target)]: list };
+      this.bump();
+      return list;
+    }
+    return [];
+  }
+  async addInlineComment(type, target, text, { anchor = '', kind = 'text', quote = '', parent = null } = {}) {
+    const encoded = this.encodeTeamMentions(text);
+    if (!encoded) return null;
+    const out = await this.run(this.rpc('ws_inline_comment_add', {
+      p_type: type, p_target: String(target), p_body: encoded,
+      p_anchor: anchor || '', p_kind: kind || 'text', p_quote: quote || '', p_parent: parent || null,
+    }));
+    if (out) {
+      const k = this.inlineKey(type, target);
+      const cur = this.inlineComments[k] || [];
+      this.inlineComments = { ...this.inlineComments, [k]: [...cur.filter((c) => c.id !== out.id), out] };
+      this.bump();
+    }
+    return out;
+  }
+  async resolveInlineComment(type, target, id, resolved = true) {
+    const out = await this.run(this.rpc('ws_inline_comment_resolve', { p_id: id, p_resolved: !!resolved }));
+    if (out) {
+      const k = this.inlineKey(type, target);
+      const cur = this.inlineComments[k] || [];
+      this.inlineComments = { ...this.inlineComments, [k]: cur.map((c) => (c.id === id ? out : c)) };
+      this.bump();
+    }
+    return out;
+  }
+  async loadGroupInlineComments(groupId) {
+    if (!groupId) return [];
+    const list = await this.rpc('ws_inline_comments_group', { p_group: groupId }).catch(() => null);
+    if (Array.isArray(list)) {
+      const grouped = {};
+      for (const c of list) {
+        const k = this.inlineKey('message', c.target);
+        if (!grouped[k]) grouped[k] = [];
+        grouped[k].push(c);
+      }
+      this.inlineComments = { ...this.inlineComments, ...grouped };
+      this.bump();
+    }
+    return list || [];
+  }
+  async createReminder({ remindAt, recipients = null, label = '', note = '', targetType = 'general', targetId = '' }) {
+    const out = await this.run(this.rpc('ws_remind_create', {
+      p_remind_at: remindAt,
+      p_recipients: Array.isArray(recipients) && recipients.length ? recipients : null,
+      p_label: label || '',
+      p_note: note || '',
+      p_target_type: targetType || 'general',
+      p_target_id: targetId || '',
+    }));
+    return out;
+  }
+  mentionPing({ to, type = 'general', target = '', title = '', text = '' }) {
+    if (!to || to === this.me) return Promise.resolve(null);
+    return this.rpc('ws_mention_ping', {
+      p_to: to,
+      p_type: type || 'general',
+      p_target: target ? String(target) : '',
+      p_title: title || '',
+      p_text: text || '',
+    }).catch(() => null);
+  }
+  markMentionSeen({ id = null, type = null, target = null } = {}) {
+    return this.rpc('ws_mention_seen', {
+      p_id: id || null,
+      p_type: type || null,
+      p_target: target ? String(target) : null,
+    }).catch(() => null);
+  }
+  async deleteInlineComment(type, target, id) {
+    const ok = await this.run(this.rpc('ws_inline_comment_delete', { p_id: id }).then(() => true));
+    if (ok) {
+      const k = this.inlineKey(type, target);
+      const cur = this.inlineComments[k] || [];
+      this.inlineComments = { ...this.inlineComments, [k]: cur.filter((c) => c.id !== id && c.p !== id) };
+      this.bump();
+    }
+    return ok;
+  }
   async loadHq() {
     const d = await this.rpc('ws_hq_get').catch(() => null);
     if (d) {
@@ -649,6 +846,22 @@ export class Store {
     }
     return out;
   }
+  async createSpace({ label, desc = '', accent = '#F75115', icon = 'file-text' }) {
+    const out = await this.run(this.rpc('ws_space_create', {
+      p_label: label, p_desc: desc, p_accent: accent, p_icon: icon,
+    }));
+    if (out) {
+      await this.boot().catch(() => {});
+    }
+    return out;
+  }
+  async deleteSpace(id) {
+    const ok = await this.run(this.rpc('ws_space_delete', { p_id: id }).then(() => true));
+    if (ok) {
+      await this.boot().catch(() => {});
+    }
+    return ok;
+  }
   async saveProjectPage(id, patch) {
     const out = await this.run(this.rpc('ws_project_page_save', { p_id: id, p: patch }));
     if (out && this.groups[id]) {
@@ -676,7 +889,151 @@ export class Store {
     return ok;
   }
   get myOpenTasks() {
-    return (this.tasks || []).filter((t) => !t.p && t.status !== 'done' && (t.who?.includes(this.me) || t.inf?.includes(this.me)));
+    const all = this.tasks || [];
+    const tagged = all.filter((t) => t.who?.includes(this.me) || t.inf?.includes(this.me));
+    const taggedIds = new Set(tagged.map((t) => t.id));
+    return tagged.filter((t) => t.status !== 'done' && (!t.p || !taggedIds.has(t.p)));
+  }
+
+  // ── goal tracker (Vernacular 2027, assigned & strictly private personal goals) ──
+  async loadGoals(cycle = null) {
+    const list = await this.rpc('ws_goals_list', cycle ? { p_cycle: cycle } : {}).catch(() => null);
+    if (Array.isArray(list)) { this.goals = list; this.bump(); }
+    return list;
+  }
+  putGoal(g) {
+    if (!g?.id) return;
+    if (g.archived) {
+      if (this.goals) this.goals = this.goals.filter((x) => x.id !== g.id);
+      if (this.goalDetails[g.id]) { const { [g.id]: _, ...rest } = this.goalDetails; this.goalDetails = rest; }
+      this.bump();
+      return;
+    }
+    const base = this.goals || [];
+    const idx = base.findIndex((x) => x.id === g.id);
+    this.goals = idx >= 0 ? base.map((x, i) => (i === idx ? g : x)) : [g, ...base];
+    if (this.goalDetails[g.id]) {
+      this.goalDetails = { ...this.goalDetails, [g.id]: { ...this.goalDetails[g.id], goal: g } };
+    }
+    this.bump();
+  }
+  async loadGoalDetail(id) {
+    const d = await this.run(this.rpc('ws_goal_get', { p_id: id }));
+    if (d) {
+      this.goalDetails = { ...this.goalDetails, [id]: d };
+      if (d.goal) this.putGoal(d.goal);
+      this.markMentionSeen({ type: 'goal', target: id });
+    }
+    return d;
+  }
+  async saveGoal(id, patch) {
+    const out = await this.run(this.rpc('ws_goal_save', { p_id: id || null, p: patch }));
+    if (out) {
+      this.putGoal(out);
+      if (out.parent && this.goalDetails[out.parent]) this.loadGoalDetail(out.parent).catch(() => {});
+    }
+    return out;
+  }
+  async checkinGoal(goalId, { status, value, note } = {}) {
+    const encoded = (note || '').trim().replace(/@([A-Za-zÀ-ÿ]+(?: [A-Za-zÀ-ÿ]+)*)/g, (all, name) => {
+      const p = Object.values(this.people).find((x) => x.name.toLowerCase() === name.toLowerCase());
+      return p ? `@[${p.e}]` : all;
+    });
+    const out = await this.run(this.rpc('ws_goal_checkin', {
+      p_goal: goalId,
+      p_status: status || null,
+      p_value: value === '' || value === undefined || value === null ? null : Number(value),
+      p_note: encoded,
+    }));
+    if (out?.goal) {
+      this.putGoal(out.goal);
+      const det = this.goalDetails[goalId];
+      if (det && out.checkin) {
+        const list = [out.checkin, ...(det.checkins || []).filter((c) => c.id !== out.checkin.id)];
+        this.goalDetails = { ...this.goalDetails, [goalId]: { ...det, goal: out.goal, checkins: list } };
+        this.bump();
+      }
+      if (out.goal.parent && this.goalDetails[out.goal.parent]) this.loadGoalDetail(out.goal.parent).catch(() => {});
+    }
+    return out;
+  }
+  async deleteGoalCheckin(goalId, id) {
+    const ok = await this.run(this.rpc('ws_goal_checkin_delete', { p_id: id }).then(() => true));
+    if (ok && this.goalDetails[goalId]) {
+      const det = this.goalDetails[goalId];
+      this.goalDetails = { ...this.goalDetails, [goalId]: { ...det, checkins: (det.checkins || []).filter((c) => c.id !== id) } };
+      this.bump();
+    }
+    return ok;
+  }
+  async deleteGoal(id) {
+    const prev = (this.goals || []).find((g) => g.id === id);
+    const ok = await this.run(this.rpc('ws_goal_delete', { p_id: id }).then(() => true));
+    if (ok) {
+      this.putGoal({ id, archived: true });
+      if (prev?.parent && this.goalDetails[prev.parent]) this.loadGoalDetail(prev.parent).catch(() => {});
+    }
+    return ok;
+  }
+  get myActiveGoals() {
+    return (this.goals || []).filter((g) => g.status !== 'achieved' && (g.kind === 'personal' || (g.kind === 'assigned' && g.owner === this.me)));
+  }
+
+  // ── scheduled hollers & integrations (Google Calendar / .ics / webhooks) ──
+  async loadScheduledHollers() {
+    const list = await this.rpc('ws_hollers_scheduled_list').catch(() => null);
+    if (Array.isArray(list)) { this.scheduledHollers = list; this.bump(); }
+    return list;
+  }
+  async saveScheduledHoller(id, patch) {
+    const out = await this.run(this.rpc('ws_holler_schedule_save', { p_id: id || null, p: patch }));
+    if (out) {
+      this.scheduledHollers = [...(this.scheduledHollers || []).filter((h) => h.id !== out.id), out].sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
+      this.bump();
+    }
+    return out;
+  }
+  async cancelScheduledHoller(id) {
+    const ok = await this.run(this.rpc('ws_holler_schedule_cancel', { p_id: id }).then(() => true));
+    if (ok) {
+      this.scheduledHollers = (this.scheduledHollers || []).filter((h) => h.id !== id);
+      this.bump();
+    }
+    return ok;
+  }
+  async joinScheduledHoller(code) {
+    const out = await this.run(this.rpc('ws_holler_schedule_join', { p_code: code }));
+    if (out?.group) {
+      this.groups = { ...this.groups, [out.group.id]: out.group };
+      this.bump();
+      await this.call.join(out.group);
+    }
+    return out;
+  }
+  async loadIntegrations() {
+    const out = await this.rpc('ws_integrations_list').catch(() => null);
+    if (out) { this.integrations = out; this.bump(); }
+    return out;
+  }
+  async saveIntegration(provider, config = {}, label = '', status = 'connected', workspace = false) {
+    const out = await this.run(this.rpc('ws_integration_save', {
+      p_provider: provider, p_config: config, p_label: label, p_status: status, p_workspace: !!workspace,
+    }));
+    if (out) { await this.loadIntegrations(); }
+    return out;
+  }
+  async disconnectIntegration(provider, workspace = false) {
+    const ok = await this.run(this.rpc('ws_integration_disconnect', { p_provider: provider, p_workspace: !!workspace }).then(() => true));
+    if (ok) await this.loadIntegrations();
+    return ok;
+  }
+  async syncToGoogleCalendar(payload) {
+    const res = await this.api.gcalSyncEvent?.(payload).catch(() => ({ synced: false }));
+    if (res?.synced && res.eventId) {
+      if (payload.hollerId) await this.rpc('ws_holler_schedule_cal_link', { p_id: payload.hollerId, p_event_id: res.eventId }).catch(() => {});
+      if (payload.taskId) await this.rpc('ws_task_cal_link', { p_id: payload.taskId, p_event_id: res.eventId }).catch(() => {});
+    }
+    return res || { synced: false };
   }
 
   // ── people and groups ──
@@ -726,12 +1083,40 @@ export class Store {
       try {
         const out = await this.rpc('ws_send', { p_id: m.id, p_group: m.g, p_body: m.x, p_parent: m.p, p_files: m.files || [], p_urgent: !!m.urgent });
         this.put(out); this.bump(); this.reActivity();
-        return true;
+        return out;
       } catch (e) {
         if (e.ours || i === 2) { this.put({ ...m, state: 'failed', why: e.ours ? e.message : '' }); this.bump(); return false; }
         await wait(1500 * (i + 1));
       }
     }
+  }
+  async loadMsgReminders() {
+    const list = await this.rpc('ws_message_reminders_list').catch(() => null);
+    if (Array.isArray(list)) { this.msgReminders = list; this.bump(); }
+    return list;
+  }
+  async remindMessage(msgId, remindAt, recipients = null, label = '', note = '') {
+    const out = await this.run(this.rpc('ws_message_remind', {
+      p_message: msgId,
+      p_remind_at: remindAt,
+      p_recipients: Array.isArray(recipients) && recipients.length ? recipients : null,
+      p_label: label || '',
+      p_note: note || '',
+    }));
+    if (Array.isArray(out) && out.length) {
+      const ids = new Set(out.map((x) => x.id));
+      this.msgReminders = [...this.msgReminders.filter((x) => !ids.has(x.id)), ...out].sort((a, b) => new Date(a.at) - new Date(b.at));
+      this.bump();
+    }
+    return out;
+  }
+  async deleteMsgReminder(id) {
+    const ok = await this.run(this.rpc('ws_reminder_delete', { p_id: id }).then(() => true));
+    if (ok) {
+      this.msgReminders = this.msgReminders.filter((r) => r.id !== id);
+      this.bump();
+    }
+    return ok;
   }
   discard(m) { this.put({ ...m, gone: true, state: undefined }); this.bump(); }
   react(m, e) { return this.run(this.rpc('ws_react', { p_id: m.id, p_emoji: e })); }
