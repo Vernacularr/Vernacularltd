@@ -1,7 +1,7 @@
 // Everything the workspace knows, kept in one place and updated live.
 // Components read from it with useStore() and redraw when it changes.
 import { Call } from './call.js';
-import { alertState, chime, showRingNotification, startHollerRing, stopHollerRing, unlockSound } from './alerts.js';
+import { alertState, chime, showDesktopNotification, showRingNotification, startHollerRing, stopHollerRing, unlockSound } from './alerts.js';
 
 const PHOTOS = 'vws-photos';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -228,9 +228,11 @@ export class Store {
     } else if (event === 'page_ping') {
       if (d.by && d.by !== this.me) {
         const id = Math.random();
-        this.notice = { id, page: d.id, from: d.by, where: d.title || 'Page comment', text: d.text };
+        const notice = { id, page: d.id, from: d.by, where: d.title || 'Page comment', text: d.text };
+        this.notice = notice;
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 9000);
         chime('tag');
+        this.desktopAlert({ title: `${this.person(d.by).name} · ${notice.where}`, body: notice.text, tag: `page-${d.id}`, open: notice });
         this.bump();
       }
     } else if (event === 'inline_comment') {
@@ -242,21 +244,23 @@ export class Store {
     } else if (event === 'inline_ping') {
       if (d.by && d.by !== this.me) {
         const id = Math.random();
-        this.notice = {
+        const notice = {
           id,
           inline: { type: d.type, target: d.target, g: d.g || null, anchor: d.anchor || '' },
           from: d.by,
           where: d.title || 'Comment',
           text: d.quote ? `“${d.quote}” — ${d.text}` : d.text,
         };
+        this.notice = notice;
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
         chime('tag');
+        this.desktopAlert({ title: `${this.person(d.by).name} · ${notice.where}`, body: notice.text, tag: `inline-${d.type}-${d.target}`, open: notice });
         this.bump();
       }
     } else if (event === 'mention_ping') {
       if (d.by && d.by !== this.me) {
         const id = Math.random();
-        this.notice = {
+        const notice = {
           id,
           alertId: d.id,
           inline: { type: d.type, target: d.target, g: d.g || null },
@@ -264,8 +268,10 @@ export class Store {
           where: d.title ? `Tagged you · ${d.title}` : 'Tagged you',
           text: d.text || 'Tagged you in Workspace',
         };
+        this.notice = notice;
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
         chime('tag');
+        this.desktopAlert({ title: `${this.person(d.by).name} · ${notice.where}`, body: notice.text, tag: `mention-${d.id}`, open: notice });
         this.bump();
       }
     } else if (event === 'hq') {
@@ -279,9 +285,11 @@ export class Store {
     } else if (event === 'holler_invite') {
       if (d.by && d.by !== this.me) {
         const id = Math.random();
-        this.notice = { id, holler: d.code, from: d.by, where: 'Scheduled Holler', text: `Invited you to ${d.title}` };
+        const notice = { id, holler: d.code, from: d.by, where: 'Scheduled Holler', text: `Invited you to ${d.title}` };
+        this.notice = notice;
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
         chime('tag');
+        this.desktopAlert({ title: `${this.person(d.by).name} · Scheduled Holler`, body: notice.text, tag: `holler-inv-${d.code}`, open: notice });
         this.bump();
       }
     } else if (event === 'goal_checkin') {
@@ -294,24 +302,28 @@ export class Store {
     } else if (event === 'goal_ping') {
       if (d.by && d.by !== this.me) {
         const id = Math.random();
-        this.notice = {
+        const notice = {
           id,
           goal: d.id,
           from: d.by,
           where: d.kind === 'assigned' ? 'Goal assigned' : 'Goal check-in',
           text: d.text ? `${d.title}: ${d.text}` : d.title,
         };
+        this.notice = notice;
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 9000);
         chime('tag');
+        this.desktopAlert({ title: `${this.person(d.by).name} · ${notice.where}`, body: notice.text, tag: `goal-${d.id}`, open: notice });
         this.bump();
       }
     } else if (event === 'access_request') {
       if (this.admin) {
         this.accessRequests = [d, ...this.accessRequests.filter((r) => r.id !== d.id)];
         const id = Math.random();
-        this.notice = { id, hq: true, from: d.who, where: 'Access request', text: `Asked for access to ${d.label}${d.note ? ` — ${d.note}` : ''}` };
+        const notice = { id, hq: true, from: d.who, where: 'Access request', text: `Asked for access to ${d.label}${d.note ? ` — ${d.note}` : ''}` };
+        this.notice = notice;
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
         chime('tag');
+        this.desktopAlert({ title: `${this.person(d.who).name} · Access request`, body: notice.text, tag: `access-${d.id}`, open: notice });
         this.bump();
       }
     } else if (event === 'access_resolved') {
@@ -332,17 +344,20 @@ export class Store {
       if (d.by && d.by !== this.me) {
         const id = Math.random();
         const where = d.kind === 'comment' ? 'Task comment' : d.kind === 'informed' ? 'Informed on task' : 'Assigned task';
-        this.notice = { id, task: d.id, from: d.by, where, text: d.text ? `${d.title}: ${d.text}` : d.title };
+        const notice = { id, task: d.id, from: d.by, where, text: d.text ? `${d.title}: ${d.text}` : d.title };
+        this.notice = notice;
         clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 8000);
         chime('tag');
+        this.desktopAlert({ title: `${this.first(d.by)} · ${where}`, body: notice.text, tag: `task-${d.id}`, open: notice });
         this.bump();
       }
     } else if (event === 'message_reminders') {
       this.loadMsgReminders();
     } else if (event === 'reminder_ping') {
       const id = Math.random();
+      let notice;
       if (d.kind === 'message') {
-        this.notice = {
+        notice = {
           id, g: d.g, m: d.m, p: d.p,
           from: d.by || this.me,
           where: d.group ? `Reminder · ${d.group}` : 'Message reminder',
@@ -350,7 +365,7 @@ export class Store {
         };
         this.loadMsgReminders();
       } else if (d.kind === 'note') {
-        this.notice = {
+        notice = {
           id,
           ...(d.target_type === 'hq' ? { hq: true }
             : d.target_type === 'goal' && d.target_id ? { goal: d.target_id }
@@ -363,22 +378,26 @@ export class Store {
           text: d.note || d.title || 'Scheduled workspace reminder',
         };
       } else {
-        this.notice = { id, task: d.task, from: d.by || this.me, where: 'Reminder', text: d.kind === 'comment' && d.note ? `${d.title} — ${d.note}` : `${d.title}${d.label ? ` · ${d.label}` : ''}` };
+        notice = { id, task: d.task, from: d.by || this.me, where: 'Reminder', text: d.kind === 'comment' && d.note ? `${d.title} — ${d.note}` : `${d.title}${d.label ? ` · ${d.label}` : ''}` };
       }
+      this.notice = notice;
       clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 12000);
       chime('tag');
+      this.desktopAlert({ title: notice.where, body: notice.text, tag: `rem-${d.id || d.m || d.task || id}`, urgent: true, open: notice });
       this.bump();
     } else if (event === 'auto_ping') {
       const id = Math.random();
-      this.notice = {
+      const notice = {
         id,
         ...(d.scope === 'tasks' && d.item ? { task: d.item } : d.target ? { page: d.target } : { hq: true }),
         from: d.by || this.me,
         where: d.name || 'Automation',
         text: d.text || d.title || 'Automated update',
       };
+      this.notice = notice;
       clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 10000);
       chime('tag');
+      this.desktopAlert({ title: notice.where, body: notice.text, tag: `auto-${d.item || d.target || id}`, open: notice });
       this.bump();
     }
   }
@@ -400,14 +419,35 @@ export class Store {
     this.bump(); this.reActivity();
     return undefined;
   }
+  desktopAlert({ title, body, tag, urgent = false, open = null }) {
+    showDesktopNotification({
+      title,
+      body,
+      tag,
+      urgent,
+      onClick: () => { if (open) this.onOpen?.(open); },
+    });
+  }
   // a message for me while I am looking at something else: a notice in the app, with a sound
   // for the chat of the Holler I am in: the same notice, without the sound
   note(m, g, quiet) {
     const id = Math.random();
-    if (!this.onScreen(m.g)) this.notice = { id, g: m.g, m: m.id, p: m.p, from: m.u, where: g.kind === 'dm' ? '' : g.name, text: m.x.replace(/@\[([^\]\s]+)\]/g, (_, e) => `@${this.first(e)}`) || (m.files?.length > 1 ? `${m.files.length} files` : m.files?.[0]?.name || '') };
+    const text = m.x.replace(/@\[([^\]\s]+)\]/g, (_, e) => `@${this.first(e)}`) || (m.files?.length > 1 ? `${m.files.length} files` : m.files?.[0]?.name || '');
+    const notice = { id, g: m.g, m: m.id, p: m.p, from: m.u, where: g.kind === 'dm' ? '' : g.name, text };
+    if (!this.onScreen(m.g)) this.notice = notice;
     clearTimeout(this.noteT); this.noteT = setTimeout(() => { if (this.notice?.id === id) { this.notice = null; this.bump(); } }, 8000);
     const isTag = m.urgent || m.x.includes(`@[${this.me}]`) || /(^|\s)@all\b/.test(m.x);
-    if (!quiet) chime(isTag ? 'tag' : 'message');
+    if (!quiet) {
+      chime(isTag ? 'tag' : 'message');
+      const title = g.kind === 'dm' ? this.person(m.u).name : `${m.urgent ? 'Urgent: ' : ''}${this.first(m.u)} in ${g.name}`;
+      this.desktopAlert({
+        title,
+        body: text,
+        tag: g.kind === 'dm' ? m.g : m.id,
+        urgent: !!m.urgent,
+        open: notice,
+      });
+    }
   }
   // adds or updates one message in what is loaded; true if it was already there
   put(m) {

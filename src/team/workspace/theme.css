@@ -3821,6 +3821,38 @@ body.ws-body { background: var(--s-canvas, #161614); }
   height: 11px;
   color: #F75115;
 }
+.vws .ws-snd-desk {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--b-1);
+}
+.vws .ws-snd-desk-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.vws .ws-snd-desk-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t-1);
+}
+.vws .ws-snd-desk-copy small {
+  font-size: 12.5px;
+  color: var(--t-2);
+  line-height: 1.4;
+}
+.vws .ws-snd-desk-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.vws .ws-snd-desk-acts .btn svg {
+  width: 12px;
+  height: 12px;
+}
 
 /* ── Continuous Holler Ringing modal & People "Ring everyone" ── */
 .vws .ringing header {

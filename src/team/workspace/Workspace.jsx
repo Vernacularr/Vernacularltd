@@ -92,6 +92,37 @@ function Shell({ onDashboard, onSignOut }) {
     reopen: async (g) => { if (await s.run(s.rpc('ws_close', { p_group: g.id, p_closed: false }).then(() => s.boot()).then(() => true))) { go({ g: g.id }); s.say(`${g.name} is open again`); } },
   }), [go, s]);
 
+  const openNotice = useCallback((n) => {
+    if (!n) return;
+    if (n.alertId) s.markMentionSeen({ id: n.alertId });
+    else if (n.inline) s.markMentionSeen({ type: n.inline.type, target: n.inline.target });
+    else if (n.goal) s.markMentionSeen({ type: 'goal', target: n.goal });
+    else if (n.task) s.markMentionSeen({ type: 'task', target: n.task });
+    s.notice = null; s.bump();
+    if (n.holler) { nav.go({ holler: n.holler }); return; }
+    if (n.hq) { nav.go({ v: 'hq' }); return; }
+    if (n.goal) { nav.go({ v: 'goals', gl: n.goal }); return; }
+    if (n.inline) {
+      const { type, target, g: pg } = n.inline;
+      if (type === 'hq') nav.go({ v: 'hq' });
+      else if (type === 'goal') nav.go({ v: 'goals', gl: target });
+      else if (type === 'task') nav.task(target);
+      else if (type === 'message' && pg) nav.message({ g: pg, id: target });
+      else if (type === 'project') nav.go({ v: 'projects', pr: target });
+      else if (type === 'page') { if (pg) nav.go({ v: 'projects', pr: pg, tab: 'docs', pg: target }); else nav.go({ v: 'docs', pg: target }); }
+      return;
+    }
+    if (n.task) { nav.go({ v: s.allTasks ? 'tasks' : 'office', t: n.task }); return; }
+    if (n.page) { nav.go({ v: 'docs', pg: n.page }); return; }
+    const here = s.call.full && n.g === s.call.group;
+    if (here) s.call.side = 'chat'; else s.call.full = false;
+    if (!here && n.g) nav.message({ g: n.g, id: n.m, p: n.p });
+  }, [s, nav]);
+  useEffect(() => {
+    s.onOpen = openNotice;
+    return () => { if (s.onOpen === openNotice) s.onOpen = null; };
+  }, [s, openNotice]);
+
   // where to start: the address, or Vernacular HQ (the front door of Vernacular Workspace)
   const v = route.v === 'hist' ? undefined : route.v, wanted = s.groups[route.g];
   const g = wanted || null, view = v || (g ? 'chat' : phone ? 'list' : 'hq');
@@ -203,7 +234,7 @@ function Shell({ onDashboard, onSignOut }) {
             {ok === 'chat' && g?.kind === 'project' && <ProjectHubBar g={g} />}
             <CallBar g={ok === 'chat' ? g : null} />
             {!s.online && <div className="strip" role="status"><p>You’re offline. New messages will show when you’re back.</p></div>}
-            {s.online && (ok === 'chat' || ok === 'act') && <Strip />}
+            {s.online && ['hq', 'chat', 'act', 'office', 'tasks', 'projects'].includes(ok) && <Strip />}
             <div key={stageKey} className="ws-stage-in">{body?.()}</div>
           </main>
           {aside && <aside className="panel" aria-label="Details">{aside}</aside>}
@@ -226,7 +257,7 @@ function Shell({ onDashboard, onSignOut }) {
           />
         )}
         {ask && !s.ring && !s.call.group && <Ask key={ask.id} r={ask} />}
-        {s.notice && !s.ring && <Notice key={s.notice.id} n={s.notice} />}
+        {s.notice && !s.ring && <Notice key={s.notice.id} n={s.notice} onOpen={openNotice} />}
         {toast}
       </div>
     </Nav.Provider>
@@ -355,8 +386,8 @@ function StudioToasts({ toasts = [], onDismiss }) {
 
 // ── one quiet strip at a time: marking in, then alerts ──
 // a message for me that came while I was looking at something else
-function Notice({ n }) {
-  const s = useStore(), nav = useNavIn();
+function Notice({ n, onOpen }) {
+  const s = useStore();
   const shut = () => {
     if (n.alertId) s.markMentionSeen({ id: n.alertId });
     else if (n.inline) s.markMentionSeen({ type: n.inline.type, target: n.inline.target });
@@ -364,7 +395,7 @@ function Notice({ n }) {
     else if (n.task) s.markMentionSeen({ type: 'task', target: n.task });
     s.notice = null; s.bump();
   };
-  return <div className="notice" role="status"><button type="button" className="nt" onClick={() => { if (n.holler) { shut(); nav.go({ holler: n.holler }); return; } if (n.hq) { shut(); nav.go({ v: 'hq' }); return; } if (n.goal) { shut(); nav.go({ v: 'goals', gl: n.goal }); return; } if (n.inline) { shut(); const { type, target, g: pg } = n.inline; if (type === 'hq') nav.go({ v: 'hq' }); else if (type === 'goal') nav.go({ v: 'goals', gl: target }); else if (type === 'task') nav.task(target); else if (type === 'message' && pg) nav.message({ g: pg, id: target }); else if (type === 'project') nav.go({ v: 'projects', pr: target }); else if (type === 'page') { if (pg) nav.go({ v: 'projects', pr: pg, tab: 'docs', pg: target }); else nav.go({ v: 'docs', pg: target }); } return; } if (n.task) { shut(); nav.go({ v: s.allTasks ? 'tasks' : 'office', t: n.task }); return; } if (n.page) { shut(); nav.go({ v: 'docs', pg: n.page }); return; } const here = s.call.full && n.g === s.call.group; if (here) s.call.side = 'chat'; else s.call.full = false; shut(); if (!here) nav.message({ g: n.g, id: n.m, p: n.p }); }}><Av p={s.person(n.from)} size={36} status={false} /><span><strong className="trunc">{s.person(n.from).name}{n.where && ` in ${n.where}`}</strong><span className="trunc">{n.text}</span></span></button><button type="button" className="x" aria-label="Close" onClick={shut}><Icon n="x" /></button></div>;
+  return <div className="notice" role="status"><button type="button" className="nt" onClick={() => onOpen(n)}><Av p={s.person(n.from)} size={36} status={false} /><span><strong className="trunc">{s.person(n.from).name}{n.where && ` in ${n.where}`}</strong><span className="trunc">{n.text}</span></span></button><button type="button" className="x" aria-label="Close" onClick={shut}><Icon n="x" /></button></div>;
 }
 function Strip() {
   const s = useStore(), [st, setSt] = useState(alertState), [hid, setHid] = useState(false);

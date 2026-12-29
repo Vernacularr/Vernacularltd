@@ -8,9 +8,9 @@ const put = (v) => { try { localStorage.setItem(KEY, v); } catch { /* private wi
 
 // on | off | ask | blocked | install (an iPhone needs it on the Home Screen first) | none
 export function alertState() {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return iPhone() && !installed() ? 'install' : 'none';
+  if (!('Notification' in window)) return iPhone() && !installed() ? 'install' : 'none';
   if (Notification.permission === 'denied') return 'blocked';
-  if (Notification.permission === 'granted' && get() === 'on') return 'on';
+  if (Notification.permission === 'granted' && get() !== 'off') return 'on';
   return get() ? 'off' : 'ask';
 }
 export const later = () => put('later');
@@ -19,6 +19,7 @@ export async function ready() { if ('serviceWorker' in navigator) return navigat
 async function subscribe(store) {
   await ready();
   const reg = await navigator.serviceWorker.getRegistration('/team');
+  if (!reg) return;
   if (reg.installing) await new Promise((r) => { const w = reg.installing; w.onstatechange = () => w.state === 'activated' && r(); setTimeout(r, 4000); });
   const key = bytes(store.pushKey);
   let sub = await reg.pushManager.getSubscription();
@@ -29,18 +30,65 @@ async function subscribe(store) {
   await store.rpc('ws_push_save', { p: { endpoint, keys } });
 }
 export async function turnOn(store) {
-  if (!store.pushKey) { store.say('Alerts are still being set up. Try again in a few minutes.'); return false; }
-  if (await Notification.requestPermission() !== 'granted') { later(); store.say('Alerts are blocked for this site. Allow them in your browser settings.'); return false; }
-  try { await subscribe(store); put('on'); store.say('Alerts are on for this device'); return true; } catch { store.say('Alerts didn’t turn on. Check your connection and try again.'); return false; }
+  if (!('Notification' in window)) { store.say('This browser does not support desktop notifications.'); return false; }
+  if (await Notification.requestPermission() !== 'granted') {
+    later();
+    store.say('Notifications are blocked for this site. Allow them in your browser address bar.');
+    return false;
+  }
+  put('on');
+  if (store?.pushKey && 'serviceWorker' in navigator && 'PushManager' in window) {
+    try { await subscribe(store); } catch { /* Closed-tab Web Push optional; desktop banners still work */ }
+  }
+  store.say('Desktop notifications are on for this device');
+  return true;
 }
 export async function turnOff(store) {
   put('off');
-  const sub = await (await navigator.serviceWorker.getRegistration('/team'))?.pushManager.getSubscription();
+  const sub = 'serviceWorker' in navigator ? await (await navigator.serviceWorker.getRegistration('/team'))?.pushManager?.getSubscription() : null;
   if (sub) { await store.rpc('ws_push_drop', { p_endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe().catch(() => {}); }
   store.say('Alerts are off for this device');
 }
 // the person signed in here may have changed, or the browser may have made a new address
 export function refresh(store) { if (alertState() === 'on' && store.pushKey) subscribe(store).catch(() => {}); }
+
+// Instant OS notification bar alert (laptop/phone) when the workspace tab is unfocused or in background
+export function showDesktopNotification({ title, body, tag, urgent = false, force = false, onClick } = {}) {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return null;
+    if (!force && (get() === 'off' || (document.hasFocus() && document.visibilityState === 'visible'))) return null;
+    const opts = {
+      body: body || '',
+      tag: tag || undefined,
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      silent: true, // Vernacular Step plays its own unique sound cleanly without OS double-beep
+      requireInteraction: !!urgent,
+    };
+    const n = new Notification(title || 'Vernacular Workspace', opts);
+    n.onclick = () => {
+      try { window.focus(); } catch { /* ignore */ }
+      try { onClick?.(); } catch { /* ignore */ }
+      try { n.close(); } catch { /* ignore */ }
+    };
+    return n;
+  } catch {
+    // Some mobile browsers (e.g. Android Chrome) require serviceWorker.showNotification
+    try {
+      navigator.serviceWorker?.getRegistration('/team').then((reg) => {
+        reg?.showNotification(title || 'Vernacular Workspace', {
+          body: body || '',
+          tag: tag || undefined,
+          icon: '/icon-192.png',
+          badge: '/icon-192.png',
+          silent: true,
+          requireInteraction: !!urgent,
+        }).catch(() => {});
+      }).catch(() => {});
+    } catch { /* ignore */ }
+    return null;
+  }
+}
 
 // ── Vernacular Step: unique signature notification sound engine ──
 const SOUND_KEY = 'vws-sound';
@@ -216,11 +264,13 @@ export function stopHollerRing() {
 export function showRingNotification({ caller, where, groupId }) {
   try {
     if (!('Notification' in window) || Notification.permission !== 'granted') return null;
-    if (document.hasFocus() && document.visibilityState === 'visible') return null;
+    if (get() === 'off' || (document.hasFocus() && document.visibilityState === 'visible')) return null;
     if (ringNotif) { try { ringNotif.close(); } catch { /* ignore */ } }
     ringNotif = new Notification(`${caller} is hollering`, {
       body: `${where} — Click to open Vernacular Workspace`,
-      tag: `vws-ring-${groupId}`,
+      tag: `ring-${groupId}`,
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
       renotify: true,
       requireInteraction: true,
       silent: true, // Vernacular's own continuous ringtone plays cleanly without OS overlap

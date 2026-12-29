@@ -13,7 +13,7 @@ self.addEventListener('push', (e) => {
     const hasOpenWs = open.some((c) => c.url.includes('view=workspace'));
     if (!apple && open.some((c) => c.focused && c.visibilityState === 'visible' && c.url.includes('view=workspace'))) return;
     await self.registration.showNotification(n.title, {
-      body: n.body, tag: n.tag, renotify: !!n.tag, icon: '/icon-192.png', badge: '/icon-192.png',
+      body: n.body, tag: n.tag, renotify: !!n.ring || (!hasOpenWs && !!n.tag), icon: '/icon-192.png', badge: '/icon-192.png',
       silent: hasOpenWs,
       requireInteraction: !!(n.ring || n.urgent), vibrate: n.ring ? [300, 200, 300, 200, 300] : [120], data: { url: n.url },
     });

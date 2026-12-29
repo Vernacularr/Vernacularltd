@@ -4,7 +4,7 @@ import { Big, Dialog, Icon, ROLES, Steps, cx, dot, statusText, useStore } from '
 import { Nav } from './nav.js';
 import { Err, useProblems } from './Group.jsx';
 import { useWsTheme } from './theme.js';
-import { chime, setSoundPref, soundPref } from './alerts.js';
+import { alertState, chime, setSoundPref, showDesktopNotification, soundPref, turnOff, turnOn } from './alerts.js';
 
 const STAGE = 280;
 const OUT = 640;
@@ -173,10 +173,30 @@ export default function Me() {
   const s = useStore(), nav = useContext(Nav), p = s.mine;
   const { pref: themePref, system: sysTheme, setPref: setTheme } = useWsTheme();
   const [snd, setSnd] = useState(() => soundPref());
+  const [alSt, setAlSt] = useState(alertState);
   const patchSnd = (patch, previewKind) => {
     const next = setSoundPref(patch);
     setSnd(next);
     if (previewKind) chime(previewKind, { force: true });
+  };
+  const toggleDesk = async () => {
+    if (alSt === 'on') await turnOff(s);
+    else await turnOn(s);
+    setAlSt(alertState());
+  };
+  const testDesk = async () => {
+    if (alSt !== 'on') {
+      const ok = await turnOn(s);
+      setAlSt(alertState());
+      if (!ok) return;
+    }
+    showDesktopNotification({
+      title: 'Vernacular Workspace',
+      body: 'Desktop notifications are working on this device.',
+      tag: 'vws-test',
+      force: true,
+    });
+    chime('message', { force: true });
   };
   const groups = s.shared(s.me).filter((g) => !g.auto && !s.joining(g));
   const was = () => ({ name: p.name, job: p.job, phone: p.phone, about: p.about, photo: s.photo(p) || '', roles: Object.fromEntries(groups.map((g) => [g.id, s.role(g, s.me)])) });
@@ -250,7 +270,7 @@ export default function Me() {
               </div>
             </fieldset>
             <fieldset className="ws-snd-set">
-              <legend>Notification sound</legend>
+              <legend>Notifications &amp; sound</legend>
               <p className="hint">Vernacular Step — our studio marimba chime for messages, @mentions, and reminders. Incoming Hollers play a continuous ringtone until answered or dismissed, even in a background tab.</p>
               <div className="ws-snd-row">
                 <button
@@ -281,6 +301,34 @@ export default function Me() {
                 <button type="button" className="btn" onClick={() => chime('message', { force: true })}><Icon n="play-fill" /><span>Test message</span></button>
                 <button type="button" className="btn" onClick={() => chime('tag', { force: true })}><Icon n="play-fill" /><span>Test @mention</span></button>
                 <button type="button" className="btn" onClick={() => chime('holler', { force: true })}><Icon n="play-fill" /><span>Test Holler</span></button>
+              </div>
+              <div className="ws-snd-desk">
+                <div className="ws-snd-desk-copy">
+                  <strong>Desktop notification bar</strong>
+                  <small>
+                    {alSt === 'on'
+                      ? 'Laptop / browser alerts are on — pops up when you’re in another tab or app.'
+                      : alSt === 'blocked'
+                        ? 'Blocked in your browser — click the lock/tune icon in the address bar to allow notifications.'
+                        : alSt === 'install'
+                          ? 'Add to Home Screen on iPhone to receive alerts.'
+                          : 'Turn on browser alerts so new messages pop up in your laptop’s notification bar.'}
+                  </small>
+                </div>
+                <div className="ws-snd-desk-acts">
+                  {['on', 'off', 'ask'].includes(alSt) && (
+                    <button type="button" className={cx('btn', alSt !== 'on' && 'orange')} onClick={toggleDesk}>
+                      <Icon n="bell" />
+                      <span>{alSt === 'on' ? 'Turn off alerts' : 'Turn on alerts'}</span>
+                    </button>
+                  )}
+                  {!['none', 'install', 'blocked'].includes(alSt) && (
+                    <button type="button" className="btn" onClick={testDesk}>
+                      <Icon n="play-fill" />
+                      <span>Test popup</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </fieldset>
             <fieldset><legend>Photo</legend><div className="ph"><label className="btn up"><input type="file" accept="image/*" onChange={(e) => { choose(e.target.files[0]); e.target.value = ''; }} />{f.photo ? 'Change photo' : 'Choose a photo'}</label>{f.photo && <button type="button" className="btn" onClick={() => setEditSrc(rawUrl.current || f.photo)}>Adjust</button>}{f.photo && <button type="button" className="btn" onClick={() => put('photo', '')}>Remove</button>}<span>Crop, zoom and rotate before saving.</span></div><Err>{pic}</Err></fieldset>
