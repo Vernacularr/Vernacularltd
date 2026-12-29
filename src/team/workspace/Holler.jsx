@@ -3,7 +3,6 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Popover } from '@base-ui/react/popover';
 import { Av, Dialog, Faces, Icon, Steps, clock, colors, cx, list, secs, some, statusText, useAway, useStore } from './kit.jsx';
-import { chime } from './alerts.js';
 import Chat, { ThreadPanel } from './Chat.jsx';
 import { Nav, routeUrl } from './nav.js';
 import { add as uploadFile } from './files.js';
@@ -112,7 +111,7 @@ function Beside({ g, onLeave, onClose }) {
 // ── People & Add anyone mid-call drawer (works even in 1-on-1 DMs!) ──
 function PeopleDrawer({ g, pinned, onPin, onClose }) {
   const s = useStore(), c = s.call;
-  const [q, setQ] = useState(''), [busyEmail, setBusyEmail] = useState('');
+  const [q, setQ] = useState(''), [busyEmail, setBusyEmail] = useState(''), [ringingAll, setRingingAll] = useState(false);
   const here = c.here;
   const inGroupRest = g.who.map((x) => s.person(x.e)).filter((p) => p.active && !here.includes(p.e));
   const others = s.team.filter((p) => !here.includes(p.e) && !inGroupRest.some((x) => x.e === p.e));
@@ -122,6 +121,11 @@ function PeopleDrawer({ g, pinned, onPin, onClose }) {
     if (g.who.some((w) => w.e === e)) c.ask(e);
     else await s.inviteToHoller(g.id, e);
     setBusyEmail('');
+  };
+  const ringAll = async () => {
+    setRingingAll(true);
+    await s.ringAllInHoller(g.id);
+    setRingingAll(false);
   };
   const copyLink = () => {
     const url = `${window.location.origin}${routeUrl({ g: g.id })}`;
@@ -147,7 +151,15 @@ function PeopleDrawer({ g, pinned, onPin, onClose }) {
         })}
       </div>
       <div className="hp-sec hp-add">
-        <h3>Add anyone at Vernacular</h3>
+        <div className="hp-sec-hd">
+          <h3>Add anyone at Vernacular</h3>
+          {g.kind !== 'dm' && inGroupRest.length > 0 && (
+            <button type="button" className="btn hp-ring-all" disabled={ringingAll} onClick={ringAll}>
+              <Icon n="bell" />
+              <span>{ringingAll ? 'Ringing…' : 'Ring everyone'}</span>
+            </button>
+          )}
+        </div>
         <input className="inp" placeholder="Search teammates…" value={q} onChange={(e) => setQ(e.target.value)} />
         {g.kind === 'dm' && <p className="who-note">Adding a teammate seamlessly moves this call into a group Holler.</p>}
         {[...inGroupRest, ...others].filter(match).map((p) => (
@@ -452,17 +464,41 @@ export function CallBar({ g }) {
   return <div className="call"><Faces who={who.slice(0, 4)} /><p>{some(who.map((p) => p.name.split(' ')[0]), 4)} {who.length > 1 ? 'are' : 'is'} hollering</p><button type="button" className="btn join-call" onClick={() => c.join(g)}>Join</button></div>;
 }
 
-function useRinging() {
-  useEffect(() => {
-    chime('holler');
-    const i = setInterval(() => chime('holler'), 2400);
-    return () => clearInterval(i);
-  }, []);
-}
 export function Ringing({ onJoin }) {
-  const s = useStore(), r = s.ring, g = s.groups[r.g];
-  useRinging();
-  const no = () => { s.ring = null; s.bump(); };
+  const s = useStore(), r = s.ring, g = s.groups[r.g] || r.group;
+  const no = () => s.clearRing();
   if (!g) return null;
-  return <Dialog className="ask ringing" aria-labelledby="ringT" onClose={no}><form onSubmit={(e) => { e.preventDefault(); s.ring = null; onJoin(g); }}><header><Av p={s.person(r.by)} size={52} status={false} /><div><h2 id="ringT">{s.first(r.by)} is hollering</h2><p>{g.kind === 'dm' ? 'Just the two of you' : `In ${g.name}`}</p></div></header><footer><button type="button" className="btn" onClick={no}>Not now</button><button className="btn dark"><Icon n="headphones" />Join</button></footer></form></Dialog>;
+  const caller = s.person(r.by);
+  const where = g.kind === 'dm' ? 'Just the two of you' : `In ${g.name}`;
+  return (
+    <Dialog className="ask ringing" aria-labelledby="ringT" onClose={no}>
+      <form onSubmit={(e) => { e.preventDefault(); s.clearRing(); onJoin(g); }}>
+        <header>
+          <div className={cx('ring-av-wrap', !r.muted && 'is-ringing')}>
+            <span className="ring-wave" aria-hidden="true" />
+            <span className="ring-wave w2" aria-hidden="true" />
+            <Av p={caller} size={56} status={false} />
+          </div>
+          <div className="ring-meta">
+            <span className="ring-eyebrow"><i aria-hidden="true" />Incoming Holler</span>
+            <h2 id="ringT">{caller.name} is hollering</h2>
+            <p>{where}</p>
+          </div>
+        </header>
+        <footer>
+          <button
+            type="button"
+            className="btn ring-mute"
+            disabled={!!r.muted}
+            onClick={() => s.muteRing()}
+          >
+            <Icon n="bell" />
+            <span>{r.muted ? 'Muted' : 'Mute'}</span>
+          </button>
+          <button type="button" className="btn" onClick={no}>Not now</button>
+          <button className="btn orange"><Icon n="headphones" />Join Holler</button>
+        </footer>
+      </form>
+    </Dialog>
+  );
 }

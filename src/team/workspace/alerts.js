@@ -47,6 +47,10 @@ const SOUND_KEY = 'vws-sound';
 const VOL = { subtle: 0.55, standard: 1.0, loud: 1.45 };
 let ctx;
 let knockBuf;
+let ringTimer = null;
+let ringNotif = null;
+let ringUnlockFn = null;
+let ringActive = false;
 
 export function soundPref() {
   try {
@@ -156,14 +160,78 @@ export async function chime(kind = 'message', opts = {}) {
       playStepNote(c, 880.0, 0.13, 0.3, 0.26 * m);
       playStepNote(c, 1174.66, 0.195, 0.42, 0.28 * m, { shimmer: true });
     } else if (kind === 'holler') {
-      // Warm syncopated 3-note studio doorbell (D5 -> A5 -> F#5)
-      playStepNote(c, 587.33, 0, 0.38, 0.26 * m, { knock: true });
-      playStepNote(c, 880.0, 0.14, 0.42, 0.28 * m, { shimmer: true });
-      playStepNote(c, 739.99, 0.32, 0.52, 0.24 * m);
+      // Rhythmic 2-phrase Vernacular Holler ringtone (D5 -> A5 -> D6 · F#5 -> A5 -> D6)
+      playStepNote(c, 587.33, 0, 0.24, 0.30 * m, { knock: true });
+      playStepNote(c, 880.0, 0.13, 0.26, 0.32 * m, { shimmer: true });
+      playStepNote(c, 1174.66, 0.26, 0.42, 0.34 * m, { shimmer: true });
+      playStepNote(c, 739.99, 0.62, 0.24, 0.28 * m, { knock: true });
+      playStepNote(c, 880.0, 0.75, 0.26, 0.30 * m, { shimmer: true });
+      playStepNote(c, 1174.66, 0.88, 0.52, 0.34 * m, { shimmer: true });
     } else {
       // 'message': crisp 2-step warm marimba (D5 -> A5 + subtle E6 shimmer)
       playStepNote(c, 587.33, 0, 0.26, 0.24 * m, { knock: true });
       playStepNote(c, 880.0, 0.095, 0.36, 0.26 * m, { shimmer: true, knock: true });
     }
   } catch { /* no sound on this device */ }
+}
+
+function clearRingUnlock() {
+  if (!ringUnlockFn) return;
+  window.removeEventListener('pointerdown', ringUnlockFn);
+  window.removeEventListener('keydown', ringUnlockFn);
+  ringUnlockFn = null;
+}
+
+// Continuous repeating ringtone loop for incoming Hollers (independent of React component mount)
+export function startHollerRing({ force = false } = {}) {
+  stopHollerRing();
+  ringActive = true;
+  chime('holler', { force });
+  ringTimer = setInterval(() => {
+    if (ringActive) chime('holler', { force });
+  }, 2150);
+  const c = getAudioCtx();
+  if (c && c.state === 'suspended') {
+    ringUnlockFn = () => {
+      clearRingUnlock();
+      unlockSound();
+      if (ringActive) chime('holler', { force });
+    };
+    window.addEventListener('pointerdown', ringUnlockFn, { once: true, passive: true });
+    window.addEventListener('keydown', ringUnlockFn, { once: true, passive: true });
+  }
+}
+
+export function stopHollerRing() {
+  ringActive = false;
+  if (ringTimer) { clearInterval(ringTimer); ringTimer = null; }
+  clearRingUnlock();
+  if (ringNotif) {
+    try { ringNotif.close(); } catch { /* ignore */ }
+    ringNotif = null;
+  }
+}
+
+// Show a persistent desktop notification when the tab is unfocused so the user sees who is hollering
+export function showRingNotification({ caller, where, groupId }) {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return null;
+    if (document.hasFocus() && document.visibilityState === 'visible') return null;
+    if (ringNotif) { try { ringNotif.close(); } catch { /* ignore */ } }
+    ringNotif = new Notification(`${caller} is hollering`, {
+      body: `${where} — Click to open Vernacular Workspace`,
+      tag: `vws-ring-${groupId}`,
+      renotify: true,
+      requireInteraction: true,
+      silent: true, // Vernacular's own continuous ringtone plays cleanly without OS overlap
+    });
+    ringNotif.onclick = () => {
+      try { window.focus(); } catch { /* ignore */ }
+      try { ringNotif?.close(); } catch { /* ignore */ }
+      ringNotif = null;
+    };
+    return ringNotif;
+  } catch {
+    return null;
+  }
 }

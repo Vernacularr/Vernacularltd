@@ -98,7 +98,27 @@ function Shell({ onDashboard, onSignOut }) {
   useEffect(() => { if (s.ready) { if (route.t) setPanelNow({ task: route.t }); else if (route.gl) setPanelNow({ goal: route.gl }); else if (!narrow && view === 'chat' && g?.kind !== 'dm' && !panel) setPanelNow({ people: true }); refresh(s); } }, [s.ready]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (view === 'chat' && g) { try { localStorage.setItem(LAST, g.id); } catch { /* private window */ } } }, [view, g?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const waiting = s.waiting.length;
-  useEffect(() => { document.title = `${waiting ? `(${waiting}) ` : ''}Vernacular workspace`; if (waiting) navigator.setAppBadge?.(waiting).catch(() => {}); else navigator.clearAppBadge?.().catch(() => {}); }, [waiting]);
+  const ringId = s.ring?.id || null;
+  const ringBy = s.ring?.by || null;
+  useEffect(() => {
+    const base = `${waiting ? `(${waiting}) ` : ''}Vernacular workspace`;
+    if (waiting) navigator.setAppBadge?.(waiting).catch(() => {}); else navigator.clearAppBadge?.().catch(() => {});
+    if (!ringId) {
+      document.title = base;
+      return undefined;
+    }
+    const ringTitle = `📞 ${s.first(ringBy) || 'Someone'} is hollering…`;
+    let flash = true;
+    document.title = ringTitle;
+    const i = setInterval(() => {
+      flash = !flash;
+      document.title = flash ? ringTitle : base;
+    }, 900);
+    return () => {
+      clearInterval(i);
+      document.title = base;
+    };
+  }, [waiting, ringId, ringBy]); // eslint-disable-line react-hooks/exhaustive-deps
   // a link from an email or alert straight to a reply opens its thread
   useEffect(() => {
     if (!s.ready || view !== 'chat' || !route.m || route.thread) return;
@@ -196,8 +216,15 @@ function Shell({ onDashboard, onSignOut }) {
         {route.holler && !inCall && <HollerLobby code={route.holler} onClose={() => nav.go({ v: 'hollers' })} />}
         {schGroup && <ScheduleHollerModal defaultGroupId={schGroup} onClose={() => setSchGroup(null)} />}
         {jump && <Jump onClose={() => setJump(false)} />}
-        {s.ring && !s.call.group && s.groups[s.ring.g] && <Ringing key={s.ring.id} onJoin={(x) => { go({ g: x.id }); s.call.join(x); }} />}
-        {s.ring && s.call.group && s.ring.g !== s.call.group && s.groups[s.ring.g] && <Ringing key={s.ring.id} onJoin={(x) => { go({ g: x.id }); s.call.join(x); }} />}
+        {s.ring && s.ring.g !== s.call.group && (s.groups[s.ring.g] || s.ring.group) && (
+          <Ringing
+            key={s.ring.id}
+            onJoin={(x) => {
+              if (x.kind !== 'holler') go({ g: x.id });
+              s.call.join(x);
+            }}
+          />
+        )}
         {ask && !s.ring && !s.call.group && <Ask key={ask.id} r={ask} />}
         {s.notice && !s.ring && <Notice key={s.notice.id} n={s.notice} />}
         {toast}

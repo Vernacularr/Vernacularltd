@@ -2010,16 +2010,40 @@ begin
 end $$;
 create or replace function public.ws_holler_call(p_group uuid, p_email text) returns void
 language plpgsql security definer set search_path = public as $$
-declare me text := ws_me();
+declare me text := ws_me(); g ws_groups;
 begin
   if not exists (select 1 from ws_holler where group_id = p_group and email = me) then raise exception 'Join the Holler first'; end if;
   if not ws_in(p_group, p_email) then raise exception 'They are not in this group'; end if;
+  select * into g from ws_groups where id = p_group;
   if not exists (select 1 from ws_holler where group_id = p_group and email = p_email and beat_at > now() - interval '70 seconds')
      and not exists (select 1 from ws_holler_rings where group_id = p_group and email = p_email and emailed_at is null and created_at > now() - interval '5 minutes') then
     insert into ws_holler_rings (group_id, caller, email) values (p_group, me, p_email);
   end if;
-  perform ws_tell(array[p_email], 'ring', jsonb_build_object('g', p_group, 'by', me));
+  perform ws_tell(array[p_email], 'ring', jsonb_build_object('g', p_group, 'by', me, 'group', case when g.id is not null then ws_group_json(g, p_email) else null end));
   perform ws_job(jsonb_build_object('job', 'ring', 'group', p_group, 'to', jsonb_build_array(p_email), 'by', me));
+end $$;
+create or replace function public.ws_holler_ring_all(p_group uuid) returns int
+language plpgsql security definer set search_path = public as $$
+declare me text := ws_me(); rec record; n int := 0;
+begin
+  if not exists (select 1 from ws_holler where group_id = p_group and email = me) then raise exception 'Join the Holler first'; end if;
+  for rec in
+    select m.email
+    from ws_members m
+    join ws_team t on t.email = m.email
+    where m.group_id = p_group
+      and m.email <> me
+      and not exists (
+        select 1 from ws_holler h
+        where h.group_id = p_group and h.email = m.email and h.beat_at > now() - interval '70 seconds'
+      )
+    order by m.email
+    limit 15
+  loop
+    perform ws_holler_call(p_group, rec.email);
+    n := n + 1;
+  end loop;
+  return n;
 end $$;
 
 -- ── Holler Complete: add anyone mid-call (upgrades DM → multi-person room), save meeting notes & guest link ──
@@ -5077,7 +5101,7 @@ do $$ declare f record; begin
                      'ws_schedule_send', 'ws_scheduled_messages_list', 'ws_scheduled_message_cancel', 'ws_scheduled_message_send_now',
                      'ws_bookmarks_list', 'ws_bookmark_save', 'ws_bookmark_delete', 'ws_group_search', 'ws_typing',
                      'ws_profile', 'ws_status', 'ws_go_on_leave', 'ws_history', 'ws_history_allow', 'ws_activity', 'ws_mark_done', 'ws_search', 'ws_files', 'ws_answer',
-                     'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_holler_invite_member', 'ws_holler_save_notes', 'ws_holler_guest_link', 'ws_push_save', 'ws_push_drop',
+                     'ws_holler_join', 'ws_holler_beat', 'ws_holler_leave', 'ws_holler_call', 'ws_holler_ring_all', 'ws_holler_invite_member', 'ws_holler_save_notes', 'ws_holler_guest_link', 'ws_push_save', 'ws_push_drop',
                      'ws_hollers_scheduled_list', 'ws_holler_schedule_save', 'ws_holler_schedule_cancel', 'ws_holler_schedule_join', 'ws_holler_schedule_cal_link',
                      'ws_integrations_list', 'ws_integration_save', 'ws_integration_disconnect',
                      'ws_tasks_list', 'ws_task_detail', 'ws_task_save', 'ws_task_delete', 'ws_task_comment', 'ws_task_comment_delete', 'ws_task_cal_link',

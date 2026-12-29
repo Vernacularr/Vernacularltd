@@ -974,11 +974,22 @@ const dmCT = await as(chris, 'ws_dm', { p_email: tunde });
 await as(tunde, 'ws_read', { p_group: dmCT });
 ok('DM group json exposes other_read timestamp', !!(await boot(chris)).groups.find((g) => g.id === dmCT)?.other_read);
 
-// ── Holler Complete: DM-to-multi-person mid-call invite & save to Meeting Notes
+// ── Holler Complete: DM-to-multi-person mid-call invite, ring payload hydration, ring_all & save to Meeting Notes
 await as(chris, 'ws_holler_join', { p_group: dmCT });
 const upg = await as(chris, 'ws_holler_invite_member', { p_group: dmCT, p_email: samuel });
 ok('inviting a 3rd teammate into a DM Holler upgrades it to a multi-person room',
   upg.upgraded === true && upg.group.kind === 'holler' && upg.group.who.some((w) => w.e === samuel));
+const ringEv = (await q("select payload from realtime.messages where topic=$1 and event='ring' order by id desc limit 1", [`ws:${samuel}`]))[0]?.payload;
+ok('ring realtime payload hydrates upgraded holler group metadata for callee',
+  ringEv?.g === upg.group.id && ringEv?.by === chris && ringEv?.group?.id === upg.group.id && ringEv?.group?.kind === 'holler');
+await as(chris, 'ws_holler_join', { p_group: rev });
+await as(samuel, 'ws_holler_join', { p_group: rev });
+const ringedN = await as(chris, 'ws_holler_ring_all', { p_group: rev });
+ok('ws_holler_ring_all rings non-joined active members and skips joined callers',
+  ringedN === 2 && (await q("select count(*)::int c from realtime.messages where event='ring' and payload->>'g'=$1 and topic in ($2,$3)", [rev, `ws:${zainab}`, `ws:${tolu}`]))[0].c >= 2);
+await no('ws_holler_ring_all refuses callers not in the Holler', as(zainab, 'ws_holler_ring_all', { p_group: rev }), /Join the Holler/);
+await as(chris, 'ws_holler_leave', { p_group: rev });
+await as(samuel, 'ws_holler_leave', { p_group: rev });
 const savedNotes = await as(chris, 'ws_holler_save_notes', {
   p_group: gen, p_title: 'Q1 Sprint Sync Notes', p_notes: 'Ship Chat & Holler upgrades',
   p_transcript: '[09:00] Christopher: Let us go live today', p_duration_secs: 420, p_attendees: [chris, tunde],

@@ -251,7 +251,7 @@ export default function Me() {
             </fieldset>
             <fieldset className="ws-snd-set">
               <legend>Notification sound</legend>
-              <p className="hint">Vernacular Step — our studio marimba chime for messages, @mentions, reminders, and Hollers. Plays even when your browser tab is in the background.</p>
+              <p className="hint">Vernacular Step — our studio marimba chime for messages, @mentions, and reminders. Incoming Hollers play a continuous ringtone until answered or dismissed, even in a background tab.</p>
               <div className="ws-snd-row">
                 <button
                   type="button"

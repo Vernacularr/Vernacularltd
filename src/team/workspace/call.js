@@ -93,7 +93,7 @@ export class Call {
     this.group = g.id; this.sid = crypto.randomUUID(); this.local = {}; this.full = true; this.by = live[0]?.e || null;
     this.from = live[0] ? new Date(live[0].at).getTime() - this.store.skew : Date.now();
     this.side = g.kind !== 'dm' && !matchMedia('(max-width:760px)').matches ? 'people' : null; // beside the call: people | chat
-    this.store.ring = null; this.bump();
+    this.store.clearRing(); this.bump();
     try { await this.openMic(); } catch { this.noMic = true; this.mic = false; this.store.say('Your microphone is blocked or not connected. You can still listen.'); }
     if (this.run !== run) return;
     this.iceServers = await this.store.api.ice().catch(() => [{ urls: 'stun:stun.l.google.com:19302' }]);

@@ -1,7 +1,7 @@
 // Everything the workspace knows, kept in one place and updated live.
 // Components read from it with useStore() and redraw when it changes.
 import { Call } from './call.js';
-import { alertState, chime, unlockSound } from './alerts.js';
+import { alertState, chime, showRingNotification, startHollerRing, stopHollerRing, unlockSound } from './alerts.js';
 
 const PHOTOS = 'vws-photos';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -29,13 +29,13 @@ export class Store {
     this.typingSent = {};
     this.manualOff = false; this.lastBeat = 0; this.hidAt = 0;
     this.spaces = []; this.spaceCatalog = []; this.myRequests = []; this.accessRequests = []; this.teamSpaces = [];
-    this.drafts = {}; this.newFrom = {}; this.toasts = []; this.ring = null; this.skew = 0;
+    this.drafts = {}; this.newFrom = {}; this.toasts = []; this.ring = null; this.ringStopT = null; this.skew = 0;
     this.open = null; // the group on screen
     this.v = 0; this.subs = new Set();
     this.subscribe = (f) => { this.subs.add(f); return () => this.subs.delete(f); };
     this.version = () => this.v;
     try { this.photos = JSON.parse(localStorage.getItem(PHOTOS)) || {}; } catch { this.photos = {}; }
-    this.reboot = later(() => this.boot().catch((e) => { if (this.out(e) && this.ready) { this.ready = false; this.call.leave(true); this.ring = null; this.bump(); this.retry(); } }), 150);
+    this.reboot = later(() => this.boot().catch((e) => { if (this.out(e) && this.ready) { this.ready = false; this.call.leave(true); this.clearRing(); this.bump(); this.retry(); } }), 150);
     this.reActivity = later(() => this.loadActivity(), 350);
     this.readSoon = later(() => this.read(), 400);
     this.call = new Call(this);
@@ -105,7 +105,7 @@ export class Store {
     this.minT = setInterval(() => this.bump(), 60e3);
   }
   stop() {
-    this.stopped = true; this.chan?.close(); this.call.leave(true);
+    this.stopped = true; this.clearRing(); this.chan?.close(); this.call.leave(true);
     [this.beatT, this.pollT, this.minT, this.downT].forEach(clearInterval);
     document.removeEventListener('visibilitychange', this.seen); window.removeEventListener('focus', this.seen); window.removeEventListener('online', this.seen);
     window.removeEventListener('pointerdown', this.touch); window.removeEventListener('keydown', this.touch);
@@ -205,12 +205,11 @@ export class Store {
       this.reach = [...this.reach.filter((r) => r.id !== d.id), ...(d.state === 'dropped' ? [] : [d])]; this.bump();
     } else if (event === 'holler') {
       if (d.who.length) this.hollers = { ...this.hollers, [d.g]: d.who }; else { const { [d.g]: _, ...rest } = this.hollers; this.hollers = rest; }
-      if (this.ring?.g === d.g && !d.who.length) this.ring = null;
+      if (this.ring?.g === d.g && !d.who.length) this.clearRing();
       this.call.roster(d.g); this.bump();
     } else if (event === 'ring') {
       if (this.call.group === d.g) return;
-      this.ring = { ...d, id: Math.random() }; this.bump();
-      const id = this.ring.id; setTimeout(() => { if (this.ring?.id === id) { this.ring = null; this.bump(); } }, 40e3);
+      this.startRing(d);
     } else if (event === 'task') {
       this.putTask(d);
     } else if (event === 'deliverable') {
@@ -1302,6 +1301,53 @@ export class Store {
   }
   searchGroup(groupId, q = '', filter = 'all', author = null) {
     return this.rpc('ws_group_search', { p_group: groupId, p_q: q, p_filter: filter, p_author: author || null }).catch(() => []);
+  }
+  startRing(d) {
+    if (d.group && !this.groups[d.g]) {
+      this.groups = { ...this.groups, [d.g]: d.group };
+    }
+    clearTimeout(this.ringStopT);
+    const id = Math.random();
+    this.ring = { ...d, id, muted: false };
+    startHollerRing();
+    const g = this.groups[d.g] || d.group;
+    const caller = this.person(d.by)?.name || this.first(d.by) || 'Someone';
+    const where = g?.kind === 'dm' ? 'Direct Holler' : g?.name ? `In ${g.name}` : 'Incoming Holler';
+    showRingNotification({ caller, where, groupId: d.g });
+    this.ringStopT = setTimeout(() => {
+      if (this.ring?.id === id) this.clearRing();
+    }, 45e3);
+    this.bump();
+  }
+  muteRing() {
+    stopHollerRing();
+    if (this.ring) {
+      this.ring = { ...this.ring, muted: true };
+      this.bump();
+    }
+  }
+  clearRing() {
+    clearTimeout(this.ringStopT);
+    this.ringStopT = null;
+    stopHollerRing();
+    if (this.ring) {
+      this.ring = null;
+      this.bump();
+    }
+  }
+  async ringAllInHoller(groupId) {
+    const n = await this.run(this.rpc('ws_holler_ring_all', { p_group: groupId }));
+    if (typeof n === 'number') {
+      const g = this.groups[groupId];
+      if (g) {
+        const here = new Set(this.call.here || []);
+        const asked = g.who.map((x) => x.e).filter((e) => e !== this.me && !here.has(e));
+        this.call.asked = [...new Set([...this.call.asked, ...asked])];
+      }
+      this.say(n > 0 ? `Ringing ${n} ${n === 1 ? 'person' : 'people'}…` : 'Everyone in this group is already here');
+      this.bump();
+    }
+    return n;
   }
   async inviteToHoller(groupId, email) {
     const out = await this.run(this.rpc('ws_holler_invite_member', { p_group: groupId, p_email: email }));

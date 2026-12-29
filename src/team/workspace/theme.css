@@ -3821,3 +3821,123 @@ body.ws-body { background: var(--s-canvas, #161614); }
   height: 11px;
   color: #F75115;
 }
+
+/* ── Continuous Holler Ringing modal & People "Ring everyone" ── */
+.vws .ringing header {
+  align-items: center;
+  gap: 18px;
+}
+.vws .ringing header > .ring-av-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 64px;
+  width: 64px;
+  height: 64px;
+  min-width: 64px;
+}
+.vws .ringing header > .ring-av-wrap .av {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  box-shadow: 0 0 0 2px var(--s-elev);
+}
+.vws .ring-wave {
+  display: none;
+  position: absolute;
+  inset: -1px;
+  border-radius: 10px;
+  border: 2px solid #F75115;
+  pointer-events: none;
+  z-index: 1;
+}
+.vws .ring-av-wrap.is-ringing .ring-wave {
+  display: block;
+  animation: wsRingPulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+.vws .ring-av-wrap.is-ringing .ring-wave.w2 {
+  animation-delay: 0.7s;
+}
+@keyframes wsRingPulse {
+  0% { transform: scale(0.92); opacity: 0.78; }
+  100% { transform: scale(1.36); opacity: 0; }
+}
+.vws .ringing header > .ring-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.vws .ring-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ac-text);
+}
+.vws .ring-eyebrow i {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #F75115;
+}
+.vws .ringing footer {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.vws .ringing footer .btn {
+  width: auto;
+  flex: none;
+}
+.vws .ringing footer .ring-mute {
+  margin-right: auto;
+}
+@media (max-width: 480px) {
+  .vws .ringing footer {
+    flex-wrap: wrap;
+  }
+  .vws .ringing footer .btn.orange {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+  .vws .ringing footer .ring-mute {
+    margin-right: 0;
+    flex: 1;
+  }
+  .vws .ringing footer .ring-mute + .btn {
+    flex: 1;
+  }
+}
+.vws .h-people .hp-sec-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.vws .h-people .hp-ring-all {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+  gap: 5px;
+  flex: none;
+}
+.vws .h-people .hp-ring-all svg {
+  width: 12px;
+  height: 12px;
+  color: #F75115;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vws .ring-av-wrap.is-ringing .ring-wave {
+    animation: none;
+    opacity: 0.35;
+    transform: scale(1.1);
+  }
+}
