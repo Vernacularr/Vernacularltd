@@ -71,3 +71,6 @@ export function useUrlId() {
   }, [id]);
   return [id, setId];
 }
+
+// a cell that starts like a formula would run when the file is opened in Excel, so it is marked as text
+export const csvSafe = (v) => { const s = v == null ? '' : String(v); return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s; };

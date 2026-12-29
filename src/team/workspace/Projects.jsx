@@ -435,14 +435,10 @@ export function ProjectPage({ g, tab: initTab, pageId, openTaskId, onOpenTask })
 
   return (
     <div className="vt-screen">
-      {/* Top Breadcrumb + Direct Link to Linked Project Chat */}
+      {/* Actions + Direct Link to Linked Project Chat */}
       <div className="vp-top vpr-top">
-        <div className="vp-crumbs">
-          <button type="button" className="vp-crumb" onClick={() => nav.go({ v: 'projects' })}>Projects</button>
-          <span className="vp-sep">/</span>
-          <span className="vp-crumb cur trunc">{g.name}</span>
-          {g.closed && <span className="vt-dtag">CLOSED</span>}
-        </div>
+        {/* the path is already in the bar above */}
+        {g.closed && <span className="vt-dtag">CLOSED</span>}
         <div className="vp-top-acts">
           {(() => {
             const openCom = groupThreads(s.getInlineComments('project', g.id)).filter((t) => !t.resolved).length;

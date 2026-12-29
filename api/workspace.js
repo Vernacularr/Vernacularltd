@@ -4,7 +4,9 @@
 //   * someone signed in to /team, who only gets connection details for calls
 // Uses the same environment variables as api/notify.js: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY.
 // Optional, so calls also connect on strict mobile networks: CLOUDFLARE_TURN_KEY_ID and CLOUDFLARE_TURN_TOKEN.
-import { timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import dns from 'node:dns';
+import { BlockList } from 'node:net';
 import * as webpush from 'web-push'; // version 4 has no default export
 
 const FROM = 'Vernacular Workspace <website@vernacularltd.com>';
@@ -54,7 +56,7 @@ async function push(d, s, devices, note) {
   const k = await setup(d, s);
   const opt = { vapidDetails: { subject: SITE, publicKey: k.vapid_public, privateKey: k.vapid_private }, TTL: note.ring ? 45 : 14400, urgency: 'high', timeout: 8000 };
   const body = JSON.stringify(note);
-  const sent = await Promise.all(devices.map((v) => webpush.sendNotification({ endpoint: v.endpoint, keys: v.keys }, body, opt).then(() => 1, async (e) => {
+  const sent = await Promise.all(devices.map((v) => publicAddress(v.endpoint).then((safe) => { if (!safe) throw new Error('Not a public address'); return webpush.sendNotification({ endpoint: v.endpoint, keys: v.keys }, body, opt); }).then(() => 1, async (e) => {
     // 404 and 410: the person removed the app or turned alerts off on that device
     if (e.statusCode === 404 || e.statusCode === 410) await d.drop(`ws_push?endpoint=eq.${encodeURIComponent(v.endpoint)}`).catch(() => {});
     else console.error('Alert not sent', e.statusCode || e.message);
@@ -560,6 +562,46 @@ function isSafePublicHost(h) {
   if (host.includes(':')) return false; // skip IPv6 literals
   return host.includes('.');
 }
+// Links and webhooks are typed by people, so the server only ever calls real public addresses: not this
+// machine, not a private network, and not a public name that points at one.
+const PRIVATE = new BlockList();
+for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]]) PRIVATE.addSubnet(a, n, 'ipv4');
+for (const [a, n] of [['::', 128], ['::1', 128], ['64:ff9b::', 96], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) PRIVATE.addSubnet(a, n, 'ipv6');
+export async function publicAddress(raw) {
+  let u; try { u = new URL(raw); } catch { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password || !isSafePublicHost(u.hostname)) return false;
+  const ips = await dns.promises.lookup(u.hostname, { all: true }).catch(() => []);
+  return ips.length > 0 && ips.every((x) => !PRIVATE.check(x.address, x.family === 6 ? 'ipv6' : 'ipv4'));
+}
+// follows redirects one at a time, checking each address before calling it
+async function safeFetch(raw, init) {
+  let url = raw;
+  for (let i = 0; i < 6; i++) {
+    if (!await publicAddress(url)) return null;
+    const r = await fetch(url, { ...init, redirect: 'manual' });
+    const to = r.status >= 300 && r.status < 400 && r.headers.get('location');
+    if (!to) return { r, url };
+    r.body?.cancel().catch(() => {});
+    url = new URL(to, url).href;
+  }
+  return null;
+}
+
+// Connecting Google: the "state" that comes back says whose account it is, so it is signed, lasts 10 minutes and
+// only works in the browser that started it. Without this, anyone could connect a calendar to someone else.
+const NONCE = 'vws_g';
+const nonceOf = (req) => new RegExp(`(?:^|;\\s*)${NONCE}=([\\w-]{20,})`).exec(req.headers?.cookie || '')?.[1] || '';
+const sign = (body, secret) => createHmac('sha256', secret).update(body).digest('base64url');
+export function makeState(email, nonce, secret, now = Date.now()) {
+  const body = Buffer.from(JSON.stringify({ email, nonce, exp: now + 600000 })).toString('base64url');
+  return `${body}.${sign(body, secret)}`;
+}
+export function readState(raw, nonce, secret, now = Date.now()) {
+  const [body, sig] = String(raw || '').split('.');
+  if (!body || !same(sig, sign(body, secret))) return null;
+  const s = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+  return s.exp > now && s.email && same(s.nonce, nonce) ? s.email : null;
+}
 function googleEmbed(u) {
   const h = u.hostname.replace(/^www\./, ''), p = u.pathname;
   if (h === 'docs.google.com') {
@@ -589,13 +631,12 @@ export async function fetchLinkPreview(rawUrl) {
   const embed = googleEmbed(u);
   const isGoogle = /(^|\.)(docs|drive)\.google\.com$/i.test(u.hostname);
   try {
-    const r = await fetch(u.href, {
-      redirect: 'follow',
+    const got = await safeFetch(u.href, {
       signal: AbortSignal.timeout(4500),
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; VernacularWorkspace/1.0)', Accept: 'text/html,application/xhtml+xml' },
     });
-    const finalUrl = r.url ? new URL(r.url) : u;
-    if (finalUrl.protocol !== 'https:' || !isSafePublicHost(finalUrl.hostname)) return { title: '', image: null, embed, private: false };
+    if (!got) return { title: '', image: null, embed, private: false };
+    const { r } = got, finalUrl = new URL(got.url);
     if (isGoogle && /(^|\.)accounts\.google\.com$/i.test(finalUrl.hostname)) {
       return { title: '', image: null, embed, private: true };
     }
@@ -660,7 +701,8 @@ export default async function handler(req, res) {
       const csec = process.env.GOOGLE_CLIENT_SECRET;
       if (!cid || !csec) return res.status(503).json({ error: 'Google OAuth is not configured' });
       try {
-        const state = JSON.parse(Buffer.from(String(q.state), 'base64url').toString('utf8'));
+        const email = readState(q.state, nonceOf(req), csec);
+        if (!email) throw new Error('The sign-in did not start here, or took too long');
         const redirectUri = `${SITE}/api/workspace?action=google_callback`;
         const tr = await fetch('https://oauth2.googleapis.com/token', {
           method: 'POST',
@@ -677,9 +719,9 @@ export default async function handler(req, res) {
         }).then((r) => r.json()).catch(() => ({}));
         const scopes = String(tok.scope || '').split(' ').filter(Boolean);
         await d.rpc('ws_job_oauth_save', {
-          p_email: state.email,
+          p_email: email,
           p_provider: 'google_calendar',
-          p_label: info.email || state.email,
+          p_label: info.email || email,
           p_scopes: scopes,
           p_tokens: { access_token: tok.access_token, refresh_token: tok.refresh_token || null, expires_at: Date.now() + (Number(tok.expires_in) || 3600) * 1000 },
         });
@@ -715,7 +757,9 @@ export default async function handler(req, res) {
       if (!cid || !csec) return res.status(200).json({ configured: false });
       const email = await userEmailFromToken(d, token);
       if (!email) return res.status(401).json({ error: 'Sign in first' });
-      const state = Buffer.from(JSON.stringify({ email, ts: Date.now() })).toString('base64url');
+      const nonce = nonceOf(req) || randomBytes(24).toString('base64url');
+      res.setHeader('Set-Cookie', `${NONCE}=${nonce}; Path=/api/workspace; Max-Age=600; HttpOnly; Secure; SameSite=Lax`);
+      const state = makeState(email, nonce, csec);
       const u = new URL('https://accounts.google.com/o/oauth2/v2/auth');
       u.searchParams.set('client_id', cid);
       u.searchParams.set('redirect_uri', `${SITE}/api/workspace?action=google_callback`);
@@ -782,9 +826,10 @@ export default async function handler(req, res) {
       const token = (req.headers.authorization || '').replace(/^Bearer /, '');
       if (!await authWorkspace(d, token)) return res.status(401).json({ error: 'Sign in first' });
       let u; try { u = new URL(String(b.url || '').trim()); } catch { return res.status(400).json({ error: 'Invalid webhook URL' }); }
-      if (u.protocol !== 'https:' || !isSafePublicHost(u.hostname)) return res.status(400).json({ error: 'Use a public https:// webhook URL' });
+      if (!await publicAddress(u.href)) return res.status(400).json({ error: 'Use a public https:// webhook URL' });
       const wr = await fetch(u.href, {
         method: 'POST',
+        redirect: 'manual', // a webhook answers where it is; never pass it on somewhere else
         signal: AbortSignal.timeout(5000),
         headers: { 'Content-Type': 'application/json', 'User-Agent': 'VernacularWorkspace/1.0' },
         body: JSON.stringify({

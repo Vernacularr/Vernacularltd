@@ -2,6 +2,7 @@
 //   node scripts/workspace-api-test.mjs     (needs openssl, for the phone's https address)
 import { createServer } from 'node:http';
 import https from 'node:https';
+import dns from 'node:dns';
 import { execFileSync } from 'node:child_process';
 import { createECDH, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync } from 'node:fs';
@@ -43,7 +44,10 @@ const phone = https.createServer({ key: readFileSync(join(dir, 'k')), cert: read
   res.writeHead(req.url === '/gone' ? 410 : 201).end();
 });
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // this test only: the phone's certificate is our own
-const at = `https://127.0.0.1:${await listen(phone)}`;
+// the server only alerts public addresses, so the pretend phone has a public-looking name that leads here
+const at = `https://phone.example:${await listen(phone)}`, find = dns.lookup;
+dns.promises.lookup = async () => [{ address: '93.184.216.34', family: 4 }];
+dns.lookup = (h, o, cb) => (h === 'phone.example' ? find('127.0.0.1', o, cb) : find(h, o, cb));
 process.env.SUPABASE_URL = `http://127.0.0.1:${await listen(supabase)}`;
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'server-key';
 process.env.RESEND_API_KEY = 'pretend';

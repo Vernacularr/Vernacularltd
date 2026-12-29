@@ -37,7 +37,10 @@ function db() {
       let total = 0;
       for (const f of files) {
         if (total + (f.size || 0) > MAX_ATTACH) break;
-        const r = await fetch(`${url}/storage/v1/object/finance/${f.path.split('/').map(encodeURIComponent).join('/')}`, { headers });
+        // only files in this request's own folder, whatever the row says
+        const parts = String(f.path || '').split('/');
+        if (parts.length < 2 || parts[0] !== String(requestId) || parts.some((x) => !x || x === '.' || x === '..')) { console.error('Attachment refused', requestId); continue; }
+        const r = await fetch(`${url}/storage/v1/object/finance/${parts.map(encodeURIComponent).join('/')}`, { headers });
         if (!r.ok) { console.error('Attachment not read', f.path, r.status); continue; }
         const buf = Buffer.from(await r.arrayBuffer());
         total += buf.length;

@@ -59,7 +59,7 @@ export default function IntegrationsHub() {
     if (googleAuth.configured && googleAuth.url) {
       window.location.href = googleAuth.url;
     } else {
-      s.say('Use your live .ics calendar feed below — or add GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET on Vercel for one-click OAuth');
+      s.say('Direct Google sign-in is not set up yet. Your calendar feed works now.');
     }
   };
 
@@ -152,11 +152,16 @@ export default function IntegrationsHub() {
                 </div>
 
                 <div className="vint-card-foot">
-                  <button type="button" className="btn orange" onClick={connectGoogle}>
-                    <Icon n="calendar" />
-                    <span>{googleAuth.configured ? (gcalConnected ? 'Reconnect Google OAuth' : 'Connect Google OAuth') : 'Direct OAuth setup'}</span>
-                  </button>
-                  {!googleAuth.configured && googleAuth.checked && (
+                  {googleAuth.configured && (
+                    <button type="button" className="btn orange" onClick={connectGoogle}>
+                      <Icon n="calendar" />
+                      <span>{gcalConnected ? 'Reconnect Google Calendar' : 'Connect Google Calendar'}</span>
+                    </button>
+                  )}
+                  {!googleAuth.configured && googleAuth.checked && !s.admin && (
+                    <small className="vint-hint">Use your calendar feed for now. Direct Google sign-in is not set up yet.</small>
+                  )}
+                  {!googleAuth.configured && googleAuth.checked && s.admin && (
                     <small className="vint-hint">Optional: add <code>GOOGLE_CLIENT_ID</code> &amp; <code>GOOGLE_CLIENT_SECRET</code> on Vercel for 2-way write sync.</small>
                   )}
                 </div>

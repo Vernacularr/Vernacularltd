@@ -984,7 +984,7 @@ const savedNotes = await as(chris, 'ws_holler_save_notes', {
   p_transcript: '[09:00] Christopher: Let us go live today', p_duration_secs: 420, p_attendees: [chris, tunde],
 });
 ok('ws_holler_save_notes creates a Meeting Notes doc in ws_pages and links it',
-  savedNotes.page?.scope === 'meetings' && savedNotes.page?.title === 'Q1 Sprint Sync Notes'
+  savedNotes.page?.scope === 'meeting' && savedNotes.page?.title === 'Q1 Sprint Sync Notes'
   && (await list(tunde, gen)).some((x) => x.x.includes(savedNotes.url_pg)));
 
 // ── leaving the team

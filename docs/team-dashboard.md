@@ -59,6 +59,16 @@ To try it without touching live data: `node scripts/workspace-local.mjs`, `npm r
 `/team?view=workspace&as=chris@vernacularltd.com` (or ifeoma, tunde, zainab, samuel, kemi, tolu, ada).
 `node scripts/workspace-test.mjs` checks the rules.
 
+### Security checks
+
+Run these after changing any database rule or anything in `api/`. They use an in-memory copy, never the live database.
+- `node scripts/security-test.mjs`: tries to get into private chats, call notes, files and automations
+- `node scripts/security-money-test.mjs`: tries to fake approvals, payments, reviews, links and Google sign-ins
+
+`supabase/security-fixes.sql` is the December 2026 set of fixes for a database that already has `workspace.sql`. It
+deletes nothing. `workspace.sql` already includes the workspace part; the payment and article part is only in
+`security-fixes.sql`, so run it last when setting up a new database.
+
 ## Trying the dashboard locally
 
 `npm run dev`, then open http://localhost:5173/team?demo for sample data (dev server only).

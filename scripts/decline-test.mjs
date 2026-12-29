@@ -20,6 +20,9 @@ await db.exec(`
 for (const f of ['schema.sql', 'finance.sql', 'team-access.sql', 'migrate-pay-role.sql', 'line-managers.sql', 'saved-accounts.sql', 'ten-digit-accounts.sql', 'review-again.sql', 'decline-to-pay.sql', 'decline-to-pay.sql']) {
   try { await file(f); } catch (e) { console.log(`${f}: ${e.message}`); process.exit(1); }
 }
+// the payment part of security-fixes.sql, which replaces the same rules
+const fixes = readFileSync(new URL('../supabase/security-fixes.sql', import.meta.url), 'utf8');
+await db.exec(fixes.slice(fixes.indexOf('-- ── 2. Payment'), fixes.indexOf('-- ── 3. Articles')));
 let failed = 0;
 const check = (n, ok, info = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${n}${ok ? '' : ` | ${info}`}`); if (!ok) failed++; };
 const p = (n) => `${n}@vernacularltd.com`;

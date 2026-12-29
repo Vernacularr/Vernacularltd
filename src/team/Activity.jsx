@@ -1,7 +1,7 @@
 // Activity log: everything people did in the dashboard, written by the database and readable by
 // approvers only. Entries can't be edited or deleted by anyone.
 import { useEffect, useMemo, useState } from 'react';
-import { who, initialOf } from './shared.js';
+import { csvSafe, who, initialOf } from './shared.js';
 import { DateRangePopover, FilterPopover, SearchIcon } from './Filters.jsx';
 import { ChromeEmblem, EmptyState, SlidingTabs } from './BrandArt.jsx';
 
@@ -27,7 +27,7 @@ function dayLabel(iso) {
 const actorName = (a) => (a === 'website' ? 'Website' : who(a));
 
 function toCsv(rows) {
-  const cell = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const cell = (v) => { const s = csvSafe(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const head = ['When', 'Who', 'Area', 'Action', 'Item', 'What happened'];
   return '﻿' + [head, ...rows.map((r) => [new Date(r.at).toLocaleString('en-GB'), r.actor, r.area, TAG[r.action]?.[0] || r.action, r.subject, r.summary])]
     .map((l) => l.map(cell).join(',')).join('\r\n');

@@ -3,7 +3,7 @@
 import { Component, Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { Toaster, toast } from 'sonner';
 import { getApi } from './api.js';
-import { fmtDate, ago, who, badgeCount } from './shared.js';
+import { fmtDate, ago, who, badgeCount, csvSafe } from './shared.js';
 import { FilterPopover, SearchIcon } from './Filters.jsx';
 import { ChromeEmblem, EmptyState, HoldButton, SignInShowcase, SlidingTabs, useSlideIndicator } from './BrandArt.jsx';
 import Requests, { waitingOn } from './Requests.jsx';
@@ -91,7 +91,7 @@ const subjectFor = (r) => `${KIND_ONE[r.kind]} enquiry from ${r.name || 'the web
 
 function toCsv(rows) {
   const cell = (v) => {
-    const s = Array.isArray(v) ? v.join(', ') : v == null ? '' : String(v);
+    const s = csvSafe(Array.isArray(v) ? v.join(', ') : v);
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const head = [...CSV_COLUMNS.map(([, h]) => h), 'All answers'];

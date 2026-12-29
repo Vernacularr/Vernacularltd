@@ -45,7 +45,7 @@ export function extract(rows) {
 }
 
 export function readForm(body) {
-  const kind = KINDS[body?.kind] ? body.kind : null;
+  const kind = typeof body?.kind === 'string' && Object.hasOwn(KINDS, body.kind) ? body.kind : null;
   if (!kind) return { error: 'Unknown form.' };
   const fields = Array.isArray(body.fields) ? body.fields.slice(0, MAX_FIELDS) : [];
   const rows = fields

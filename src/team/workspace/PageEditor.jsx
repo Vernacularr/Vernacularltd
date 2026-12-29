@@ -605,6 +605,8 @@ function CollaborativeCanvas({
     extensions: [
       StarterKit.configure({
         undoRedo: false,
+        link: false, // both are added below with our own settings
+        underline: false,
         dropcursor: { color: '#F75115', width: 3 },
       }),
       Placeholder.configure({

@@ -407,6 +407,8 @@ end $$;
 alter table public.ws_pages add column if not exists db_schema jsonb not null default '[]'::jsonb;
 alter table public.ws_pages add column if not exists db_views jsonb not null default '[]'::jsonb;
 alter table public.ws_pages add column if not exists db_props jsonb not null default '{}'::jsonb;
+-- notes saved from a call: only the people in that chat, or who were on the call, can open them
+alter table public.ws_pages add column if not exists chat_id uuid;
 create index if not exists ws_pages_scope_idx on public.ws_pages (scope, parent_id) where not archived;
 create index if not exists ws_pages_group_idx on public.ws_pages (group_id) where not archived;
 alter table public.ws_tasks add column if not exists meeting_id uuid references public.ws_pages (id) on delete set null;
@@ -591,6 +593,8 @@ create table if not exists public.ws_automations (
   created_at  timestamptz not null default clock_timestamp(),
   updated_at  timestamptz not null default clock_timestamp()
 );
+-- whose permissions the rule works with: the last person to save it
+alter table public.ws_automations add column if not exists run_as text;
 create index if not exists ws_automations_scope_idx on public.ws_automations (scope, target_id) where enabled;
 create table if not exists public.ws_automation_runs (
   id              uuid primary key default gen_random_uuid(),
@@ -1047,13 +1051,29 @@ begin
 end $$;
 
 drop function if exists public.ws_send(uuid, uuid, text, uuid, jsonb, boolean);
+-- a file is either in this group's own folder, a web link, or already forwarded into this group
+create or replace function public.ws_files_ok(p_group uuid, p_files jsonb) returns boolean
+language plpgsql stable security definer set search_path = public as $$
+declare f jsonb;
+begin
+  if jsonb_typeof(p_files) <> 'array' then return false; end if;
+  for f in select * from jsonb_array_elements(p_files) loop
+    if f ->> 'path' is null then
+      if coalesce(f ->> 'url', '') !~ '^https://' then return false; end if;
+    elsif f ->> 'path' ~ '(^|/)\.{1,2}(/|$)' or position('\' in f ->> 'path') > 0 or coalesce(f ->> 'url', 'https://') !~ '^https://' then return false;
+    elsif not (f ->> 'path' like p_group::text || '/%'
+      or exists (select 1 from ws_forwarded_files ff where ff.file_path = f ->> 'path' and ff.target_group = p_group)) then return false;
+    end if;
+  end loop;
+  return true;
+end $$;
 create or replace function public.ws_send(
   p_id uuid, p_group uuid, p_body text,
   p_parent uuid default null, p_files jsonb default '[]', p_urgent boolean default false,
   p_reply_to uuid default null, p_poll jsonb default null, p_forward jsonb default null
 ) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare me text := ws_me(); g ws_groups; m ws_messages; mem text[]; al text[]; f jsonb; j jsonb;
+declare me text := ws_me(); g ws_groups; m ws_messages; mem text[]; al text[]; j jsonb;
   v_poll jsonb := null; v_q text; v_opts jsonb := '[]'::jsonb; v_opt jsonb; v_idx int := 0; v_plain_extra text := '';
 begin
   if not ws_in(p_group) then raise exception 'You are not in this group'; end if;
@@ -1094,14 +1114,9 @@ begin
   p_files := coalesce(p_files, '[]');
   if p_body = '' and p_files = '[]' and v_poll is null then raise exception 'Write something first'; end if;
   if jsonb_typeof(p_files) <> 'array' or jsonb_array_length(p_files) > 20 then raise exception 'Up to 20 files in one message'; end if;
-  for f in select * from jsonb_array_elements(p_files) loop
-    -- a file is either in this group's own folder, a web link, or forwarded into this group
-    if not (
-      coalesce(f ->> 'path', '') like p_group::text || '/%'
-      or (f ->> 'path' is null and f ->> 'url' ~ '^https://')
-      or (p_forward is not null and exists (select 1 from ws_forwarded_files ff where ff.file_path = f ->> 'path' and ff.target_group = p_group))
-    ) then raise exception 'That file could not be added'; end if;
-  end loop;
+  if not ws_files_ok(p_group, p_files) then raise exception 'That file could not be added'; end if;
+  -- "forwarded from" is only ever filled in by ws_message_forward, so nobody can put words in someone's mouth
+  if current_setting('app.ws_forward', true) is distinct from p_group::text then p_forward := null; end if;
 
   mem := ws_members_of(p_group);
   insert into ws_messages (id, group_id, parent_id, author, body, files, urgent, mentions, everyone, plain, reply_to, poll, forward_meta)
@@ -1209,7 +1224,7 @@ end $$;
 
 create or replace function public.ws_message_forward(p_message uuid, p_to_group uuid, p_note text default '') returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare me text := ws_me(); src ws_messages; sg ws_groups; tg ws_groups; f jsonb; v_body text; v_fwd jsonb;
+declare j jsonb; me text := ws_me(); src ws_messages; sg ws_groups; tg ws_groups; f jsonb; v_body text; v_fwd jsonb;
 begin
   select * into src from ws_messages where id = p_message and kind = 'message' and not deleted;
   if not found or not ws_in(src.group_id) then raise exception 'Message not found'; end if;
@@ -1219,6 +1234,7 @@ begin
   if tg.closed_at is not null then raise exception 'That project is closed'; end if;
   for f in select * from jsonb_array_elements(coalesce(src.files, '[]'::jsonb)) loop
     if f ? 'path' and coalesce(f ->> 'path', '') <> '' then
+      if not ws_files_ok(src.group_id, jsonb_build_array(f)) then raise exception 'That file could not be added'; end if;
       insert into ws_forwarded_files (file_path, target_group) values (f ->> 'path', p_to_group) on conflict do nothing;
     end if;
   end loop;
@@ -1234,7 +1250,10 @@ begin
     'src_g', src.group_id,
     'at', src.created_at
   );
-  return ws_send(gen_random_uuid(), p_to_group, v_body, null, coalesce(src.files, '[]'::jsonb), false, null, null, v_fwd);
+  perform set_config('app.ws_forward', p_to_group::text, true);
+  j := ws_send(gen_random_uuid(), p_to_group, v_body, null, coalesce(src.files, '[]'::jsonb), false, null, null, v_fwd);
+  perform set_config('app.ws_forward', '', true);
+  return j;
 end $$;
 
 create or replace function public.ws_message_save(p_message uuid, p_save boolean default true, p_note text default '') returns jsonb
@@ -1275,6 +1294,10 @@ begin
   select * into g from ws_groups where id = sm.group_id;
   if not found or g.closed_at is not null then return null; end if;
   mem := ws_members_of(sm.group_id);
+  -- they may have left the group since they wrote it
+  if not (sm.author = any (mem)) or not ws_files_ok(sm.group_id, coalesce(sm.files, '[]'::jsonb)) then return null; end if;
+  if sm.reply_to is not null and not exists (select 1 from ws_messages where id = sm.reply_to and group_id = sm.group_id) then sm.reply_to := null; end if;
+  if sm.parent_id is not null and not exists (select 1 from ws_messages where id = sm.parent_id and group_id = sm.group_id) then return null; end if;
   insert into ws_messages (id, group_id, parent_id, reply_to, author, body, files, urgent, mentions, everyone, plain)
   values (v_id, sm.group_id, sm.parent_id, sm.reply_to, sm.author, sm.body, coalesce(sm.files, '[]'::jsonb), sm.urgent,
     (select coalesce(array_agg(distinct x[1]), '{}') from regexp_matches(sm.body, '@\[([^\]\s]+)\]', 'g') x where x[1] = any (mem) and x[1] <> sm.author),
@@ -1310,6 +1333,16 @@ begin
   p_body := trim(both E' \n\t' from coalesce(p_body, ''));
   p_files := coalesce(p_files, '[]'::jsonb);
   if p_body = '' and p_files = '[]'::jsonb then raise exception 'Write something first'; end if;
+  if length(p_body) > 8000 then raise exception 'That message is too long'; end if;
+  -- the same checks as sending it now
+  if jsonb_typeof(p_files) <> 'array' or jsonb_array_length(p_files) > 20 then raise exception 'Up to 20 files in one message'; end if;
+  if not ws_files_ok(p_group, p_files) then raise exception 'That file could not be added'; end if;
+  if exists (select 1 from ws_members where group_id = p_group and email = me and role is null) and g.auto is null and g.kind <> 'dm' then
+    raise exception 'Choose your role in this group first'; end if;
+  if p_parent is not null and not exists (select 1 from ws_messages where id = p_parent and group_id = p_group and parent_id is null and kind = 'message') then
+    raise exception 'That thread is not in this group'; end if;
+  if p_reply_to is not null and not exists (select 1 from ws_messages where id = p_reply_to and group_id = p_group and not deleted) then
+    raise exception 'That message is not in this chat'; end if;
   if p_send_at is null or p_send_at < now() - interval '1 minute' then raise exception 'Pick a future time to schedule'; end if;
   insert into ws_scheduled_messages (group_id, parent_id, reply_to, author, body, files, urgent, send_at)
   values (p_group, p_parent, p_reply_to, me, p_body, p_files, coalesce(p_urgent, false), p_send_at)
@@ -1357,7 +1390,7 @@ declare me text := ws_me(); b ws_chat_bookmarks; v_title text := left(trim(coale
 begin
   if not ws_in(p_group) then raise exception 'You are not in this group'; end if;
   if v_title = '' then raise exception 'Add a title for this bookmark'; end if;
-  if not (v_url ~ '^https?://' or v_url ~ '^/') then raise exception 'Use a valid https:// link'; end if;
+  if not (v_url ~ '^https?://' or v_url ~ '^/([^/\\]|$)') then raise exception 'Use a valid https:// link'; end if;
   insert into ws_chat_bookmarks (group_id, title, url, kind, created_by)
   values (p_group, v_title, v_url, coalesce(nullif(trim(p_kind), ''), 'link'), me)
   returning * into b;
@@ -2079,15 +2112,16 @@ begin
     v_html := v_html || '<h2>Transcript</h2><pre>' || replace(replace(replace(trim(p_transcript), '&', '&amp;'), '<', '&lt;'), '>', '&gt;') || '</pre>';
   end if;
 
-  insert into ws_pages (scope, group_id, title, icon, content_html, plain, meeting_date, attendees, created_by, updated_by)
+  insert into ws_pages (scope, group_id, chat_id, title, icon, content_html, plain, meeting_date, attendees, created_by, updated_by)
   values (
-    'meetings',
+    'meeting',
     case when g.kind = 'project' then g.id else null end,
+    g.id,
     v_title, '📝', v_html,
     ws_plain(v_title || ' ' || coalesce(p_notes, '') || ' ' || coalesce(p_transcript, '')),
     ws_today(), v_att, me, me
   ) returning * into pg;
-  perform ws_tell(ws_everyone(), 'page', ws_page_meta(pg));
+  perform ws_tell(ws_page_watchers(pg), 'page', ws_page_meta(pg));
 
   if g.kind <> 'holler' then
     v_msg := '📝 **Meeting notes saved:** [' || v_title || '](/team?view=workspace&v=docs&pg=' || pg.id::text || ')';
@@ -2260,7 +2294,15 @@ begin
   where id = p_id returning * into r;
 
   v_j := ws_scheduled_holler_json(r);
-  perform ws_tell(ws_everyone(), 'scheduled_holler', v_j);
+  if r.open_to_team then v_targets := ws_everyone();
+  else
+    select coalesce(array_agg(distinct e), '{}') into v_targets
+      from unnest(array[r.created_by] || coalesce(r.invitees, '{}') || ws_members_of(r.group_id) || ws_admins()) e
+      where exists (select 1 from ws_team t where t.email = e);
+    -- it leaves the list of anyone who could see it before
+    perform ws_tell(array(select e from unnest(ws_everyone()) e where not (e = any (v_targets))), 'scheduled_holler', jsonb_build_object('id', r.id, 'cancelled', true));
+  end if;
+  perform ws_tell(v_targets, 'scheduled_holler', v_j);
   return v_j;
 end $$;
 
@@ -2283,22 +2325,23 @@ declare me text := ws_me();
   g ws_groups;
   v_code text := lower(trim(coalesce(p_code, '')));
 begin
-  select * into h from ws_scheduled_hollers where code = v_code and not cancelled;
+  select * into h from ws_scheduled_hollers where code = v_code and not cancelled for update;
   if not found then raise exception 'That Holler link was cancelled or does not exist'; end if;
   if not (h.open_to_team or h.created_by = me or me = any(coalesce(h.invitees, '{}')) or is_team_admin()) then
     raise exception 'You are not invited to this Holler';
   end if;
-  if h.group_id is null then
+  select * into g from ws_groups where id = h.group_id;
+  -- being in a group's chat opens its messages and files, so a call that people outside the group can join
+  -- gets a room of its own. Nobody is ever added to a project, team or direct chat by a call link.
+  if g.id is null or (g.kind <> 'holler' and (not ws_in(g.id, me)
+      or exists (select 1 from unnest(h.invitees) e where not (e = any (ws_members_of(g.id))))
+      or (h.open_to_team and exists (select 1 from ws_team t where not (t.email = any (ws_members_of(g.id))))))) then
     insert into ws_groups (kind, name, created_by) values ('holler', left(h.title, 60), h.created_by) returning * into g;
     update ws_scheduled_hollers set group_id = g.id where id = h.id returning * into h;
-  else
-    select * into g from ws_groups where id = h.group_id;
-    if not found then
-      insert into ws_groups (kind, name, created_by) values ('holler', left(h.title, 60), h.created_by) returning * into g;
-      update ws_scheduled_hollers set group_id = g.id where id = h.id returning * into h;
-    end if;
   end if;
-  insert into ws_members (group_id, email, added_by, opened) values (g.id, me, h.created_by, true) on conflict do nothing;
+  if g.kind = 'holler' then
+    insert into ws_members (group_id, email, added_by, opened) values (g.id, me, h.created_by, true) on conflict do nothing;
+  end if;
   return jsonb_build_object('holler', ws_scheduled_holler_json(h), 'group', ws_group_json(g, me));
 end $$;
 
@@ -2335,7 +2378,8 @@ begin
     ) order by i.provider), '[]') from ws_integrations i where i.email = me),
     'workspace', (select coalesce(jsonb_agg(jsonb_build_object(
       'id', i.id, 'provider', i.provider, 'status', i.status,
-      'account_label', i.account_label, 'config', i.config,
+      -- the address works like a password, so only admins see it
+      'account_label', i.account_label, 'config', case when is_team_admin() then i.config else i.config - 'url' end,
       'connected_at', i.connected_at, 'updated_at', i.updated_at
     ) order by i.provider), '[]') from ws_integrations i where i.email = 'workspace')
   );
@@ -2938,6 +2982,11 @@ $$;
 create or replace function public.ws_page_ok(p public.ws_pages, p_email text default null) returns boolean
 language sql stable security definer set search_path = public as $$
   select ws_ok() and case
+    when p.chat_id is not null then ws_in(p.chat_id, coalesce(p_email, public.current_email())) or p.created_by = coalesce(p_email, public.current_email())
+      or coalesce(p_email, public.current_email()) = any (p.attendees) or (p.group_id is not null and ws_can_all_tasks(coalesce(p_email, public.current_email())))
+    -- notes saved from a call before chat_id existed: the people who were in it
+    when p.scope = 'meetings' then p.created_by = coalesce(p_email, public.current_email()) or coalesce(p_email, public.current_email()) = any (p.attendees)
+      or (p.group_id is not null and (ws_in(p.group_id, coalesce(p_email, public.current_email())) or ws_can_all_tasks(coalesce(p_email, public.current_email()))))
     when p.scope = 'private' then p.created_by = coalesce(p_email, public.current_email()) and ws_has_space('shared', coalesce(p_email, public.current_email()))
     when p.scope = 'project' and p.group_id is not null then ws_in(p.group_id, coalesce(p_email, public.current_email())) or ws_can_all_tasks(coalesce(p_email, public.current_email()))
     when p.scope = 'meeting' and p.group_id is not null then ws_has_space('meetings', coalesce(p_email, public.current_email())) or ws_in(p.group_id, coalesce(p_email, public.current_email()))
@@ -2954,6 +3003,9 @@ $$;
 create or replace function public.ws_page_watchers(p public.ws_pages) returns text[]
 language sql stable security definer set search_path = public as $$
   select case
+    when p.chat_id is not null or p.scope = 'meetings' then (select coalesce(array_agg(distinct e), '{}')
+      from unnest(array[p.created_by] || p.attendees || ws_members_of(coalesce(p.chat_id, p.group_id)) || case when p.group_id is not null then ws_all_tasks_users() else '{}' end) e
+      where exists (select 1 from ws_team x where x.email = e))
     when p.scope = 'private' then array[p.created_by]
     when p.scope = 'project' and p.group_id is not null then (select coalesce(array_agg(distinct e), '{}') from unnest(ws_members_of(p.group_id) || ws_all_tasks_users()) e where exists (select 1 from ws_team x where x.email = e))
     when ws_scope_space(p.scope) is not null then (select coalesce(array_agg(t.email), '{}') from ws_team t where ws_has_space(ws_scope_space(p.scope), t.email))
@@ -3078,10 +3130,12 @@ begin
     if not found or not ws_page_ok(had, me) then raise exception 'That page is not here any more'; end if;
   end if;
   v_scope := coalesce(nullif(trim(coalesce(p ->> 'scope', '')), ''), had.scope, 'playbook');
-  if v_scope not in ('hq','project','meeting','private') and not exists (select 1 from ws_spaces where doc_scope = v_scope) then
+  if v_scope not in ('hq','project','meeting','private') and not exists (select 1 from ws_spaces where doc_scope = v_scope)
+     and v_scope is distinct from had.scope then
     raise exception 'Choose a valid page scope';
   end if;
-  if ws_scope_space(v_scope) is not null and not ws_has_space(ws_scope_space(v_scope), me) then
+  -- someone who can already open the page may change it without moving it to another space
+  if v_scope is distinct from had.scope and ws_scope_space(v_scope) is not null and not ws_has_space(ws_scope_space(v_scope), me) then
     if not (v_scope = 'meeting' and nullif(p ->> 'g', '') is not null and ws_in((p ->> 'g')::uuid, me)) then
       raise exception 'You do not have access to this space. Request access from Vernacular HQ.';
     end if;
@@ -4509,7 +4563,16 @@ declare v_depth int := coalesce(nullif(current_setting('app.ws_auto_depth', true
   m ws_messages; tk ws_tasks; dbp ws_pages; nr ws_pages; tc ws_task_comments; pc ws_page_comments;
   v_who text[]; v_t_title text; v_t_desc text; v_t_pri text; v_t_st text; v_t_g uuid; v_due date; v_target_db uuid; v_props jsonb;
   v_err text;
+  -- the rule may only reach what the person who saved it could reach, whoever sets it off
+  v_owner text := coalesce(p_rule.run_as, p_rule.created_by);
 begin
+  if not exists (select 1 from ws_team where email = v_owner) then
+    return jsonb_build_object('status', 'skipped', 'reason', 'owner_left');
+  end if;
+  if (p_rule.scope = 'tasks' and not ws_can_all_tasks(v_owner)) or (p_rule.scope = 'database'
+      and not exists (select 1 from ws_pages d where d.id = p_rule.target_id and not d.archived and v_owner = any (ws_page_watchers(d)))) then
+    return jsonb_build_object('status', 'skipped', 'reason', 'owner_lost_access');
+  end if;
   if v_depth >= 2 then
     return jsonb_build_object('status', 'skipped', 'reason', 'recursion_limit');
   end if;
@@ -4603,9 +4666,13 @@ begin
         end if;
         if p_dry then
           v_steps := v_steps || jsonb_build_array('Would post to chat: ' || left(v_msg, 120));
+        elsif v_gid is not null and not exists (select 1 from ws_groups g where g.id = v_gid and g.closed_at is null
+            and (v_owner = any (ws_members_of(v_gid)) or (g.kind = 'project' and ws_can_all_tasks(v_owner)))) then
+          v_steps := v_steps || jsonb_build_array('Not posted: the owner of this automation is not in that chat');
         elsif v_gid is not null and trim(v_msg) <> '' then
+          -- signed by the owner, not by whoever happened to set it off
           insert into ws_messages (group_id, author, kind, body, plain)
-          values (v_gid, coalesce(nullif(p_actor, ''), p_rule.created_by), 'message', left(v_msg, 4000), ws_plain(v_msg))
+          values (v_gid, v_owner, 'message', left(v_msg, 4000), ws_plain(v_msg))
           returning * into m;
           perform ws_tell(ws_members_of(v_gid), 'message', ws_message_json(m));
           v_steps := v_steps || jsonb_build_array('Posted in chat');
@@ -4633,6 +4700,8 @@ begin
         if cardinality(v_who) = 0 and nullif(p_actor, '') is not null then v_who := array[p_actor]; end if;
         if p_dry then
           v_steps := v_steps || jsonb_build_array('Would create task "' || v_t_title || '"');
+        elsif v_t_g is not null and not (v_owner = any (ws_members_of(v_t_g))) and not ws_can_all_tasks(v_owner) then
+          v_steps := v_steps || jsonb_build_array('No task added: the owner of this automation is not in that project');
         else
           insert into ws_tasks (group_id, title, description, status, priority, due_date, responsible, plain, created_by, updated_by)
           values (v_t_g, v_t_title, v_t_desc, v_t_st, v_t_pri, v_due, v_who, ws_plain(v_t_title || ' ' || v_t_desc), coalesce(nullif(p_actor, ''), p_rule.created_by), coalesce(nullif(p_actor, ''), p_rule.created_by))
@@ -4665,7 +4734,7 @@ begin
           v_steps := v_steps || jsonb_build_array('Would create database row "' || v_t_title || '"');
         elsif v_target_db is not null then
           select * into dbp from ws_pages where id = v_target_db and kind = 'database' and not archived;
-          if found then
+          if found and v_owner = any (ws_page_watchers(dbp)) then
             v_props := '{}'::jsonb;
             if jsonb_typeof(act -> 'props') = 'object' then
               select coalesce(jsonb_object_agg(k, to_jsonb(ws_auto_token(v, p_ctx))), '{}'::jsonb) into v_props
@@ -4686,7 +4755,7 @@ begin
         if p_dry then
           v_steps := v_steps || jsonb_build_array('Would add comment: ' || left(v_msg, 120));
         elsif p_rule.scope = 'tasks' then
-          insert into ws_task_comments (task_id, author, body) values (v_item_id, coalesce(nullif(p_actor, ''), p_rule.created_by), left(v_msg, 4000)) returning * into tc;
+          insert into ws_task_comments (task_id, author, body) values (v_item_id, v_owner, left(v_msg, 4000)) returning * into tc;
           select * into tk from ws_tasks where id = v_item_id;
           if found then
             perform ws_tell(ws_task_watchers(tk), 'task_comment', jsonb_build_object('id', tc.id, 'task', tk.id, 'u', tc.author, 'x', tc.body, 'at', tc.created_at));
@@ -4694,7 +4763,7 @@ begin
           end if;
           v_steps := v_steps || jsonb_build_array('Added task comment');
         elsif p_rule.scope = 'database' then
-          insert into ws_page_comments (page_id, author, body) values (v_item_id, coalesce(nullif(p_actor, ''), p_rule.created_by), left(v_msg, 4000)) returning * into pc;
+          insert into ws_page_comments (page_id, author, body) values (v_item_id, v_owner, left(v_msg, 4000)) returning * into pc;
           select * into nr from ws_pages where id = v_item_id;
           if found then
             perform ws_tell(ws_page_watchers(nr), 'page_comment', jsonb_build_object('id', pc.id, 'page', nr.id, 'u', pc.author, 'x', pc.body, 'at', pc.created_at));
@@ -4776,10 +4845,11 @@ begin
   if p_id is not null then
     select * into had from ws_automations where id = p_id;
     if not found then raise exception 'Automation not found'; end if;
+    if not ws_auto_can(had.scope, had.target_id, me) then raise exception 'You do not have permission to edit this automation'; end if;
   end if;
-  v_scope := coalesce(nullif(trim(coalesce(p ->> 'scope', '')), ''), had.scope, 'tasks');
+  v_scope := coalesce(had.scope, nullif(trim(coalesce(p ->> 'scope', '')), ''), 'tasks');
   if v_scope not in ('tasks','database') then raise exception 'Invalid automation scope'; end if;
-  v_target := case when p ? 'target_id' then nullif(p ->> 'target_id', '')::uuid else had.target_id end;
+  v_target := case when p_id is null then nullif(p ->> 'target_id', '')::uuid else had.target_id end;
   if v_scope = 'tasks' then v_target := null; end if;
   if not ws_auto_can(v_scope, v_target, me) then raise exception 'You do not have permission to edit automations here'; end if;
   v_name := trim(coalesce(p ->> 'name', had.name, ''));
@@ -4790,10 +4860,10 @@ begin
   v_cond := case when p ? 'conditions' and jsonb_typeof(p -> 'conditions') = 'object' then p -> 'conditions' else coalesce(had.conditions, '{"match":"all","rules":[]}'::jsonb) end;
   v_acts := case when p ? 'actions' and jsonb_typeof(p -> 'actions') = 'array' then p -> 'actions' else coalesce(had.actions, '[]'::jsonb) end;
   if p_id is null then
-    insert into ws_automations (scope, target_id, name, enabled, trigger_cfg, conditions, actions, created_by)
-    values (v_scope, v_target, v_name, v_en, v_trig, v_cond, v_acts, me) returning * into a;
+    insert into ws_automations (scope, target_id, name, enabled, trigger_cfg, conditions, actions, created_by, run_as)
+    values (v_scope, v_target, v_name, v_en, v_trig, v_cond, v_acts, me, me) returning * into a;
   else
-    update ws_automations set name = v_name, enabled = v_en, trigger_cfg = v_trig, conditions = v_cond, actions = v_acts, updated_at = clock_timestamp()
+    update ws_automations set name = v_name, enabled = v_en, trigger_cfg = v_trig, conditions = v_cond, actions = v_acts, run_as = me, updated_at = clock_timestamp()
     where id = p_id returning * into a;
   end if;
   return ws_auto_json(a);
@@ -4847,6 +4917,11 @@ begin
 end $$;
 
 -- ── Every minute ────────────────────────────────────────────────────────────────────────────
+-- settings typed by people, read without ever stopping the clock
+create or replace function public.ws_safe_int(p text, p_or int) returns int
+language sql immutable as $$ select case when p ~ '^-?[0-9]{1,6}$' then p::int else p_or end $$;
+create or replace function public.ws_safe_date(p text) returns date
+language plpgsql stable set search_path = public as $$ begin return nullif(p, '')::date; exception when others then return null; end $$;
 create or replace function public.ws_tick() returns void
 language plpgsql security definer set search_path = public as $$
 declare t timestamp := now() at time zone 'Africa/Lagos'; p ws_people; r ws_reach; d date; h uuid; x record; rr ws_task_rules; nt ws_tasks; rem record; au ws_automations; dow int := extract(isodow from (now() at time zone 'Africa/Lagos')::date)::int; hr int := extract(hour from (now() at time zone 'Africa/Lagos'))::int; dr ws_pages; sm ws_scheduled_messages;
@@ -4904,33 +4979,39 @@ begin
   -- expressive scheduled & due-date-arrives automations (Lagos WAT time)
   for au in select * from ws_automations where enabled
       and coalesce(trigger_cfg ->> 'type', '') in ('schedule','due_arrives')
-      and coalesce(nullif(trigger_cfg ->> 'hour_lagos', '')::int, 9) = hr
+      and ws_safe_int(trigger_cfg ->> 'hour_lagos', 9) = hr
       and (last_run_at is null or (last_run_at at time zone 'Africa/Lagos')::date < t::date) loop
+    begin
     if (au.trigger_cfg ->> 'type') = 'schedule' then
       if (au.trigger_cfg ->> 'cadence') = 'daily'
         or ((au.trigger_cfg ->> 'cadence') = 'weekdays' and dow between 1 and 5)
         or ((au.trigger_cfg ->> 'cadence') = 'mon_sat' and dow between 1 and 6)
-        or ((au.trigger_cfg ->> 'cadence') = 'weekly' and exists (select 1 from jsonb_array_elements_text(coalesce(au.trigger_cfg -> 'days', '[]'::jsonb)) d_el where d_el::int = dow))
-        or ((au.trigger_cfg ->> 'cadence') = 'monthly' and extract(day from t::date)::int = coalesce(nullif(au.trigger_cfg ->> 'day_of_month', '')::int, 1)) then
+        or ((au.trigger_cfg ->> 'cadence') = 'weekly' and exists (select 1 from jsonb_array_elements_text(coalesce(au.trigger_cfg -> 'days', '[]'::jsonb)) d_el where ws_safe_int(d_el, 0) = dow))
+        or ((au.trigger_cfg ->> 'cadence') = 'monthly' and extract(day from t::date)::int = ws_safe_int(au.trigger_cfg ->> 'day_of_month', 1)) then
         perform ws_auto_exec(au, jsonb_build_object('item', jsonb_build_object('title', au.name), 'actor', au.created_by, 'trigger_label', 'Scheduled · ' || to_char(t, 'Dy HH24:MI')), au.created_by, false);
       end if;
     elsif (au.trigger_cfg ->> 'type') = 'due_arrives' then
       if au.scope = 'tasks' then
         for nt in select * from ws_tasks where not archived and status <> 'done' and due_date is not null
             and ((coalesce((au.trigger_cfg ->> 'overdue')::boolean, false) and due_date < t::date)
-              or (not coalesce((au.trigger_cfg ->> 'overdue')::boolean, false) and due_date = t::date + coalesce(nullif(au.trigger_cfg ->> 'offset_days', '')::int, 0))) loop
+              or (not coalesce((au.trigger_cfg ->> 'overdue')::boolean, false) and due_date = t::date + ws_safe_int(au.trigger_cfg ->> 'offset_days', 0))) loop
           perform ws_auto_exec(au, jsonb_build_object('item', ws_task_json(nt), 'actor', au.created_by, 'trigger_label', 'Due date · ' || nt.title), au.created_by, false);
         end loop;
         update ws_automations set last_run_at = clock_timestamp() where id = au.id;
       elsif au.scope = 'database' and au.target_id is not null then
         for dr in select * from ws_pages where parent_id = au.target_id and not archived
             and nullif(db_props ->> coalesce(au.trigger_cfg ->> 'field', 'date'), '') is not null
-            and (db_props ->> coalesce(au.trigger_cfg ->> 'field', 'date'))::date = t::date + coalesce(nullif(au.trigger_cfg ->> 'offset_days', '')::int, 0) loop
+            and ws_safe_date(db_props ->> coalesce(au.trigger_cfg ->> 'field', 'date')) = t::date + ws_safe_int(au.trigger_cfg ->> 'offset_days', 0) loop
           perform ws_auto_exec(au, jsonb_build_object('item', ws_db_row_json(dr), 'actor', au.created_by, 'trigger_label', 'Date arrived · ' || dr.title), au.created_by, false);
         end loop;
         update ws_automations set last_run_at = clock_timestamp() where id = au.id;
       end if;
     end if;
+    exception when others then
+      update ws_automations set last_run_at = clock_timestamp() where id = au.id;  -- tries again tomorrow
+      insert into ws_automation_runs (automation_id, scope, target_id, automation_name, status, trigger_label, summary, details)
+      values (au.id, au.scope, au.target_id, au.name, 'error', 'Scheduled', left(sqlerrm, 400), jsonb_build_array(sqlerrm));
+    end;
   end loop;
   -- fire scheduled due-date, @comment & chat message reminders (Workspace realtime + Push + Email)
   for rem in select rm.*,
@@ -4970,7 +5051,12 @@ begin
   if exists (select 1 from ws_reminder_mail_waiting) then perform ws_job('{"job":"reminder_mail"}'); end if;
   -- deliver due scheduled chat messages
   for sm in select * from ws_scheduled_messages where sent_at is null and not cancelled and send_at <= now() order by send_at asc limit 30 loop
-    perform ws_deliver_scheduled_message(sm);
+    begin
+      perform ws_deliver_scheduled_message(sm);
+    exception when others then
+      update ws_scheduled_messages set cancelled = true where id = sm.id;
+      raise warning 'Scheduled message % could not be sent: %', sm.id, sqlerrm;
+    end;
   end loop;
   if exists (select 1 from ws_mention_mail_waiting) then perform ws_job('{"job":"mention_mail"}'); end if;
   delete from ws_holler_rings where emailed_at is null and created_at < now() - interval '30 minutes';

@@ -1,7 +1,7 @@
 // Airtable + Notion + Linear-grade Tasks, Office Desks, Subtasks, Accountability, and Automations.
 // Follows Vernacular DESIGN.md (Studio Dark header, flat white sheet grid, 1.5px black header rule,
 // geometric status squares, origin-aware Base UI popovers, right-hand overlay Side Peek).
-import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Av, Faces, Icon, Rich, Steps, Time, WsIllo, addDays, cx, dayName, iso, useStore } from './kit.jsx';
 import { HoldButton, useSlideIndicator } from '../BrandArt.jsx';
 import { Nav } from './nav.js';
@@ -736,6 +736,17 @@ export function TaskPeek({ id, onOpen, onClose }) {
   const [showLog, setShowLog] = useState(false);
   const [busySub, setBusySub] = useState(false);
   const [hlCommentsOpen, setHlCommentsOpen] = useState(false);
+  const titleBox = useRef(null);
+  // a long title wraps and the box grows with it, also when the panel changes width
+  useLayoutEffect(() => {
+    const el = titleBox.current;
+    if (!el) return undefined;
+    const fit = () => { el.style.height = 'auto'; el.style.height = `${el.scrollHeight}px`; };
+    fit();
+    const ro = new ResizeObserver(() => requestAnimationFrame(fit));
+    ro.observe(el.parentElement);
+    return () => ro.disconnect();
+  }, [title, full, !t]);
 
   useEffect(() => { s.loadTaskDetail(id); s.loadInlineComments('task', id); }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (t) { setTitle(t.title); setDesc(t.desc || ''); } }, [t?.id, t?.title, t?.desc]);
@@ -815,14 +826,16 @@ export function TaskPeek({ id, onOpen, onClose }) {
         </header>
 
         <div className="vt-peek-body">
-          <input
+          <textarea
+            ref={titleBox}
+            rows={1}
             className="vt-peek-title"
             value={title}
             maxLength={200}
             aria-label="Task title"
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => setTitle(e.target.value.replace(/\s*\n\s*/g, ' '))}
             onBlur={saveTitle}
-            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }}
           />
 
           {/* Accountability chips */}

@@ -108,7 +108,7 @@ export function block(b, ids) {
     case 'faq': return items.length ? `<div class="ni-faq">${items.map((i) => `<details><summary>${inline(i.q)}<span aria-hidden="true">+</span></summary>${paras(i.a)}</details>`).join('')}</div>` : '';
     case 'image': {
       if (!b.src) return '';
-      return `<figure class="ni-fig${b.wide ? ' wide' : ''}"><img src="${esc(b.src)}" alt="${esc(b.alt)}" loading="lazy"${b.w ? ` width="${b.w}" height="${b.h}"` : ''}>${b.caption ? `<figcaption>${inline(b.caption)}</figcaption>` : ''}</figure>`;
+      return `<figure class="ni-fig${b.wide ? ' wide' : ''}"><img src="${esc(b.src)}" alt="${esc(b.alt)}" loading="lazy"${Number(b.w) > 0 && Number(b.h) > 0 ? ` width="${Number(b.w)}" height="${Number(b.h)}"` : ''}>${b.caption ? `<figcaption>${inline(b.caption)}</figcaption>` : ''}</figure>`;
     }
     case 'end': {
       const href = safeHref(b.link);

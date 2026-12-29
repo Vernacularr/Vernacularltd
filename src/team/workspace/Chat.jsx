@@ -185,7 +185,7 @@ function ChatUnfurl({ x }) {
       } else if (pg && !seen.has(`pg:${pg}`)) {
         seen.add(`pg:${pg}`);
         const doc = (s.pages || []).find((k) => k.id === pg);
-        if (doc) out.push({ kind: 'doc', id: pg, title: doc.title || 'Untitled', meta: doc.scope === 'meetings' ? 'Meeting Notes' : 'Playbook & Docs', onClick: () => nav.go(doc.group_id ? { v: 'projects', pr: doc.group_id, tab: 'docs', pg } : { v: 'docs', pg }) });
+        if (doc) out.push({ kind: 'doc', id: pg, title: doc.title || 'Untitled', meta: doc.scope === 'meeting' || doc.scope === 'meetings' ? 'Meeting Notes' : 'Playbook & Docs', onClick: () => nav.go(doc.group_id ? { v: 'projects', pr: doc.group_id, tab: 'docs', pg } : { v: 'docs', pg }) });
       } else if (gl && !seen.has(`gl:${gl}`)) {
         seen.add(`gl:${gl}`);
         const g = (s.goals || []).find((k) => k.id === gl);
