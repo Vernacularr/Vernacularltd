@@ -89,35 +89,71 @@ export function add(api, group, file, extra, changed) {
   };
   x.retry = go;
   x.drop = () => { x.gone = true; URL.revokeObjectURL(x.url); if (x.done) api.remove([x.file.path, x.file.thumb].filter(Boolean)); else x.job?.stop(); };
-  go();
+  x.ready = go();
   return x;
 }
 
-// ── voice notes ──
-export async function record(tick) {
+// ── voice notes with real-time level waveform & pause/resume ──
+export async function record(tick, onLevel) {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   // a kind both iPhones and computers can play, where the browser has it
   const type = ['audio/mp4;codecs=mp4a.40.2', 'audio/webm;codecs=opus', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t));
-  const rec = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 48000 } : undefined), got = [], loud = [], from = Date.now();
-  const ctx = new AudioContext(), a = ctx.createAnalyser(); a.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(a); ctx.resume?.().catch(() => {});
+  const rec = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 48000 } : undefined);
+  const got = [], loud = [];
+  let elapsedMs = 0, segmentStart = Date.now(), paused = false;
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const a = ctx.createAnalyser();
+  a.fftSize = 512;
+  a.smoothingTimeConstant = 0.65;
+  ctx.createMediaStreamSource(stream).connect(a);
+  ctx.resume?.().catch(() => {});
   const buf = new Float32Array(a.fftSize);
   const t = setInterval(() => {
-    a.getFloatTimeDomainData(buf); loud.push(Math.sqrt(buf.reduce((s, v) => s + v * v, 0) / buf.length));
-    const s = (Date.now() - from) / 1000; tick(s); if (s > 600) rec.state === 'recording' && rec.stop();
-  }, 100);
+    if (paused) return;
+    a.getFloatTimeDomainData(buf);
+    const rms = Math.sqrt(buf.reduce((sum, v) => sum + v * v, 0) / buf.length);
+    loud.push(rms);
+    const level = Math.max(0.06, Math.min(1, Math.pow(rms * 5.6, 0.72)));
+    onLevel?.(level);
+    const s = (elapsedMs + (Date.now() - segmentStart)) / 1000;
+    tick(s);
+    if (s > 600 && rec.state === 'recording') rec.stop();
+  }, 55);
   rec.ondataavailable = (e) => e.data.size && got.push(e.data);
-  const ended = new Promise((r) => { rec.onstop = r; }); rec.start(1000);
-  return async (keep) => {
-    const dur = Math.max(1, Math.round((Date.now() - from) / 1000));
+  const ended = new Promise((r) => { rec.onstop = r; });
+  rec.start(500);
+  const end = async (keep) => {
+    const dur = Math.max(1, Math.round((elapsedMs + (paused ? 0 : Date.now() - segmentStart)) / 1000));
     if (rec.state !== 'inactive') rec.stop();
     await ended; clearInterval(t); stream.getTracks().forEach((x) => x.stop()); ctx.close().catch(() => {});
     if (!keep) return null;
     // 42 bars that follow how loud it was
     const top = Math.max(0.01, ...loud), n = 42;
-    const peaks = Array.from({ length: n }, (_, i) => { const s = loud.slice(Math.floor(i * loud.length / n), Math.max(Math.floor(i * loud.length / n) + 1, Math.floor((i + 1) * loud.length / n))); return Math.max(3, Math.round(Math.max(0, ...s) / top * 22)); });
+    const peaks = Array.from({ length: n }, (_, i) => {
+      const start = Math.floor(i * loud.length / n);
+      const stop = Math.max(start + 1, Math.floor((i + 1) * loud.length / n));
+      const slice = loud.slice(start, stop);
+      return Math.max(3, Math.round(Math.max(0, ...slice) / top * 22));
+    });
     const mime = (rec.mimeType || type || 'audio/webm').split(';')[0];
     return { file: new File(got, `Voice note.${mime.endsWith('mp4') ? 'm4a' : 'webm'}`, { type: mime }), extra: { name: 'Voice note', voice: true, dur, peaks } };
   };
+  end.canPause = typeof rec.pause === 'function' && typeof rec.resume === 'function';
+  end.pause = () => {
+    if (rec.state !== 'recording') return false;
+    elapsedMs += Date.now() - segmentStart;
+    paused = true;
+    rec.pause();
+    return true;
+  };
+  end.resume = () => {
+    if (rec.state !== 'paused') return false;
+    segmentStart = Date.now();
+    paused = false;
+    rec.resume();
+    return true;
+  };
+  return end;
 }
 
 // only one thing plays at a time

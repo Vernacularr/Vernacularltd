@@ -24,7 +24,7 @@ function Video({ f }) {
   const url = useLink(f.path);
   return <video className="vid" src={url ? `${url}#t=0.1` : undefined} controls playsInline preload="metadata" aria-label={f.name} style={f.w ? { aspectRatio: `${f.w}/${f.h}`, width: f.h > f.w ? 'auto' : undefined } : undefined} />;
 }
-const Bars = ({ peaks }) => <svg viewBox="0 0 208 28" aria-hidden="true">{peaks.slice(0, 42).map((h, i) => <rect key={i} x={i * 5} y={14 - h / 2} width="3" height={h} fill="currentColor" />)}</svg>;
+const Bars = ({ peaks }) => <svg viewBox="0 0 208 28" aria-hidden="true">{peaks.slice(0, 42).map((h, i) => <rect key={i} x={i * 5} y={14 - h / 2} width="3" height={h} rx="1.5" fill="currentColor" />)}</svg>;
 const SPEEDS = [1, 1.5, 2];
 export function Sound({ f }) {
   const s = useStore();

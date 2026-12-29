@@ -200,7 +200,12 @@ export default function Composer({ g, parent = null, label, onSent, focus, reply
   const [link, setLink] = useState(null);
   const linkReq = useRef(0);
   const [bad, setBad] = useState('');
+  const WAVE_BARS = 44;
   const [rec, setRec] = useState(null);
+  const [recPaused, setRecPaused] = useState(false);
+  const [recSending, setRecSending] = useState(false);
+  const [recWave, setRecWave] = useState(() => Array(WAVE_BARS).fill(0.08));
+  const [recPeak, setRecPeak] = useState(0);
   const stop = useRef(null);
   const [at, setAt] = useState(null); // {q, i, custom}
   const [slash, setSlash] = useState(null); // {q, i}
@@ -353,18 +358,77 @@ export default function Composer({ g, parent = null, label, onSent, focus, reply
       item.file = linkCard(raw, '', meta) || base; item.done = true; item.part = 1; item.fetching = false; changed();
     });
   };
+  const resetRecUi = () => {
+    setRec(null);
+    setRecPaused(false);
+    setRecSending(false);
+    setRecWave(Array(WAVE_BARS).fill(0.08));
+    setRecPeak(0);
+  };
   const voice = async () => {
     try {
       setRec(0);
-      const end = await record((t) => alive.current && setRec(t));
+      setRecPaused(false);
+      setRecSending(false);
+      setRecWave(Array(WAVE_BARS).fill(0.08));
+      setRecPeak(0);
+      const end = await record(
+        (t) => alive.current && setRec(t),
+        (lvl) => {
+          if (!alive.current) return;
+          setRecPeak(lvl);
+          setRecWave((prev) => [...prev.slice(1), lvl]);
+        },
+      );
       if (!alive.current) { end(false); return; }
       stop.current = end;
-    } catch { setRec(null); s.say('Your microphone is blocked or not connected. Allow it in your browser, then try again.'); }
+    } catch { resetRecUi(); s.say('Your microphone is blocked or not connected. Allow it in your browser, then try again.'); }
   };
-  const endVoice = async (keep) => {
+  const togglePauseVoice = () => {
+    const end = stop.current;
+    if (!end?.canPause || recSending) return;
+    if (recPaused) {
+      if (end.resume()) setRecPaused(false);
+    } else if (end.pause()) {
+      setRecPaused(true);
+      setRecPeak(0);
+    }
+  };
+  const endVoice = async (keep, sendNow = false) => {
     const end = stop.current; if (!end) return; stop.current = null;
+    if (keep && sendNow) setRecSending(true);
     const v = await end(keep); if (!alive.current) return;
-    setRec(null); if (v) box.files.push(add(s.api, g.id, v.file, v.extra, changed)); redraw();
+    if (!keep || !v) { resetRecUi(); return; }
+    const item = add(s.api, g.id, v.file, v.extra, changed);
+    if (!sendNow) {
+      box.files.push(item);
+      resetRecUi();
+      redraw();
+      return;
+    }
+    await item.ready;
+    if (!alive.current) return;
+    if (!item.done || item.failed) {
+      box.files.push(item);
+      resetRecUi();
+      redraw();
+      s.say('Voice note attached — finish uploading before sending.');
+      return;
+    }
+    const files = [...box.files.map((x) => x.file), item.file];
+    const text = box.text;
+    const pendingRems = [...box.reminders];
+    const rTo = replyTo;
+    s.drafts[key] = { text: '', files: [], reminders: [] };
+    setUrgent(false); setBad(''); setAt(null); setSlash(null); setMenu(null);
+    onClearReply?.();
+    resetRecUi();
+    redraw(); onSent?.(); ta.current?.focus();
+    const saved = await s.send(g, text, { parent, files, urgent, replyTo: rTo });
+    if (saved?.id && pendingRems.length) {
+      for (const r of pendingRems) await s.remindMessage(saved.id, r.remind_at, r.recipients, r.label, r.note);
+      s.say(pendingRems.length === 1 ? `Reminder set · ${pendingRems[0].label}` : `${pendingRems.length} reminders set`);
+    }
   };
   const send = async (e) => {
     e?.preventDefault();
@@ -621,7 +685,47 @@ export default function Composer({ g, parent = null, label, onSent, focus, reply
             const pasted = (e.clipboardData.getData('text/plain') || '').trim();
             if (!box.text.trim() && pasted && !/\s/.test(pasted) && googlePreviewUrl(pasted)) { e.preventDefault(); attachGoogleLink(pasted); }
           }} />
-        {rec !== null && <div className="recb"><span className="dot" /><span>Recording</span><span className="num rt">{secs(rec)}</span><button type="button" className="btn" onClick={() => endVoice(false)}>Delete</button><button type="button" className="btn dark" onClick={() => endVoice(true)}>Done</button></div>}
+        {rec !== null && (
+          <div className={cx('recb', recPaused && 'is-paused', recSending && 'is-sending')} role="region" aria-label="Voice note recorder">
+            <button type="button" className="rec-ic rec-del" aria-label="Discard recording" title="Discard" disabled={recSending} onClick={() => endVoice(false)}>
+              <Icon n="trash" />
+            </button>
+            <div className="rec-stat" aria-live="off">
+              <span className="rec-dot" style={{ '--lvl': recPaused ? 0 : recPeak }} aria-hidden="true" />
+              <span className="num rt">{secs(rec)}</span>
+              {recPaused && <span className="rec-tag">Paused</span>}
+            </div>
+            <div className="rec-wave" aria-hidden="true">
+              <span className="rec-midline" />
+              {recWave.map((lvl, i) => (
+                <span
+                  key={i}
+                  className={cx('rw-b', lvl >= 0.62 ? 'is-hi' : lvl >= 0.24 ? 'is-mid' : 'is-lo')}
+                  style={{ transform: `scaleY(${Math.max(0.1, lvl).toFixed(3)})` }}
+                />
+              ))}
+            </div>
+            <div className="rec-acts">
+              {stop.current?.canPause && !recSending && (
+                <button
+                  type="button"
+                  className="rec-ic rec-pause"
+                  aria-label={recPaused ? 'Resume recording' : 'Pause recording'}
+                  title={recPaused ? 'Resume' : 'Pause'}
+                  onClick={togglePauseVoice}
+                >
+                  <Icon n={recPaused ? 'microphone' : 'pause-fill'} />
+                </button>
+              )}
+              <button type="button" className="btn rec-att" disabled={recSending} title="Attach to draft" onClick={() => endVoice(true, false)}>
+                <Icon n="check" /><span className="lab">Attach</span>
+              </button>
+              <button type="button" className="btn orange rec-send" disabled={recSending} onClick={() => endVoice(true, true)}>
+                <Icon n="paper-plane-right-fill" /><span>{recSending ? 'Sending…' : 'Send'}</span>
+              </button>
+            </div>
+          </div>
+        )}
         <div className="bar" ref={barRef} role="toolbar" aria-label="Message tools" onKeyDown={onBarKeyDown}>
           <div className="vbar-grp" aria-label="Insert">
             <button type="button" tabIndex={0} aria-label="Add reminder, poll, media or files" title="More actions (+)" aria-expanded={menu === 'add'} onPointerDown={(e) => e.stopPropagation()} onClick={() => setMenu(menu === 'add' ? null : 'add')}><Icon n="plus" /></button>
