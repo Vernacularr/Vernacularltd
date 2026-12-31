@@ -59,6 +59,11 @@ export const initialOf = (text) => {
   }
   return Array.from(s)[0]?.toLocaleUpperCase() || '?';
 };
+// a WhatsApp chat with this number (Nigerian numbers can start with 0), or '' if there isn't one
+export const waLink = (phone) => {
+  const d = String(phone || '').replace(/[^\d+]/g, '');
+  return d ? `https://wa.me/${d.startsWith('+') ? d.slice(1) : d.startsWith('0') ? `234${d.slice(1)}` : d}` : '';
+};
 export const badgeCount = (n) => (n > 99 ? '99+' : String(n));
 
 // the open item, kept in ?id= so it can be linked from an email or shared

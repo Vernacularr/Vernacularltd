@@ -7,6 +7,9 @@ The team reads and works through them at https://www.vernacularltd.com/team.
 
 - `api/enquiry.js` (Vercel function) saves each enquiry with the Supabase service-role key, then emails it
   through Resend with an "Open in the team dashboard" link. Either half keeps working if the other is down.
+- `src/team/Responses.jsx` is the Responses page: totals, one-by-one review and every answer for a campaign form (13th Month first).
+  It reads the enquiries whose `Campaign` answer is set, so it needs no table of its own. Decisions (`shortlisted`, `maybe`,
+  `not a fit`) are saved as tags on the enquiry. The counting is in `responses.js`; check it with `node scripts/responses-test.mjs`.
 - `src/team/` is the dashboard. It loads only on /team, and signs people in with Google.
 - `supabase/schema.sql` creates the tables, the activity log and the access rules. Only people signed in
   with Google on a @vernacularltd.com account can read or change anything.
