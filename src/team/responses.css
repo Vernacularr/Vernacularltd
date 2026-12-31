@@ -96,3 +96,26 @@
   .rs-profile{max-width:100%}
 }
 @media (prefers-reduced-motion:reduce){.rs-decide button{transition:none}.rs-decide button:active{transform:none}}
+
+/* The private page: sign-in, and who can view */
+.rs-gate{min-height:100dvh;display:grid;place-items:center;padding:24px 16px;background-color:var(--black);background-image:var(--pat-dark);background-size:145px 209px}
+.rs-gate-card{width:100%;max-width:440px;background:var(--white);border-radius:var(--r-md);overflow:hidden}
+.rs-gate-card[role=status]{display:flex;flex-direction:column;gap:14px;align-items:flex-start;padding:24px;width:auto}
+.rs-gate-card[role=status] p{margin:0}
+.rs-gate-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding:22px 26px 0;background:#22221F;height:112px}
+.rs-gate-head .tm-logo{margin-bottom:22px}
+.rs-gate-art{display:flex;align-items:flex-end;gap:4px}
+.rs-gate-body{padding:26px}
+.rs-gate-body h1{margin:0;font-size:28px;font-weight:700;letter-spacing:-.03em;line-height:1.08}
+.rs-gate-body>p{margin:8px 0 20px;color:var(--ink-2);line-height:1.5;overflow-wrap:anywhere}
+.rs-me{color:#C7C3B9;font-size:13px;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rs-add{display:flex;align-items:flex-end;gap:8px}
+.rs-add .fx-field{flex:1;min-width:0}
+.rs-add .tm-btn{height:40px}
+.rs-people{list-style:none;margin:0;padding:0;border-top:1px solid var(--rule)}
+.rs-people li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--rule)}
+.rs-people b{display:block;font-weight:500;overflow-wrap:anywhere}
+.rs-people small{font-size:12.5px;color:var(--mute)}
+.rs-share .tm-btn{margin-top:10px}
+@media (max-width:900px){.rs-me + .tm-signout-btn{display:inline-flex;align-items:center;white-space:nowrap}}
+@media (max-width:600px){.rs-me{display:none}}

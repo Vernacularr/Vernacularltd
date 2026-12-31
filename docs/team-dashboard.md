@@ -7,9 +7,6 @@ The team reads and works through them at https://www.vernacularltd.com/team.
 
 - `api/enquiry.js` (Vercel function) saves each enquiry with the Supabase service-role key, then emails it
   through Resend with an "Open in the team dashboard" link. Either half keeps working if the other is down.
-- `src/team/Responses.jsx` is the Responses page: totals, one-by-one review and every answer for a campaign form (13th Month first).
-  It reads the enquiries whose `Campaign` answer is set, so it needs no table of its own. Decisions (`shortlisted`, `maybe`,
-  `not a fit`) are saved as tags on the enquiry. The counting is in `responses.js`; check it with `node scripts/responses-test.mjs`.
 - `src/team/` is the dashboard. It loads only on /team, and signs people in with Google.
 - `supabase/schema.sql` creates the tables, the activity log and the access rules. Only people signed in
   with Google on a @vernacularltd.com account can read or change anything.
@@ -34,6 +31,20 @@ Supabase → Authentication:
 
 Google Cloud (signed in as a @vernacularltd.com admin): an OAuth consent screen set to **Internal**, and an
 OAuth client (Web application) whose redirect URI is `https://<project-ref>.supabase.co/auth/v1/callback`.
+
+## Campaign form responses (/responses)
+
+A private page, separate from /team, for the answers to a campaign form (13th Month first): totals, one-by-one review
+and every answer in one table. People get in by typing an email that is on the page's own list. That proves nothing about who is typing, so
+anyone who knows a listed email can get in. The user asked for no code.
+
+- Admins add and remove those emails in Team access, Form responses, form by form. Being an admin doesn't open the page:
+  an admin adds their own email like anyone else.
+- `supabase/responses.sql`: the list, sign-ins and every rule. Only `api/responses.js` can read responses with it.
+- `src/team/ResponsesPage.jsx`: sign-in. `ResponseViewers.jsx`: the list. `Responses.jsx`: the screens. `responses.js`: the counting.
+- The answers are the same rows as in Enquiries. Decisions (`shortlisted`, `maybe`, `not a fit`) are saved as tags on them.
+- `node scripts/responses-test.mjs` checks the counting; `node scripts/responses-access-test.mjs` tries to get in without
+  permission. `node scripts/responses-local.mjs` opens it locally with made-up people.
 
 ## Workspace (/team?view=workspace)
 

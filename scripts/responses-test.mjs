@@ -1,6 +1,6 @@
 // Checks the working behind the Responses page in /team (src/team/responses.js): node scripts/responses-test.mjs
 import {
-  bandOf, campaignsIn, decisionOf, followersOf, onePerPerson, perDay, picksOf, profileUrl, questionsFor, tally, toSheet, withDecision,
+  bandOf, campaignsIn, decisionOf, followersOf, onePerPerson, perDay, picksOf, profileUrl, questionsFor, tally, toSheet,
 } from '../src/team/responses.js';
 import { THIRTEENTH_MONTH as doc } from '../src/forms/seed.js';
 
@@ -31,8 +31,6 @@ is('profile links', [profileUrl('instagram.com/ada'), profileUrl('https://tiktok
   ['https://instagram.com/ada', 'https://tiktok.com/@ada', null, null, null, null, null]);
 
 is('decision', [decisionOf({ tags: ['vip', 'maybe'] }), decisionOf({ tags: [] }), decisionOf({})], ['maybe', 'review', 'review']);
-is('changing it keeps other tags', withDecision(['vip', 'maybe'], 'shortlisted'), ['vip', 'shortlisted']);
-is('taking it back', withDecision(['vip', 'maybe'], 'review'), ['vip']);
 
 const row = (o, fields = {}) => ({ id: '1', created_at: '2026-12-20T10:00:00Z', status: 'new', tags: [], page: '/13th-month', ...o,
   fields: [{ label: 'Campaign', value: '13th Month challenge' }, ...Object.entries(fields).map(([label, value]) => ({ label, value }))] });
@@ -51,7 +49,7 @@ is('days use Lagos time and keep quiet ones', days.map((d) => `${d.day.slice(8)}
 is('a repeat sender counts once, newest answers', onePerPerson([{ id: 1, email: 'A@x.ng', created_at: '1' }, { id: 2, email: 'a@x.ng', created_at: '2' }, { id: 3 }]).map((r) => r.id), [2, 3]);
 is('no responses still draws a week', perDay([]).length, 7);
 
-const sheet = toSheet(rows, qs, { new: 'New' }).split('\r\n');
+const sheet = toSheet(rows, qs).split('\r\n');
 is('sheet has a line per person', sheet.length, 3);
 is('a formula is made harmless', sheet[2].includes(`"'=HYPERLINK(""x"")"`), true);
 

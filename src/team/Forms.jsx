@@ -106,7 +106,7 @@ export default function Forms({ api, menuButton, switcher }) {
           </table>
         </div>
       )}
-      <p className="lk-desk-help fo-foot">Answers from every form arrive in Enquiries, marked with the campaign name, and the team gets the usual email. The Responses page puts each form's answers together.</p>
+      <p className="lk-desk-help fo-foot">Answers from every form arrive in Enquiries, marked with the campaign name, and the team gets the usual email. The private page vernacularltd.com/responses puts each form's answers together.</p>
     </main>
   );
 }

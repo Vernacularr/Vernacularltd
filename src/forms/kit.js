@@ -59,7 +59,7 @@ export const slugify = (s) => String(s || '').toLowerCase().normalize('NFKD').re
   .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
 
 // must match form_slug_ok() in supabase/forms.sql
-export const RESERVED = ['about', 'what-we-do', 'work', 'insights', 'news', 'contact', 'for-brands', 'for-agencies',
+export const RESERVED = ['responses', 'about', 'what-we-do', 'work', 'insights', 'news', 'contact', 'for-brands', 'for-agencies',
   'for-creators', 'privacy', 'team', 'links', 'api', 'img', 'assets', 'fonts', 'creators', 'forms', 'index'];
 export const slugOk = (s) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s || '') && s.length >= 2 && s.length <= 60 && !RESERVED.includes(s);
 

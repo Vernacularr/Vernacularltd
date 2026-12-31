@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { fmtDate, who } from './shared.js';
 import { SearchIcon } from './Filters.jsx';
+import ResponseViewers from './ResponseViewers.jsx';
 import { ChromeEmblem, HoldButton } from './BrandArt.jsx';
 
 const FIN = ['can_request', 'can_approve', 'can_pay', 'can_invoice'];
@@ -91,6 +92,7 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
   const [email, setEmail] = useState('');
   const [q, setQ] = useState('');
   const [openEmail, setOpenEmail] = useState(null);
+  const [viewers, setViewers] = useState(false); // the Form responses list
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
   const closeRef = useRef(null);
@@ -212,6 +214,7 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
                 </p>
               </div>
               <div className="tm-chrome-actions">
+                <button type="button" className="tm-btn" onClick={() => { setOpenEmail(null); setViewers(true); }}>Form responses</button>
                 <ChromeEmblem illo="megaphone" accent="#F75115" label="Team access" />
               </div>
             </div>
@@ -306,6 +309,8 @@ export default function TeamAccess({ api, me, menuButton, onChanged }) {
           </div>
         </div>
       </main>
+
+      {viewers && <ResponseViewers api={api} onClose={() => setViewers(false)} />}
 
       {active && (
         <>

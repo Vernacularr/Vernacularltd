@@ -76,6 +76,13 @@ function realApi() {
       async remove(email) { must(await sb.from('team_access').delete().eq('email', email)); },
     },
 
+    // who can open the private page /responses (admins only)
+    responseViewers: {
+      async list() { return must(await sb.rpc('response_people')); },
+      async add(email, campaign) { must(await sb.rpc('response_person_add', { p_email: email, p_campaign: campaign })); },
+      async remove(email, campaign) { must(await sb.rpc('response_person_remove', { p_email: email, p_campaign: campaign })); },
+    },
+
     // ── finance ──
     // what this person can do in Finance: { request, ask, manager, approve, pay, invoice }, all false if they aren't listed
     async myAccess() {
@@ -161,8 +168,6 @@ function realApi() {
     forms: {
       async list() { return must(await sb.from('form_pages').select('id,slug,doc,live,published_at,published_by,updated_at,updated_by').order('created_at', { ascending: false })); },
       async get(id) { return must(await sb.from('form_pages').select('*').eq('id', id).single()); },
-      // the published copy, which anyone can read (people who see responses may not edit forms)
-      async live(slug) { return must(await sb.rpc('form_live', { p_slug: slug })); },
       async create(row) { return must(await sb.from('form_pages').insert(row).select().single()); },
       async save(id, patch) { return must(await sb.from('form_pages').update(patch).eq('id', id).select().single()); },
       async publish(id, patch) { return must(await sb.from('form_pages').update(patch).eq('id', id).select().single()); },

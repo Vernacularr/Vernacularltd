@@ -36,6 +36,9 @@ const Team = lazy(() => import('./team/Team.jsx').catch((err) => {
   throw err;
 }));
 
+// The private page for campaign form answers, also loaded only when opened.
+const ResponsesPage = lazy(() => import('./team/ResponsesPage.jsx'));
+
 // Any click on an internal link (href starting with "/") plays the page-change animation,
 // then moves to the new page without a full reload.
 function useInternalLinks() {
@@ -66,6 +69,7 @@ export default function App() {
   const location = useLocation();
   useInternalLinks();
   if (location.pathname === '/team') return <Suspense fallback={<div style={{ minHeight: '100dvh', background: '#171715' }} />}><Team /></Suspense>;
+  if (location.pathname.replace(/\/$/, '') === '/responses') return <Suspense fallback={<div style={{ minHeight: '100dvh', background: '#171715' }} />}><ResponsesPage /></Suspense>;
   // the page in the social bios: always on, even while the rest of the site shows the holding page
   if (location.pathname.replace(/\/$/, '') === '/links') return <Links />;
   // the preview the form editor in /team shows in a frame

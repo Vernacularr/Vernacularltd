@@ -1,7 +1,7 @@
 // The working behind the Responses page: turns saved enquiries from one campaign form into
 // people, questions, counts and a spreadsheet. No screens here, so it can be tested on its own
 // (scripts/responses-test.mjs).
-import { csvSafe, fmtDate, who } from './shared.js';
+import { csvSafe, fmtDate } from './shared.js';
 
 // The team's decision on each person is kept as a tag on their enquiry, so it also shows in Enquiries.
 export const DECISIONS = [
@@ -12,7 +12,6 @@ export const DECISIONS = [
 const DECISION_TAGS = DECISIONS.map(([k]) => k);
 export const DECISION_NAME = { review: 'To review', ...Object.fromEntries(DECISIONS) };
 export const decisionOf = (r) => DECISION_TAGS.find((t) => (r.tags || []).includes(t)) || 'review';
-export const withDecision = (tags, d) => [...(tags || []).filter((t) => !DECISION_TAGS.includes(t)), ...(DECISION_TAGS.includes(d) ? [d] : [])];
 
 const LABEL_MAX = 80; // api/enquiry.js keeps this much of a question's wording
 export const labelKey = (s) => String(s || '').trim().slice(0, LABEL_MAX).trim();
@@ -147,12 +146,11 @@ export function perDay(rows, max = 30, now = Date.now()) {
 }
 
 // one row per person, one column per question
-export function toSheet(rows, questions, statusName = {}) {
+export function toSheet(rows, questions) {
   const cell = (v) => { const s = csvSafe(v); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const head = ['Received', ...questions.map((q) => q.label), 'Decision', 'Status', 'Owner', 'Other tags'];
+  const head = ['Received', ...questions.map((q) => q.label), 'Decision'];
   const lines = rows.map((r) => [
     fmtDate(r.created_at), ...questions.map((q) => answerTo(r, q.label)), DECISION_NAME[decisionOf(r)],
-    statusName[r.status] || r.status, who(r.assigned_to), withDecision(r.tags, 'review').join(', '),
   ]);
   return '\uFEFF' + [head, ...lines].map((l) => l.map(cell).join(',')).join('\r\n');
 }

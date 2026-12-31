@@ -1,6 +1,6 @@
 // Responses: everything people sent through one campaign form, like the 13th Month challenge.
 // Overview (the totals), Responses (go through people one by one) and All data (every answer, side by side).
-// It reads the same enquiries as the Enquiries page, so the two always agree.
+// Shown on the private page (ResponsesPage.jsx). The answers are the same rows as in Enquiries, so the two always agree.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { ago, fmtDate, waLink, who } from './shared.js';
@@ -8,7 +8,7 @@ import { FilterPopover, SearchIcon } from './Filters.jsx';
 import { ChromeEmblem, EmptyState, SlidingTabs } from './BrandArt.jsx';
 import {
   DECISIONS, DECISION_NAME, FOLLOWER_BANDS, NOT_CLEAR, answerTo, bandOf, campaignOf, campaignsIn, decisionOf, followersOf,
-  isChoice, onePerPerson, perDay, picksOf, profileText, profileUrl, questionsFor, tally, toSheet, withDecision,
+  isChoice, onePerPerson, perDay, picksOf, profileText, profileUrl, questionsFor, tally, toSheet,
 } from './responses.js';
 import './responses.css';
 
@@ -19,7 +19,15 @@ const dayLabel = (d, long) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-
 const param = (k) => new URLSearchParams(window.location.search).get(k);
 const Decision = ({ r }) => { const d = decisionOf(r); return <span className={`tm-status rs-d-${d.replace(/ /g, '-')}`}>{DECISION_NAME[d]}</span>; };
 
-export default function Responses({ api, me, rows, error, statusName, onChange, onReload, onSeen, onEnquiry, download }) {
+function download(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+export default function Responses({ api, rows, error, onChange, onReload }) {
   const [form, setForm] = useState(() => param('campaign'));
   const [tab, setTab] = useState(() => (TABS.some(([k]) => k === param('show')) ? param('show') : 'overview'));
   const [openId, setOpenId] = useState(() => param('id'));
@@ -47,7 +55,7 @@ export default function Responses({ api, me, rows, error, statusName, onChange, 
     let on = true;
     setDoc(undefined);
     if (!slug) { setDoc(null); return undefined; }
-    api.forms.live(slug).then((d) => on && setDoc(d || null)).catch(() => on && setDoc(null));
+    api.form(slug).then((d) => on && setDoc(d || null)).catch(() => on && setDoc(null));
     return () => { on = false; };
   }, [api, slug]);
 
@@ -86,11 +94,11 @@ export default function Responses({ api, me, rows, error, statusName, onChange, 
   const pick = (label, v) => setPicked((p) => { const n = { ...p }; if (v === 'any') delete n[label]; else n[label] = v; return n; });
   // from a bar on the overview to the people behind it
   const see = (fn) => { reset(); fn(); setTab('people'); window.scrollTo(0, 0); };
-  const open = (r) => { setOpenId(r.id); onSeen(r.id); };
+  const open = (r) => setOpenId(r.id);
   const exportCsv = () => {
     const list = tab === 'overview' ? all : shown;
     const file = (slug || name).toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    download(`vernacular-${file}-responses-${new Date().toISOString().slice(0, 10)}.csv`, toSheet(list, questions, statusName));
+    download(`vernacular-${file}-responses-${new Date().toISOString().slice(0, 10)}.csv`, toSheet(list, questions));
   };
 
   const at = shown.findIndex((r) => r.id === openId);
@@ -176,8 +184,8 @@ export default function Responses({ api, me, rows, error, statusName, onChange, 
       </div>
 
       {row && doc !== undefined && (
-        <Review key={row.id} api={api} me={me} row={row} questions={questions} sent={sent(row)} spot={spot} total={queue.length}
-          onChange={onChange} onStep={step} onClose={() => setOpenId(null)} onEnquiry={() => onEnquiry(row.id)} />
+        <Review key={row.id} api={api} row={row} questions={questions} sent={sent(row)} spot={spot} total={queue.length}
+          onChange={onChange} onStep={step} onClose={() => setOpenId(null)} />
       )}
     </main>
   );
@@ -331,7 +339,7 @@ function Sheet({ rows, questions, openId, onOpen }) {
 }
 
 // ── The review panel ────────────────────────────────────────────────────────────────────────
-function Review({ api, me, row, questions, sent, spot, total, onChange, onStep, onClose, onEnquiry }) {
+function Review({ api, row, questions, sent, spot, total, onChange, onStep, onClose }) {
   const [notes, setNotes] = useState(null);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
@@ -359,7 +367,8 @@ function Review({ api, me, row, questions, sent, spot, total, onChange, onStep, 
     const next = d === now ? 'review' : d; // pressing the same one again takes it back
     setBusy(true); setErr('');
     try {
-      onChange(await api.update(row.id, { tags: withDecision(row.tags, next) }));
+      onChange(await api.decide(row.id, next));
+      loadNotes();
       toast.success(next === 'review' ? `${row.name || 'This person'} is back in To review` : `${row.name || 'This person'}: ${DECISION_NAME[next].toLowerCase()}`);
     } catch (e) { setErr(`Couldn't save the decision: ${e.message}`); }
     setBusy(false);
@@ -369,7 +378,7 @@ function Review({ api, me, row, questions, sent, spot, total, onChange, onStep, 
     const body = draft.trim();
     if (!body) return;
     setBusy(true); setErr('');
-    try { await api.addNote(row.id, body, me.email); setDraft(''); await loadNotes(); } catch (e2) { setErr(`Couldn't add the note: ${e2.message}`); }
+    try { await api.addNote(row.id, body); setDraft(''); await loadNotes(); } catch (e2) { setErr(`Couldn't add the note: ${e2.message}`); }
     setBusy(false);
   };
   const wa = waLink(row.phone);
@@ -413,7 +422,6 @@ function Review({ api, me, row, questions, sent, spot, total, onChange, onStep, 
           <dl>
             {answered.map(({ q, v }) => (<div key={q.id} className={q.type === 'long' ? 'rs-long' : ''}><dt>{q.label}</dt><dd>{v || <span className="fx-none">No answer</span>}</dd></div>))}
           </dl>
-          <p className="tm-meta">{row.assigned_to ? `Owner: ${who(row.assigned_to)}. ` : ''}<button type="button" className="tm-link" onClick={onEnquiry}>Open in Enquiries</button> to set a status or owner.</p>
         </section>
 
         <section className="tm-notes" aria-label="Notes">
@@ -425,7 +433,7 @@ function Review({ api, me, row, questions, sent, spot, total, onChange, onStep, 
             </ol>
           )}
           <form onSubmit={addNote} className="tm-compose">
-            <textarea value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="What did you think? The team can read this." rows={3} maxLength={5000} aria-label="Add a note"
+            <textarea value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="What did you think? Everyone who can open this response can read it." rows={3} maxLength={5000} aria-label="Add a note"
               onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) addNote(e); }} />
             <button className="tm-btn" type="submit" disabled={busy || !draft.trim()}>Add note</button>
           </form>

@@ -13,7 +13,6 @@ import Activity from './Activity.jsx';
 import TeamAccess from './TeamAccess.jsx';
 import Insights from './Insights.jsx';
 import LinksArea from './LinksArea.jsx';
-import Responses from './Responses.jsx';
 import './team.css';
 
 const loadWorkspace = () => import('./workspace/Workspace.jsx').catch((err) => {
@@ -56,7 +55,7 @@ class WorkspaceBoundary extends Component {
   }
 }
 
-const VIEWS = ['enquiries', 'responses', 'insights', 'links', 'requests', 'invoices', 'activity', 'people'];
+const VIEWS = ['enquiries', 'insights', 'links', 'requests', 'invoices', 'activity', 'people'];
 
 const KINDS = [
   ['all', 'All enquiries'],
@@ -453,14 +452,13 @@ function Dashboard({ onWorkspace, api, me, admin, canEnquiries, insights, links,
   useEffect(() => { loadAccess(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // what this person can open; a link to something they can't use lands on the first thing they can
-  const allowed = { enquiries: !!canEnquiries, responses: !!canEnquiries, insights: !!insights.write, links: !!links, requests: !!access?.request, invoices: !!access?.invoice, activity: finance || admin, people: admin };
+  const allowed = { enquiries: !!canEnquiries, insights: !!insights.write, links: !!links, requests: !!access?.request, invoices: !!access?.invoice, activity: finance || admin, people: admin };
   const firstAllowed = VIEWS.find((v) => allowed[v]);
   useEffect(() => { if (access && !allowed[view] && firstAllowed) go(firstAllowed); }, [access, canEnquiries, admin, insights.write, links]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const go = (v, k, id, replace = false) => {
     const u = new URL(window.location.href);
     if (id && v !== 'enquiries') u.searchParams.set('id', id); else u.searchParams.delete('id');
-    ['campaign', 'show'].forEach((p) => u.searchParams.delete(p)); // the Responses page's own
     if (v === 'enquiries') u.searchParams.delete('view'); else u.searchParams.set('view', v);
     window.history[replace ? 'replaceState' : 'pushState'](null, '', u);
     if (v === 'enquiries' && id) { setKind('all'); setStatus('any'); } // so the linked enquiry is in the list
@@ -535,7 +533,6 @@ function Dashboard({ onWorkspace, api, me, admin, canEnquiries, insights, links,
   const navItems = [
     onWorkspace && { id: 'workspace', label: 'Workspace' },
     canEnquiries && { id: 'enquiries', label: 'Enquiries', badge: counts.all, title: `${counts.all} not opened yet` },
-    canEnquiries && { id: 'responses', label: 'Responses' },
     access?.request && { id: 'requests', label: finance || access?.manager ? 'Payment requests' : 'My requests', badge: reqCount, title: finance ? `${reqCount} waiting for you` : `${reqCount} waiting for approval` },
     access?.invoice && { id: 'invoices', label: 'Invoices' },
     insights.write && { id: 'insights', label: 'Articles & news' },
@@ -618,7 +615,6 @@ function Dashboard({ onWorkspace, api, me, admin, canEnquiries, insights, links,
       {view === 'invoices' && access?.invoice && <Invoices api={api} me={me} menuButton={null} />}
       {view === 'links' && links && <LinksArea api={api} menuButton={null} />}
       {view === 'insights' && insights.write && <Insights api={api} me={me} rights={insights} menuButton={null} />}
-      {view === 'responses' && canEnquiries && <Responses api={api} me={me} rows={rows} error={error} statusName={STATUS_NAME} onChange={patchRow} onReload={load} onSeen={markSeen} onEnquiry={(id) => go('enquiries', null, id)} download={download} />}
       {view === 'enquiries' && canEnquiries && <main className="tm-main">
         <section className="tm-chrome">
           <div className="tm-chrome-inner">
